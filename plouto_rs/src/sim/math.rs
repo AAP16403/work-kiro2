@@ -189,11 +189,36 @@ pub fn compute_room_radius(view_w: u32, view_h: u32, margin: f32) -> f32 {
 }
 
 #[inline]
-pub fn to_iso_cam(world: Vec2, cam_world: Vec2, view_w: f32, view_h: f32, shake: Vec2) -> (f32, f32) {
+pub fn to_iso_cam(
+    world: Vec2,
+    cam_world: Vec2,
+    view_w: f32,
+    view_h: f32,
+    shake: Vec2,
+) -> (f32, f32) {
     let rel = world - cam_world;
     let ix = (rel.x - rel.y) * ISO_SCALE_X;
     let iy = (rel.x + rel.y) * ISO_SCALE_Y;
     (ix + view_w * 0.5 + shake.x, iy + view_h * 0.5 + shake.y)
+}
+
+/// Projects a world point into physical pointer coordinates. Android scales
+/// the combat scene around the viewport center after it is drawn, so virtual
+/// controller pointers must receive that same scale before `iso_to_world_cam`
+/// can invert them again. Desktop density is 1, so this is unchanged there.
+#[inline]
+pub fn to_iso_pointer_cam(
+    world: Vec2,
+    cam_world: Vec2,
+    view_w: f32,
+    view_h: f32,
+) -> (f32, f32) {
+    let (sx, sy) = to_iso_cam(world, cam_world, view_w, view_h, Vec2::ZERO);
+    let density = crate::ui::theme::ui_density();
+    (
+        view_w * 0.5 + (sx - view_w * 0.5) * density,
+        view_h * 0.5 + (sy - view_h * 0.5) * density,
+    )
 }
 
 #[inline]
@@ -211,9 +236,19 @@ pub fn to_iso_vec(world_dir: Vec2) -> Vec2 {
 }
 
 #[inline]
-pub fn iso_to_world_cam(screen_x: f32, screen_y: f32, cam_world: Vec2, view_w: f32, view_h: f32) -> Vec2 {
-    let ix = screen_x - view_w * 0.5;
-    let iy = screen_y - view_h * 0.5;
+pub fn iso_to_world_cam(
+    screen_x: f32,
+    screen_y: f32,
+    cam_world: Vec2,
+    view_w: f32,
+    view_h: f32,
+) -> Vec2 {
+    // Android scales the accumulated combat scene around the viewport center.
+    // Invert that display transform before resolving the pointer into world
+    // coordinates so aim, mortar targeting, and camera look remain aligned.
+    let display_scale = crate::ui::theme::ui_density();
+    let ix = (screen_x - view_w * 0.5) / display_scale;
+    let iy = (screen_y - view_h * 0.5) / display_scale;
     let x = (ix / ISO_SCALE_X + iy / ISO_SCALE_Y) * 0.5;
     let y = (iy / ISO_SCALE_Y - ix / ISO_SCALE_X) * 0.5;
     Vec2::new(x + cam_world.x, y + cam_world.y)
@@ -393,12 +428,7 @@ pub fn mortar_landing_target(
         crate::sim::config::PLAYER_MORTAR_MIN_RANGE,
         crate::sim::config::PLAYER_MORTAR_MAX_RANGE,
     );
-    clamp_entity_to_map(
-        muzzle + direction * travel,
-        room_radius,
-        30.0,
-        map_type,
-    )
+    clamp_entity_to_map(muzzle + direction * travel, room_radius, 30.0, map_type)
 }
 
 /// Closest point projection onto valid arena floor (exact outer boundary).
@@ -461,7 +491,12 @@ pub fn point_segment_distance_sq(p: Vec2, a: Vec2, b: Vec2) -> f32 {
 /// Starting inside the circle is a hit at the segment origin; a zero-length
 /// segment outside the circle has no hit.
 #[inline]
-pub fn segment_circle_first_hit_t(start: Vec2, end: Vec2, center: Vec2, radius: f32) -> Option<f32> {
+pub fn segment_circle_first_hit_t(
+    start: Vec2,
+    end: Vec2,
+    center: Vec2,
+    radius: f32,
+) -> Option<f32> {
     let radius = radius.max(0.0);
     let offset = start - center;
     let radius_sq = radius * radius;

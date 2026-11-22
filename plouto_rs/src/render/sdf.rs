@@ -79,6 +79,57 @@ impl SdfBatch {
         self.instances.clear();
     }
 
+    /// Scales all accumulated primitives around a screen-space anchor.
+    /// Used to render the Android combat scene in density-aware pixels while
+    /// leaving separately drawn HUD controls at their existing dp sizes.
+    pub fn scale_about_center(&mut self, center: [f32; 2], scale: f32) {
+        if !scale.is_finite() || scale <= 0.0 || (scale - 1.0).abs() < 1e-4 {
+            return;
+        }
+
+        let scale_point = |point: &mut [f32; 2]| {
+            point[0] = center[0] + (point[0] - center[0]) * scale;
+            point[1] = center[1] + (point[1] - center[1]) * scale;
+        };
+
+        for instance in &mut self.instances {
+            match instance.kind {
+                0 => {
+                    scale_point(&mut instance.p0);
+                    instance.p1[0] *= scale;
+                    instance.p1[1] *= scale;
+                    instance.params[1] *= scale;
+                }
+                1 => {
+                    scale_point(&mut instance.p0);
+                    scale_point(&mut instance.p1);
+                    instance.params[0] *= scale;
+                }
+                2 => {
+                    scale_point(&mut instance.p0);
+                    instance.p1[0] *= scale;
+                    instance.p1[1] *= scale;
+                    instance.params[1] *= scale;
+                    instance.params[2] *= scale;
+                }
+                3 => {
+                    scale_point(&mut instance.p0);
+                    instance.p1[0] *= scale;
+                    instance.p1[1] *= scale;
+                }
+                4 => {
+                    scale_point(&mut instance.p0);
+                    scale_point(&mut instance.p1);
+                    let mut third = [instance.params[0], instance.params[1]];
+                    scale_point(&mut third);
+                    instance.params[0] = third[0];
+                    instance.params[1] = third[1];
+                }
+                _ => {}
+            }
+        }
+    }
+
     #[inline]
     pub fn circle(&mut self, x: f32, y: f32, r: f32, color: [f32; 4]) {
         self.ellipse(x, y, r, r, 0.0, color);
@@ -202,7 +253,15 @@ impl SdfBatch {
     /// Bottom-left anchored rounded rectangle.
     #[inline]
     pub fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, corner_r: f32, color: [f32; 4]) {
-        self.rrect(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, 0.0, corner_r, color);
+        self.rrect(
+            x + w * 0.5,
+            y + h * 0.5,
+            w * 0.5,
+            h * 0.5,
+            0.0,
+            corner_r,
+            color,
+        );
     }
 
     /// Bottom-left anchored stroked rounded rectangle border.
@@ -476,8 +535,11 @@ impl SdfRenderer {
             alpha: wgpu::BlendComponent::OVER,
         };
 
-        let hdr_alpha_pipeline =
-            make_pipeline("sdf_hdr_alpha", hdr_format, wgpu::BlendState::ALPHA_BLENDING);
+        let hdr_alpha_pipeline = make_pipeline(
+            "sdf_hdr_alpha",
+            hdr_format,
+            wgpu::BlendState::ALPHA_BLENDING,
+        );
         let hdr_add_pipeline = make_pipeline("sdf_hdr_add", hdr_format, additive_blend);
         let ui_alpha_pipeline =
             make_pipeline("sdf_ui_alpha", ui_format, wgpu::BlendState::ALPHA_BLENDING);
@@ -592,11 +654,19 @@ impl SdfRenderer {
         }
         self.ensure_capacity(device, total);
         if a_len > 0 {
-            queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&ui_alpha.instances));
+            queue.write_buffer(
+                &self.instance_buf,
+                0,
+                bytemuck::cast_slice(&ui_alpha.instances),
+            );
         }
         if b_len > 0 {
             let offset = (a_len * std::mem::size_of::<SdfInstance>()) as u64;
-            queue.write_buffer(&self.instance_buf, offset, bytemuck::cast_slice(&ui_add.instances));
+            queue.write_buffer(
+                &self.instance_buf,
+                offset,
+                bytemuck::cast_slice(&ui_add.instances),
+            );
         }
         let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("sdf_ui_pass"),
@@ -654,7 +724,11 @@ impl SdfRenderer {
 
         let stride = std::mem::size_of::<SdfInstance>();
         if h_a > 0 {
-            queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&hdr_alpha.instances));
+            queue.write_buffer(
+                &self.instance_buf,
+                0,
+                bytemuck::cast_slice(&hdr_alpha.instances),
+            );
         }
         if h_b > 0 {
             queue.write_buffer(
@@ -790,7 +864,11 @@ impl SdfRenderer {
         self.ensure_capacity(device, total.max(1));
         let stride = std::mem::size_of::<SdfInstance>();
         if h_a > 0 {
-            queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&hdr_alpha.instances));
+            queue.write_buffer(
+                &self.instance_buf,
+                0,
+                bytemuck::cast_slice(&hdr_alpha.instances),
+            );
         }
         if h_b > 0 {
             queue.write_buffer(

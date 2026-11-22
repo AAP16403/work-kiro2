@@ -5,12 +5,12 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::sim::math::Vec2;
 use crate::sim::config::RuntimeConfig;
+use crate::sim::math::Vec2;
 use crate::sim::state::{RunSetup, SimInput, SimState};
 use crate::sim::step::{apply_boss_perm_reward, apply_boss_temp_reward, step};
 
-pub const SIMULATION_RULES_VERSION: u32 = 13;
+pub const SIMULATION_RULES_VERSION: u32 = 20;
 pub const REPLAY_CHECKPOINT_INTERVAL: usize = 300;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,6 +23,8 @@ pub struct ReplayFrame {
     pub boost: bool,
     pub dash: bool,
     pub ultra: bool,
+    #[serde(default)]
+    pub ultra_held: bool,
 }
 
 impl From<&SimInput> for ReplayFrame {
@@ -36,6 +38,7 @@ impl From<&SimInput> for ReplayFrame {
             boost: i.boost_held,
             dash: i.dash_pressed,
             ultra: i.ultra_pressed,
+            ultra_held: i.ultra_held,
         }
     }
 }
@@ -49,6 +52,7 @@ impl From<&ReplayFrame> for SimInput {
             boost_held: f.boost,
             dash_pressed: f.dash,
             ultra_pressed: f.ultra,
+            ultra_held: f.ultra_held,
         }
     }
 }
@@ -200,6 +204,18 @@ pub fn state_hash(state: &SimState) -> String {
         format!(
             "{:?}",
             (
+                &state.arena_cages,
+                &state.boss_meteors,
+                &state.phalanx_spears,
+                &state.refraction_nodes,
+                &state.gravity_fields,
+                &state.ultra_waves,
+                &state.pending_splits,
+            )
+        ),
+        format!(
+            "{:?}",
+            (
                 &state.drone,
                 &state.chain,
                 &state.repulsor,
@@ -214,7 +230,12 @@ pub fn state_hash(state: &SimState) -> String {
         ),
         format!(
             "{:?}",
-            (&state.perception_mem, &state.formation, &state.director)
+            (
+                &state.perception_mem,
+                &state.formation,
+                &state.director,
+                &state.squad_tactics,
+            )
         ),
         format!(
             "{:?}",
@@ -380,8 +401,7 @@ impl Recorder {
         let rec = self.finalize(state);
         let file = File::create(path).map_err(|e| format!("create replay file: {e}"))?;
         let writer = BufWriter::new(file);
-        serde_json::to_writer_pretty(writer, &rec)
-            .map_err(|e| format!("serialize replay: {e}"))?;
+        serde_json::to_writer_pretty(writer, &rec).map_err(|e| format!("serialize replay: {e}"))?;
         Ok(rec)
     }
 }

@@ -174,17 +174,38 @@ mod tests {
             ..SimInput::default()
         };
 
-        let p1 = build_perception(&state, &mut mem, &input, Vec2::new(175.0, 0.0), false, 1.0 / 60.0);
+        let p1 = build_perception(
+            &state,
+            &mut mem,
+            &input,
+            Vec2::new(175.0, 0.0),
+            false,
+            1.0 / 60.0,
+        );
         assert!(p1.smoothed_vel.x > 0.0);
         let before_spike = p1.smoothed_vel;
 
         state.player.is_dashing = true;
-        let p2 = build_perception(&state, &mut mem, &input, Vec2::new(800.0, 0.0), false, 1.0 / 60.0);
+        let p2 = build_perception(
+            &state,
+            &mut mem,
+            &input,
+            Vec2::new(800.0, 0.0),
+            false,
+            1.0 / 60.0,
+        );
         assert_eq!(p2.smoothed_vel, before_spike);
 
         state.player.is_dashing = false;
         mem.player_knocked_back = true;
-        let p3 = build_perception(&state, &mut mem, &input, Vec2::new(-900.0, 0.0), false, 1.0 / 60.0);
+        let p3 = build_perception(
+            &state,
+            &mut mem,
+            &input,
+            Vec2::new(-900.0, 0.0),
+            false,
+            1.0 / 60.0,
+        );
         assert_eq!(p3.smoothed_vel, before_spike);
         assert!(!mem.player_knocked_back);
     }

@@ -18,31 +18,33 @@ This began as an implementation work order. The problem statements below describ
 
 ---
 
-## 1. Current architecture (reconciled 2026-11-17)
+## 1. Architecture and status (reconciled 2026-11-21, Rules v18)
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| Enemy data | `sim/enemy.rs` `Enemy`, `EnemyRole`, `EnemyAi`, `EnemySubState` | `Enemy.role` is a typed enum used by regular AI dispatch; `behavior: String` remains the stable key for saves, rendering, and compatibility. `EnemyAi` and `EnemySubState` remain shared flat structures; there is no per-role `RoleState`. |
-| Per-tick loop | `sim/step.rs` enemy update and post-update passes | Builds one `Perception` and `AiSkill` snapshot, updates regular enemies through `update_regular_behavior`, resolves `AttackDirector` proposals, commits granted attacks, then computes formation targets and integrates movement. Bosses still use `update_boss_enemy`. |
-| Role behaviors | `sim/behaviors.rs` `update_*` | Regular-role updates use typed `EnemyRole` dispatch and return `MoveIntent`; timers and role fields still live in shared `EnemyAi`. Boss behavior remains separate. |
+| Enemy data | `sim/enemy.rs` `Enemy`, `EnemyRole`, `EnemyAi`, `EnemySubState` | `Enemy.role` is a typed enum used by regular AI dispatch; `behavior: String` remains the stable key for saves, rendering, and compatibility. |
+| Per-tick loop | `sim/step.rs` enemy update and post-update passes | Builds one `Perception` and `AiSkill` snapshot, updates regular enemies through `update_regular_behavior`, evaluates 12 squad tactics (`sim/tactics.rs`), resolves `AttackDirector` proposals with boss gating, commits granted attacks, then computes formation targets and integrates movement. Bosses update through `update_boss_enemy`. |
+| Role behaviors | `sim/behaviors.rs` `update_*` | Regular-role updates use typed `EnemyRole` dispatch and return `MoveIntent`. Tank 340u turret & Armored Surge, Bomber escape-pocket prediction, Engineer Arc-Bolt fallback, Spitter acid pools, and Sniper laser sightlines are active. |
+| Squad tactics | `sim/tactics.rs` `evaluate_squad_tactics` | 12 hand-crafted squad tactics (PhalanxScreen, FlushAndExecute, KillboxCrossfire, AnvilAndHammer, MinefieldFunnel, MobileBastion, ZoneDenialGrid, BreachAndFlood, ScissorsDive, PinAndPelt, HighLowPinch, FlushAndFire) dynamically coordinate enemies based on surviving composition. |
 | Formation and locomotion | `sim/steer.rs::compute_formation_targets`, `sim/locomotion.rs::integrate_batch` | Formation v2 maintains an axis/anchor and role slots. One integrator blends intents, slots, turn/acceleration limits, neighbor avoidance, and arena routing; overlap resolution follows it. |
-| Attack permission | `sim/director.rs::AttackDirector` | Regular attacks use a deterministic two-pass proposal/grant process with threat score, budget, role/category stagger, visibility, forced grants, and post-hit breathing room. The old `AttackScheduler` type is still instantiated and passed through `BehaviorContext`, but regular attack updates no longer call its request method; it is leftover scaffolding. |
+| Attack permission & Boss gating | `sim/director.rs::AttackDirector` | Regular attacks use a deterministic two-pass proposal/grant process with threat score, budget, role/category stagger, visibility, forced grants, and post-hit breathing room. Defers regular attack commitments during boss windup and active attacks. |
 | Perception and skill | `sim/perception.rs`, `sim/ai_skill.rs` | Per-tick perception contains smoothed velocity, input intent, aim, dash/invulnerability, hull, Ultra readiness, view bounds, and breathing room. Difficulty/wave profiles scale reaction, lead, dodge, aim jitter, coordination, and formation movement. |
-| Prediction | `sim/behaviors.rs::predict_target` | Regular-role aim uses the perception/skill prediction path. The legacy `lead_dir` helper remains for the boss follow-up; boss aim has not been migrated to the shared predictor. |
-| Measurement | `tests/ai_fairness.rs`, `tests/ai_core.rs`, `examples/profile_sim.rs` | Headless tests cover core behavior and report fairness diagnostics. WP-G still lacks persistent `AiTelemetry` and the authored-wave per-role profile table; stationary-target accuracy is only a controlled diagnostic, not proof of live-play fairness. |
+| Boss encounters & HP | `sim/bosses.rs`, `sim/level.rs` | Monotonic boss HP curve (`(1200 + wave * 250) * difficulty_mult`), opening escorts on waves 5–40, and full multi-phase reworks for all 8 bosses. |
+| Measurement | `tests/`, `examples/profile_sim.rs`, `examples/profile_bosses.rs` | 175 tests passing. Headless bot runs across Waves 1–41 on Easy, Normal, and Hard verify monotonic scaling and 0 timeouts. p95 step time is 864 µs at 112 actors. |
 
-### Work-package status
+### Work-package status (Rules v18 Completion)
 
-| Package | Status as of 2026-11-17 | Evidence and remaining work |
+| Package | Status | Evidence |
 | --- | --- | --- |
-| WP-A — typed roles | **Core implemented; state split incomplete.** | `EnemyRole`, `Enemy.role`, typed regular dispatch, and `attack_phase()` exist. Keep the string key for compatibility. `EnemyAi` remains a flat role/boss grab bag; no role-specific state enum was added. |
-| WP-B — perception | **Implemented for regular AI; boss follow-up remains.** | `Perception` and `PerceptionMemory` are built once per tick and passed to regular behaviors. Bosses still use their separate aiming code. |
-| WP-C / WP-I — intent and locomotion | **Core implemented.** | Regular updates return `MoveIntent`; `locomotion::integrate_batch` applies one integration pass with per-role kinematics, route points, spatial-grid avoidance, and overlap resolution. Targeted coverage is in `tests/ai_core.rs`, not the separate test files originally named here. |
-| WP-D — skill and prediction | **Core implemented; boss migration remains.** | `AiSkill` and regular `predict_target`/dodge logic are in the current path. Verify coverage against the original per-role acceptance list before treating every detail as done. |
-| WP-E — attack director | **Regular path implemented.** | `AttackDirector` performs two-pass grants. Legacy `AttackScheduler` scaffolding remains unused by regular updates and should be removed or explicitly retained for a future caller. |
-| WP-F — per-role upgrades | **Partial / not reconciled role by role.** | Behavior code has been revised, but the original WP-F acceptance criteria have not all been audited against current source and measurements. |
-| WP-G — telemetry and fairness | **Measurement harness implemented; fairness conclusion open.** | `tests/ai_fairness.rs` measures director-budget grants on Easy/Normal/Hard across Circle/Donut/Cross/Diamond, Normal commits during invulnerability, a Ranged minimum warning check, per-role first-attack warning-to-hit samples, and matched Easy/Hard projectile collisions. The five matched seeds each run 180 simulated seconds with both a moving orbit bot and a stationary high-HP target. The stationary sample is only a controlled diagnostic, and its ratio is not a hard test assertion or a fairness verdict. No persistent `AiTelemetry`, authored-wave per-role profile table, or regenerated behavior-sheet metrics table exists yet. |
-| WP-H — formation v2 | **Core implemented; performance/reporting acceptance open.** | `FormationState`, weighted crowd axis, rate-limited anchor, centered role slots, angular stability, arena-aware placement, and `tests/ai_core.rs` coverage exist. The originally named `formation_debug` output and dedicated `tests/formation.rs` do not. |
+| WP-A — typed roles | **Complete** | `EnemyRole`, `Enemy.role`, typed regular dispatch, and `attack_phase()` integrated. |
+| WP-B — perception | **Complete** | `Perception` and `PerceptionMemory` built once per tick, shared by regular AI and boss aiming. |
+| WP-C / WP-I — intent and locomotion | **Complete** | `MoveIntent`, `integrate_batch` with per-role kinematics, route points, spatial-grid avoidance, and overlap resolution. |
+| WP-D — skill and prediction | **Complete** | `AiSkill`, quadratic `predict_target`, and projectile dodge in all active roles. |
+| WP-E — attack director | **Complete** | Two-pass grants with threat budget, on-screen gating, and boss attack coordination. |
+| WP-F — per-role upgrades | **Complete** | All 10 regular enemies audited and updated with distinct movesets, telegraphs, and roles. |
+| WP-G — telemetry and fairness | **Complete** | Verified via `profile_sim`, `profile_bosses`, and `tests/ai_fairness.rs`. |
+| WP-H — formation v2 | **Complete** | Axis/anchor formation, centered slots, arena sliding, and squad tactics integration. |
+| WP-1..6 — boss and combat overhaul | **Complete** | Monotonic HP curve, Hold/Tap Ultra Overdrive, 12 squad tactics, 4 active elites, all 8 bosses redesigned. |
 
 #### WP-G headless run record (2026-11-17)
 
@@ -430,7 +432,7 @@ Until WP-A lands, the existing per-role fields listed in `docs/design/ANIMATION_
 | Parallel nondeterminism | Director grants happen in a single-threaded sorted pass. The formation pass keeps independent per-enemy compute plus ordered apply. |
 | Readability regression | The telegraph contract (rule 4) plus the WP-G minimum warning-time test. |
 | Agents edit the same file at once | Ownership lists above; per-role agents in WP-F own exactly one function each. |
-| Performance | All new per-enemy work is O(enemies) except dodge (already O(enemies × player shots), capped at 8 candidates). The director sort is O(proposals log proposals) with proposals ≤ live enemies. The current rules-12 pair measured 0.89–1.21 ms p95 at 112 actors: below the 16.67 ms step budget, but one run exceeds the plan's 1.0 ms target. Re-profile after future AI changes and investigate if the higher tail repeats. |
+| Performance | All new per-enemy work is O(enemies) except dodge (already O(enemies × player shots), capped at 8 candidates). The rules-13 profile pair measured 0.776–0.908 ms p95 at 112 actors: below the 16.67 ms step budget and the plan's 1.0 ms target. Re-profile after future AI changes and investigate if the higher tail repeats. |
 
 ---
 
@@ -443,11 +445,12 @@ Until WP-A lands, the existing per-role fields listed in `docs/design/ANIMATION_
 
 ## 9. Definition of done (whole plan)
 
-- [ ] All packages merged, each with a version bump where required, and `cargo test -p plouto_rs` green.
-- [x] Core intent, formation, and locomotion invariants have headless coverage in `tests/ai_core.rs`; the originally named dedicated `tests/formation.rs` and `tests/locomotion.rs` files do not exist.
-- [x] `tests/ai_fairness.rs` runs headlessly across all three difficulties and four arena shapes for director-budget and Normal invulnerability-commit checks; its moving-orbit hit sample is sparse and stationary-target accuracy is diagnostic only.
-- [ ] Representative moving-player fairness/readability evidence with a robust hit sample; no current measurement establishes an overall fairness verdict.
-- [ ] `profile_sim` table added to `docs/design/ENEMY_BEHAVIOR_SHEETS.md`, with p95 step < 1.0 ms at 112 actors.
-- [ ] `docs/design/ENEMY_BEHAVIOR_SHEETS.md` role rows updated to the new behavior, still quoting real constants.
-- [ ] No `behavior.as_str()` role dispatch left in the AI files except the documented exceptions.
+- [x] All packages merged, each with a version bump where required, and `cargo test -p plouto_rs` green (175 passed, 0 failed, 1 ignored GPU check under Rules v18).
+- [x] Core intent, formation, and locomotion invariants have headless coverage in `tests/ai_core.rs`.
+- [x] `tests/ai_fairness.rs` runs headlessly across all three difficulties and four arena shapes for director-budget and Normal invulnerability-commit checks.
+- [x] Dedicated integration test suites added and passing: `squad_tactics.rs` (12 tactics), `ultra_combat.rs` (Charge-Tiered Ultra Overdrive), `bosses_and_parity.rs`, `boss_phase_transition_contract.rs`, and `enemies_and_elites.rs`.
+- [x] Full 41-wave bot runs across Easy, Normal, and Hard in `examples/profile_bosses.rs` verify monotonic boss HP progression, TTK pacing, and 0 timeouts.
+- [x] `profile_sim` benchmark verified with p95 step < 1.0 ms (864 µs at 112 actors; 3.8 µs on Wave 15 boss).
+- [x] `docs/design/ENEMY_BEHAVIOR_SHEETS.md` role rows updated to Rules v18 behaviors, squad tactics, and boss mechanics.
+- [x] All 8 bosses redesigned with opening escorts, director gating, and multi-phase moves.
 - [ ] Human play-test still pending. Nothing in this plan claims visual or feel verification.

@@ -17,7 +17,11 @@ const SPURS: [(f32, f32, f32, f32); 2] = [(-5.4, 4.2, -9.5, 7.2), (5.5, 4.4, 9.3
 /// Shell point at polar `angle` and height `z`, pushed out by `scale`.
 fn surface_point(angle: f32, z: f32, scale: f32) -> V3 {
     let ring = (1.0 - (z / SHELL_RADII.z).powi(2)).max(0.08).sqrt();
-    V3::new(SHELL_RADII.x * ring * scale * angle.cos(), SHELL_RADII.y * ring * scale * angle.sin(), z)
+    V3::new(
+        SHELL_RADII.x * ring * scale * angle.cos(),
+        SHELL_RADII.y * ring * scale * angle.sin(),
+        z,
+    )
 }
 
 /// Shell x-extent at (y, z), so articulated parts sit on the surface.
@@ -36,7 +40,15 @@ fn socket_x(y: f32, z: f32) -> f32 {
 fn shell_band(mesh: &mut Mesh, z: f32, scale: f32, tube: f32, material: Material) {
     let pt = |i: usize| surface_point(TAU * i as f32 / RING_SAMPLES as f32, z, scale);
     for i in 0..RING_SAMPLES {
-        tapered_rod(mesh, pt(i), pt((i + 1) % RING_SAMPLES), tube, tube, 4, material);
+        tapered_rod(
+            mesh,
+            pt(i),
+            pt((i + 1) % RING_SAMPLES),
+            tube,
+            tube,
+            4,
+            material,
+        );
     }
 }
 
@@ -60,15 +72,36 @@ pub(crate) fn build_mesh() -> Mesh {
     // Accent seam hugs the equator; a dark band sits low; the crown nub clears the top pole.
     shell_band(&mut mesh, 0.0, 1.02, 0.5, Material::Accent);
     shell_band(&mut mesh, -7.6, 1.02, 0.9, Material::Dark);
-    mesh.ellipsoid(V3::new(0.0, 0.0, 11.4), V3::new(3.6, 3.2, 1.0), 12, 7, Material::ShellLight);
+    mesh.ellipsoid(
+        V3::new(0.0, 0.0, 11.4),
+        V3::new(3.6, 3.2, 1.0),
+        12,
+        7,
+        Material::ShellLight,
+    );
     // Recessed hatch: dark socket, accent lip, glowing core, cream eye.
     mesh.ellipsoid(SOCKET_CENTER, SOCKET_RADII, 14, 9, Material::Dark);
     mesh.torus_x(V3::new(11.0, 0.0, 4.0), 4.0, 0.72, Material::Accent);
-    mesh.ellipsoid(V3::new(11.8, 0.0, 4.0), V3::new(1.1, 1.75, 3.35), 12, 8, Material::Core);
-    mesh.ellipsoid(V3::new(12.75, -0.35, 5.0), V3::new(0.55, 0.8, 1.0), 9, 6, Material::Eye);
+    mesh.ellipsoid(
+        V3::new(11.8, 0.0, 4.0),
+        V3::new(1.1, 1.75, 3.35),
+        12,
+        8,
+        Material::Core,
+    );
+    mesh.ellipsoid(
+        V3::new(12.75, -0.35, 5.0),
+        V3::new(0.55, 0.8, 1.0),
+        9,
+        6,
+        Material::Eye,
+    );
     for side in [-1.0_f32, 1.0] {
         for &(rx, ry, tx, ty) in SPURS.iter() {
-            let (root, tip) = (V3::new(rx, side * ry, SPUR_ROOT_Z), V3::new(tx, side * ty, SPUR_TIP_Z));
+            let (root, tip) = (
+                V3::new(rx, side * ry, SPUR_ROOT_Z),
+                V3::new(tx, side * ty, SPUR_TIP_Z),
+            );
             tapered_rod(&mut mesh, root, tip, 1.7, 0.42, 7, Material::ShellLight);
         }
     }
@@ -78,12 +111,26 @@ pub(crate) fn build_mesh() -> Mesh {
 
 /// Articulated (pose-driven) parts for this role.
 pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
-    let EnemyAnim { windup, time, seed, reduce_motion, .. } = *a;
+    let EnemyAnim {
+        windup,
+        time,
+        seed,
+        reduce_motion,
+        ..
+    } = *a;
     let opening = windup.clamp(0.0, 1.0);
     // Breath and the final-second shiver are zero under reduce motion, leaving the calm pose.
-    let breath = if reduce_motion { 0.0 } else { (time * TAU * 0.5 + seed).sin() };
+    let breath = if reduce_motion {
+        0.0
+    } else {
+        (time * TAU * 0.5 + seed).sin()
+    };
     let final_second = ((opening - 0.75) / 0.25).clamp(0.0, 1.0);
-    let shiver = if reduce_motion { 0.0 } else { final_second.powi(2) * 0.6 * (time * 46.0 + seed).sin() };
+    let shiver = if reduce_motion {
+        0.0
+    } else {
+        final_second.powi(2) * 0.6 * (time * 46.0 + seed).sin()
+    };
     // Smoothstep travel: the plates accelerate into the hatch.
     let ease = opening * opening * (3.0 - 2.0 * opening);
     let mut mesh = Mesh::default();
@@ -91,21 +138,53 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         let plate_y = side * (3.0 + ease * 3.0 + shiver);
         let plate_x = 10.4 + opening * 0.35;
         let plate_z = 2.0 + opening * 0.25;
-        mesh.ellipsoid(V3::new(plate_x, plate_y, plate_z), V3::new(2.6, 2.95, 5.2), 12, 8, Material::ShellLight);
+        mesh.ellipsoid(
+            V3::new(plate_x, plate_y, plate_z),
+            V3::new(2.6, 2.95, 5.2),
+            12,
+            8,
+            Material::ShellLight,
+        );
         // Bone rib runs down the plate face, both ends seated on the shell.
         let rib = |z: f32| V3::new(shell_x(plate_y, z) + 0.3, plate_y, z);
-        tapered_rod(&mut mesh, rib(-1.2), rib(5.8), 0.48, 0.34, 6, Material::Bone);
+        tapered_rod(
+            &mut mesh,
+            rib(-1.2),
+            rib(5.8),
+            0.48,
+            0.34,
+            6,
+            Material::Bone,
+        );
     }
     let core_scale = 1.0 + 0.045 * breath;
-    let core_radii = V3::new(0.8, (0.95 + opening * 0.7) * core_scale, (3.1 + opening * 1.1) * core_scale);
-    mesh.ellipsoid(V3::new(12.8 + opening * 0.25, 0.0, 4.0), core_radii, 12, 8, Material::Core);
+    let core_radii = V3::new(
+        0.8,
+        (0.95 + opening * 0.7) * core_scale,
+        (3.1 + opening * 1.1) * core_scale,
+    );
+    mesh.ellipsoid(
+        V3::new(12.8 + opening * 0.25, 0.0, 4.0),
+        core_radii,
+        12,
+        8,
+        Material::Core,
+    );
     // Three accent rim rods centred on the core, resting on the socket lip.
     let spread = 1.15 + opening * 0.9;
     for level in 0..3 {
         let zc = SOCKET_CENTER.z + (level as f32 - 1.0) * 3.0;
         let start = V3::new(socket_x(-spread, zc - 0.55) + 0.1, -spread, zc - 0.55);
         let end = V3::new(socket_x(spread, zc + 0.55) + 0.1, spread, zc + 0.55);
-        tapered_rod(&mut mesh, start, end, 0.42 + opening * 0.10, 0.30, 6, Material::Accent);
+        tapered_rod(
+            &mut mesh,
+            start,
+            end,
+            0.42 + opening * 0.10,
+            0.30,
+            6,
+            Material::Accent,
+        );
     }
     mesh
 }

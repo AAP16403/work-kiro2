@@ -1,4 +1,9 @@
+#[cfg(not(target_os = "android"))]
 pub mod gamepad;
+#[cfg(target_os = "android")]
+#[path = "gamepad_stub.rs"]
+pub mod gamepad;
+pub mod glyphs;
 pub mod mapping;
 pub mod rumble;
-pub mod glyphs;
+pub mod touch;

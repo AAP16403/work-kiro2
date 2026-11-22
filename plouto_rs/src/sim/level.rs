@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use crate::sim::config::{
     enemy_radius, ELITE_HP_MULT, ELITE_SHIELDED_HP_FRAC, ELITE_SPAWN_BASE_WAVE, ELITE_SPAWN_CHANCE,
-    ELITE_SWIFT_SPEED_MULT,
-    ULTRA_GUARANTEE_WAVE_GAP, ULTRA_KILL_BASE_CHANCE, ULTRA_KILL_PITY_THRESHOLD,
-    ULTRA_SPAWN_MIN_WAVE, ULTRA_WAVE_SPAWN_BASE, ULTRA_WAVE_SPAWN_MAX, ULTRA_WAVE_SPAWN_PER_WAVE,
+    ELITE_SWIFT_SPEED_MULT, ULTRA_GUARANTEE_WAVE_GAP, ULTRA_KILL_BASE_CHANCE,
+    ULTRA_KILL_PITY_THRESHOLD, ULTRA_SPAWN_MIN_WAVE, ULTRA_WAVE_SPAWN_BASE, ULTRA_WAVE_SPAWN_MAX,
+    ULTRA_WAVE_SPAWN_PER_WAVE,
 };
 use crate::sim::drone::DRONE_DROP_SHARE;
 use crate::sim::enemy::{boss_title, Enemy};
@@ -32,7 +32,7 @@ pub fn difficulty_mods(difficulty: &str) -> DifficultyMods {
             hp: 0.88,
             speed: 0.92,
             powerup: 1.15,
-            boss_hp: 0.92,
+            boss_hp: 0.85,
             dash_cd: 0.90,
             max_enemies: 10,
         },
@@ -41,7 +41,7 @@ pub fn difficulty_mods(difficulty: &str) -> DifficultyMods {
             hp: 1.16,
             speed: 1.08,
             powerup: 0.90,
-            boss_hp: 1.08,
+            boss_hp: 1.18,
             dash_cd: 1.12,
             max_enemies: 14,
         },
@@ -63,8 +63,7 @@ struct EnemyStatProfile {
     hp_mult: f32,
     speed_mult: f32,
     attack_mult: f32,
-    boss_base_hp: Option<f32>,
-    boss_wave_hp_gain: Option<f32>,
+    boss_hp_mult: Option<f32>,
 }
 
 const DEFAULT_PROFILE: EnemyStatProfile = EnemyStatProfile {
@@ -72,31 +71,121 @@ const DEFAULT_PROFILE: EnemyStatProfile = EnemyStatProfile {
     hp_mult: 1.0,
     speed_mult: 1.0,
     attack_mult: 1.0,
-    boss_base_hp: None,
-    boss_wave_hp_gain: None,
+    boss_hp_mult: None,
 };
 
 fn profile_for(behavior: &str) -> EnemyStatProfile {
     match behavior {
-        "chaser" => EnemyStatProfile { speed_mult: 1.32, ..DEFAULT_PROFILE },
-        "bomber" => EnemyStatProfile { hp_offset: -8.0, speed_mult: 1.2, ..DEFAULT_PROFILE },
-        "ranged" => EnemyStatProfile { hp_offset: -5.0, speed_mult: 0.85, attack_mult: 1.2, ..DEFAULT_PROFILE },
-        "charger" => EnemyStatProfile { hp_offset: 10.0, speed_mult: 1.05, attack_mult: 0.8, ..DEFAULT_PROFILE },
-        "swarm" => EnemyStatProfile { hp_mult: 0.5, speed_mult: 1.45, attack_mult: 0.5, ..DEFAULT_PROFILE },
-        "tank" => EnemyStatProfile { hp_mult: 2.0, speed_mult: 0.55, attack_mult: 0.9, ..DEFAULT_PROFILE },
-        "spitter" => EnemyStatProfile { hp_offset: -3.0, speed_mult: 0.9, attack_mult: 1.5, ..DEFAULT_PROFILE },
-        "flyer" => EnemyStatProfile { hp_offset: -7.0, speed_mult: 1.55, attack_mult: 0.7, ..DEFAULT_PROFILE },
-        "engineer" => EnemyStatProfile { hp_offset: 6.0, speed_mult: 0.75, attack_mult: 1.1, ..DEFAULT_PROFILE },
-        "sniper" => EnemyStatProfile { hp_offset: -10.0, speed_mult: 0.78, attack_mult: 1.15, ..DEFAULT_PROFILE },
-        "egg_sac" => EnemyStatProfile { hp_offset: 3.0, speed_mult: 0.0, ..DEFAULT_PROFILE },
-        "boss_thunder" => EnemyStatProfile { speed_mult: 0.9, attack_mult: 1.8, boss_base_hp: Some(150.0), boss_wave_hp_gain: Some(32.0), ..DEFAULT_PROFILE },
-        "boss_laser" => EnemyStatProfile { speed_mult: 1.1, attack_mult: 1.8, boss_base_hp: Some(135.0), boss_wave_hp_gain: Some(28.0), ..DEFAULT_PROFILE },
-        "boss_trapmaster" => EnemyStatProfile { speed_mult: 0.85, attack_mult: 1.7, boss_base_hp: Some(170.0), boss_wave_hp_gain: Some(30.0), ..DEFAULT_PROFILE },
-        "boss_swarmqueen" => EnemyStatProfile { speed_mult: 0.95, attack_mult: 1.7, boss_base_hp: Some(155.0), boss_wave_hp_gain: Some(26.0), ..DEFAULT_PROFILE },
-        "boss_brute" => EnemyStatProfile { speed_mult: 1.05, attack_mult: 1.9, boss_base_hp: Some(190.0), boss_wave_hp_gain: Some(34.0), ..DEFAULT_PROFILE },
-        "boss_abyss_gaze" => EnemyStatProfile { speed_mult: 1.0, attack_mult: 2.05, boss_base_hp: Some(210.0), boss_wave_hp_gain: Some(32.0), ..DEFAULT_PROFILE },
-        "boss_womb_core" => EnemyStatProfile { speed_mult: 0.9, attack_mult: 2.15, boss_base_hp: Some(240.0), boss_wave_hp_gain: Some(36.0), ..DEFAULT_PROFILE },
-        "boss_eclipse_archon" => EnemyStatProfile { speed_mult: 1.08, attack_mult: 2.0, boss_base_hp: Some(225.0), boss_wave_hp_gain: Some(34.0), ..DEFAULT_PROFILE },
+        "chaser" => EnemyStatProfile {
+            speed_mult: 1.32,
+            ..DEFAULT_PROFILE
+        },
+        "bomber" => EnemyStatProfile {
+            hp_offset: -8.0,
+            speed_mult: 1.2,
+            ..DEFAULT_PROFILE
+        },
+        "ranged" => EnemyStatProfile {
+            hp_offset: -5.0,
+            speed_mult: 0.85,
+            attack_mult: 1.2,
+            ..DEFAULT_PROFILE
+        },
+        "charger" => EnemyStatProfile {
+            hp_offset: 10.0,
+            speed_mult: 1.05,
+            attack_mult: 0.8,
+            ..DEFAULT_PROFILE
+        },
+        "swarm" => EnemyStatProfile {
+            hp_mult: 0.5,
+            speed_mult: 1.45,
+            attack_mult: 0.5,
+            ..DEFAULT_PROFILE
+        },
+        "tank" => EnemyStatProfile {
+            hp_mult: 2.0,
+            speed_mult: 0.55,
+            attack_mult: 0.9,
+            ..DEFAULT_PROFILE
+        },
+        "spitter" => EnemyStatProfile {
+            hp_offset: -3.0,
+            speed_mult: 0.9,
+            attack_mult: 1.5,
+            ..DEFAULT_PROFILE
+        },
+        "flyer" => EnemyStatProfile {
+            hp_offset: -7.0,
+            speed_mult: 1.55,
+            attack_mult: 0.7,
+            ..DEFAULT_PROFILE
+        },
+        "engineer" => EnemyStatProfile {
+            hp_offset: 6.0,
+            speed_mult: 0.75,
+            attack_mult: 1.1,
+            ..DEFAULT_PROFILE
+        },
+        "sniper" => EnemyStatProfile {
+            hp_offset: -10.0,
+            speed_mult: 0.78,
+            attack_mult: 1.15,
+            ..DEFAULT_PROFILE
+        },
+        "egg_sac" => EnemyStatProfile {
+            hp_offset: 3.0,
+            speed_mult: 0.0,
+            ..DEFAULT_PROFILE
+        },
+        "boss_thunder" => EnemyStatProfile {
+            speed_mult: 0.92,
+            attack_mult: 1.8,
+            boss_hp_mult: Some(1.00),
+            ..DEFAULT_PROFILE
+        },
+        "boss_laser" => EnemyStatProfile {
+            speed_mult: 1.12,
+            attack_mult: 1.8,
+            boss_hp_mult: Some(0.96),
+            ..DEFAULT_PROFILE
+        },
+        "boss_trapmaster" => EnemyStatProfile {
+            speed_mult: 0.88,
+            attack_mult: 1.7,
+            boss_hp_mult: Some(1.02),
+            ..DEFAULT_PROFILE
+        },
+        "boss_swarmqueen" => EnemyStatProfile {
+            speed_mult: 0.98,
+            attack_mult: 1.7,
+            boss_hp_mult: Some(0.98),
+            ..DEFAULT_PROFILE
+        },
+        "boss_brute" => EnemyStatProfile {
+            speed_mult: 1.06,
+            attack_mult: 1.9,
+            boss_hp_mult: Some(1.08),
+            ..DEFAULT_PROFILE
+        },
+        "boss_abyss_gaze" => EnemyStatProfile {
+            speed_mult: 1.02,
+            attack_mult: 2.05,
+            boss_hp_mult: Some(1.04),
+            ..DEFAULT_PROFILE
+        },
+        "boss_womb_core" => EnemyStatProfile {
+            speed_mult: 0.94,
+            attack_mult: 2.15,
+            boss_hp_mult: Some(1.10),
+            ..DEFAULT_PROFILE
+        },
+        "boss_eclipse_archon" => EnemyStatProfile {
+            speed_mult: 1.10,
+            attack_mult: 2.0,
+            boss_hp_mult: Some(1.14),
+            ..DEFAULT_PROFILE
+        },
         _ => DEFAULT_PROFILE,
     }
 }
@@ -109,8 +198,11 @@ pub fn enemy_stats(behavior: &str, wave: i32, difficulty: &str) -> (i32, f32, f3
     let base_speed = 55.0 + w * 2.0;
     let is_boss = behavior.starts_with("boss_");
 
-    let mut hp = if let (true, Some(b_hp), Some(w_gain)) = (is_boss, prof.boss_base_hp, prof.boss_wave_hp_gain) {
-        b_hp + w * w_gain
+    let mut hp = if is_boss {
+        let w_quad = w.min(45.0);
+        let w_endless = (w - 45.0).max(0.0);
+        let curve = 720.0 + 78.0 * w_quad + 4.8 * w_quad * w_quad + 460.0 * w_endless;
+        curve * prof.boss_hp_mult.unwrap_or(1.0)
     } else if behavior == "swarm" {
         (base_hp * prof.hp_mult + prof.hp_offset).max(8.0)
     } else {
@@ -120,17 +212,7 @@ pub fn enemy_stats(behavior: &str, wave: i32, difficulty: &str) -> (i32, f32, f3
     let speed = base_speed * prof.speed_mult * mods.speed;
     let atk_mult = prof.attack_mult.clamp(0.5, 2.5);
     hp *= if is_boss { mods.boss_hp } else { mods.hp };
-    if is_boss {
-        let growth = (1.14 + 0.007 * w).min(1.75);
-        hp *= growth;
-        // The first two authored bosses must survive long enough for their three
-        // phase routines to read clearly. Later bosses already have healthy
-        // encounter times, so leave their wave-scaled durability alone.
-        if wave <= 10 {
-            hp *= 2.0;
-        }
-    }
-    ((hp as i32).max(1), speed, atk_mult)
+    ((hp.round() as i32).max(1), speed, atk_mult)
 }
 
 pub fn spawn_attack_cd_range(behavior: &str) -> (f32, f32) {
@@ -177,9 +259,8 @@ pub fn get_boss_for_wave(wave: i32, rng: &mut SimRng) -> &'static str {
     if idx < INTRO.len() {
         return INTRO[idx];
     }
-    // Give the newest encounter a clean first appearance before it joins the late-game pool.
-    if idx == INTRO.len() + 2 {
-        return LATE[2];
+    if let Some(&boss) = LATE.get(idx - INTRO.len()) {
+        return boss;
     }
     if rng.f32() < 0.28 {
         let legacy_pool = &INTRO[2..];
@@ -198,14 +279,54 @@ struct EnemyClass {
 }
 
 const ENEMY_CLASSES: &[EnemyClass] = &[
-    EnemyClass { key: "frontline", members: &[("chaser", 1.0), ("charger", 0.9)], unlock_wave: 1, weight: 3.0 },
-    EnemyClass { key: "gunline", members: &[("ranged", 1.0)], unlock_wave: 2, weight: 2.2 },
-    EnemyClass { key: "explosive", members: &[("bomber", 1.0)], unlock_wave: 3, weight: 1.6 },
-    EnemyClass { key: "swarmers", members: &[("swarm", 1.0)], unlock_wave: 4, weight: 1.7 },
-    EnemyClass { key: "control", members: &[("engineer", 1.0)], unlock_wave: 6, weight: 1.2 },
-    EnemyClass { key: "bruisers", members: &[("tank", 1.0)], unlock_wave: 7, weight: 1.0 },
-    EnemyClass { key: "pressure", members: &[("spitter", 1.0), ("flyer", 0.8)], unlock_wave: 9, weight: 1.3 },
-    EnemyClass { key: "marksmen", members: &[("sniper", 1.0)], unlock_wave: 8, weight: 0.9 },
+    EnemyClass {
+        key: "frontline",
+        members: &[("chaser", 1.0), ("charger", 0.9)],
+        unlock_wave: 1,
+        weight: 3.0,
+    },
+    EnemyClass {
+        key: "gunline",
+        members: &[("ranged", 1.0)],
+        unlock_wave: 2,
+        weight: 2.2,
+    },
+    EnemyClass {
+        key: "explosive",
+        members: &[("bomber", 1.0)],
+        unlock_wave: 3,
+        weight: 1.6,
+    },
+    EnemyClass {
+        key: "swarmers",
+        members: &[("swarm", 1.0)],
+        unlock_wave: 4,
+        weight: 1.7,
+    },
+    EnemyClass {
+        key: "control",
+        members: &[("engineer", 1.0)],
+        unlock_wave: 6,
+        weight: 1.2,
+    },
+    EnemyClass {
+        key: "bruisers",
+        members: &[("tank", 1.0)],
+        unlock_wave: 7,
+        weight: 1.0,
+    },
+    EnemyClass {
+        key: "pressure",
+        members: &[("spitter", 1.0), ("flyer", 0.8)],
+        unlock_wave: 9,
+        weight: 1.3,
+    },
+    EnemyClass {
+        key: "marksmen",
+        members: &[("sniper", 1.0)],
+        unlock_wave: 8,
+        weight: 0.9,
+    },
 ];
 
 // Authored class combinations give the first twenty waves an intentional cadence.
@@ -299,9 +420,7 @@ fn spaced_wave_spawn(
         let candidate = random_spawn_map_edge(Vec2::ZERO, spawn_radius, map_type, rng);
         let clearance = spawned
             .iter()
-            .map(|enemy| {
-                (candidate - enemy.pos).length() - (new_radius + enemy.radius + 10.0)
-            })
+            .map(|enemy| (candidate - enemy.pos).length() - (new_radius + enemy.radius + 10.0))
             .fold(f32::INFINITY, f32::min);
         let player_clearance = (candidate - player_pos).length() - min_player_gap;
         let quality = clearance.min(player_clearance);
@@ -352,7 +471,10 @@ pub fn plan_wave(
     // and a rotating wildcard in later waves. This gives new attacks room to read before they
     // are combined into denser encounters.
     if (1..=20).contains(&w) {
-        for key in EARLY_WAVE_TEMPLATES[(w - 1) as usize].iter().take(uniq_target) {
+        for key in EARLY_WAVE_TEMPLATES[(w - 1) as usize]
+            .iter()
+            .take(uniq_target)
+        {
             if let Some(index) = pool.iter().position(|class| class.key == *key) {
                 selected.push(pool.remove(index));
             }
@@ -360,7 +482,16 @@ pub fn plan_wave(
         // Keep the director stable if a future roster edit removes or relocks
         // one of the authored entries. The fallback order is fixed and only
         // draws from classes that are already unlocked for this wave.
-        for key in ["frontline", "gunline", "swarmers", "explosive", "control", "bruisers", "pressure", "marksmen"] {
+        for key in [
+            "frontline",
+            "gunline",
+            "swarmers",
+            "explosive",
+            "control",
+            "bruisers",
+            "pressure",
+            "marksmen",
+        ] {
             if selected.len() >= uniq_target {
                 break;
             }
@@ -419,7 +550,10 @@ pub fn plan_wave(
         } else {
             selectable
         };
-        let weights: Vec<f32> = choices.iter().map(|&i| selected[i].weight.max(0.1)).collect();
+        let weights: Vec<f32> = choices
+            .iter()
+            .map(|&i| selected[i].weight.max(0.1))
+            .collect();
         let picked = choices[rng.weighted_index(&weights)];
         counts_by_idx[picked] += 1;
     }
@@ -558,7 +692,8 @@ fn pick_powerup_kind_for_wave(
     }
 
     let ultra_chance = if source == "wave" {
-        (ULTRA_WAVE_SPAWN_BASE + ((wave - ULTRA_SPAWN_MIN_WAVE).max(0) as f32) * ULTRA_WAVE_SPAWN_PER_WAVE)
+        (ULTRA_WAVE_SPAWN_BASE
+            + ((wave - ULTRA_SPAWN_MIN_WAVE).max(0) as f32) * ULTRA_WAVE_SPAWN_PER_WAVE)
             .min(ULTRA_WAVE_SPAWN_MAX)
     } else {
         ULTRA_KILL_BASE_CHANCE
@@ -634,13 +769,19 @@ pub fn spawn_loot_on_enemy_death(
     if behavior.starts_with("boss_") {
         let boss_weapon_key = get_upgrade_key_for_wave(wave + 1, current_weapon, rng);
         let wpos = pos + Vec2::new(rng.range_f32(-20.0, 20.0), rng.range_f32(-20.0, 20.0));
-        powerups.push(PowerUp::new(wpos, "weapon", Some(boss_weapon_key.to_string())));
+        powerups.push(PowerUp::new(
+            wpos,
+            "weapon",
+            Some(boss_weapon_key.to_string()),
+        ));
 
         let sustain = ["heal", "shield", "laser"][rng.index(3)];
         let spos = pos + Vec2::new(rng.range_f32(-35.0, 35.0), rng.range_f32(-35.0, 35.0));
         powerups.push(PowerUp::new(spos, sustain, None));
 
-        if wave >= ULTRA_SPAWN_MIN_WAVE && (wave - pity.last_ultra_wave) >= ULTRA_GUARANTEE_WAVE_GAP.max(2) {
+        if wave >= ULTRA_SPAWN_MIN_WAVE
+            && (wave - pity.last_ultra_wave) >= ULTRA_GUARANTEE_WAVE_GAP.max(2)
+        {
             let upos = pos + Vec2::new(rng.range_f32(-30.0, 30.0), rng.range_f32(-30.0, 30.0));
             powerups.push(PowerUp::new(upos, "ultra", None));
             pity.last_ultra_wave = wave;
@@ -752,6 +893,12 @@ pub fn spawn_wave_enemies(
                 if rng.f32() < chance {
                     is_elite = true;
                     affix = choose_elite_affix(rng);
+                    // Prevent suicide melee roles from rolling healer affix when a non-support hull spawns.
+                    if affix == "mender"
+                        && matches!(behavior_name.as_str(), "swarm" | "chaser" | "charger")
+                    {
+                        affix = if rng.f32() < 0.5 { "swift" } else { "volatile" };
+                    }
                     hp = ((hp as f32) * ELITE_HP_MULT).round() as i32;
                     if affix == "swift" {
                         speed *= ELITE_SWIFT_SPEED_MULT;
@@ -768,8 +915,11 @@ pub fn spawn_wave_enemies(
             e.is_elite = is_elite;
             e.elite_affix = affix.to_string();
             e.shield = shield_val;
+            e.ai.shield_max = shield_val;
             if affix == "mender" {
                 e.ai.mender_cd = 1.2 + ((id.wrapping_mul(37) % 120) as f32 / 100.0);
+            } else if affix == "warden" {
+                e.ai.elite_action_cd = 2.0 + ((id.wrapping_mul(29) % 150) as f32 / 100.0);
             }
             let (lo, hi) = spawn_attack_cd_range(behavior_name);
             e.attack_cd = rng.range_f32(lo, hi) / attack_mult.clamp(0.6, 1.6);

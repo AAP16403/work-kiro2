@@ -1,9 +1,19 @@
-use crate::sim::enemy::{AttackDenialReason, Enemy, EnemyRole, EnemySubState};
+use crate::sim::enemy::{AttackDenialReason, AttackPhase, Enemy, EnemyRole, EnemySubState};
 
 const MAX_ATTACK_WAIT_SECONDS: f32 = 1.6;
 const FORCED_ATTACK_STAGGER_SECONDS: f32 = 0.35;
 const REGULAR_SAME_ROLE_STAGGER: f32 = 0.20;
 const BOSS_SAME_ROLE_STAGGER: f32 = 0.28;
+
+fn boss_is_committed(enemy: &Enemy) -> bool {
+    enemy.is_boss()
+        && !enemy.is_dead
+        && enemy.hp > 0
+        && matches!(
+            enemy.attack_phase(),
+            AttackPhase::Windup { .. } | AttackPhase::Active
+        )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttackCategory {
@@ -56,6 +66,7 @@ pub struct AttackProposal {
     pub denied_t: f32,
     pub attack_range: f32,
     pub dist_to_player: f32,
+    pub tactic_bonus: f32,
 }
 
 /// Deterministic two-pass threat-aware attack director.
@@ -66,6 +77,8 @@ pub struct AttackDirector {
     pub active_weight: u8,
     pub budget: u8,
     pub boss_present: bool,
+    boss_committed: bool,
+    swarm_committed: bool,
     active_categories: [bool; 3],
     proposals: Vec<AttackProposal>,
 }
@@ -74,12 +87,14 @@ impl AttackDirector {
     pub fn new(enemies: &[Enemy], breathing_room_left: f32, skill_coordination: f32) -> Self {
         let mut live_non_boss = 0usize;
         let mut boss_present = false;
+        let mut boss_committed = false;
         let mut active_weight: u8 = 0;
         let mut active_categories = [false; 3];
 
         for enemy in enemies.iter().filter(|e| !e.is_dead && e.hp > 0) {
             if enemy.is_boss() {
                 boss_present = true;
+                boss_committed |= boss_is_committed(enemy);
             } else {
                 live_non_boss += 1;
             }
@@ -107,6 +122,8 @@ impl AttackDirector {
             active_weight,
             budget,
             boss_present,
+            boss_committed,
+            swarm_committed: false,
             active_categories,
             proposals: Vec::with_capacity(16),
         }
@@ -114,6 +131,14 @@ impl AttackDirector {
 
     pub fn propose(&mut self, proposal: AttackProposal) {
         self.proposals.push(proposal);
+    }
+
+    pub fn boss_has_priority(&self) -> bool {
+        self.boss_committed
+    }
+
+    pub fn reserve_swarm_approach(&mut self) {
+        self.swarm_committed = true;
     }
 
     pub fn resolve(
@@ -129,6 +154,10 @@ impl AttackDirector {
             return;
         }
 
+        // Read the boss phase after its update, so entering a windup this tick
+        // also reserves the opening. Already committed escorts finish their cue.
+        let boss_committed =
+            self.boss_committed || (self.boss_present && enemies.iter().any(boss_is_committed));
         let any_on_screen = self.proposals.iter().any(|p| p.on_screen);
         let active_cats = self.active_categories;
         let mut scored: Vec<(f32, AttackProposal)> = self
@@ -138,8 +167,16 @@ impl AttackDirector {
                 let on_screen = if p.on_screen { 1.0 } else { 0.0 };
                 let in_range = if p.range_ok { 1.0 } else { 0.0 };
                 let denied = (p.denied_t / MAX_ATTACK_WAIT_SECONDS).min(1.0);
-                let category_idle = if !active_cats[p.category as usize] { 1.0 } else { 0.0 };
-                let score = 3.0 * on_screen + 2.0 * in_range + 1.5 * denied + 1.0 * category_idle;
+                let category_idle = if !active_cats[p.category as usize] {
+                    1.0
+                } else {
+                    0.0
+                };
+                let score = 3.0 * on_screen
+                    + 2.0 * in_range
+                    + 1.5 * denied
+                    + 1.0 * category_idle
+                    + p.tactic_bonus;
                 (score, p)
             })
             .collect();
@@ -165,21 +202,26 @@ impl AttackDirector {
             }
             let role_idx = p.role.index();
             let last_role_start = dir_state.last_start_by_role[role_idx];
-            let staggered = last_role_start > -999.0 && (enemy_time - last_role_start) < same_role_stagger;
+            let staggered =
+                last_role_start > -999.0 && (enemy_time - last_role_start) < same_role_stagger;
             let within_budget = self
                 .active_weight
                 .saturating_add(granted_weight)
                 .saturating_add(p.weight)
                 <= self.budget;
-            let offscreen_blocked = any_on_screen
-                && !p.on_screen
-                && !(p.role == EnemyRole::Sniper && p.sniper_visible);
+            let offscreen_blocked =
+                any_on_screen && !p.on_screen && !(p.role == EnemyRole::Sniper && p.sniper_visible);
             let forced = p.denied_t >= MAX_ATTACK_WAIT_SECONDS
                 && forced_grants == 0
+                && self.active_weight <= self.budget
                 && (enemy_time - dir_state.last_forced_start) >= FORCED_ATTACK_STAGGER_SECONDS
                 && (p.on_screen || p.dist_to_player <= 1.2 * p.attack_range);
 
-            if (within_budget && !staggered && !offscreen_blocked) || forced {
+            let swarm_has_priority = self.swarm_committed && p.category == AttackCategory::Melee;
+            if !boss_committed
+                && !swarm_has_priority
+                && ((within_budget && !staggered && !offscreen_blocked) || forced)
+            {
                 granted_weight = granted_weight.saturating_add(p.weight);
                 if forced && (!within_budget || staggered || offscreen_blocked) {
                     forced_grants = forced_grants.saturating_add(1);
@@ -263,6 +305,7 @@ mod tests {
             denied_t: 0.0,
             attack_range: 740.0,
             dist_to_player: 260.0,
+            tactic_bonus: 0.0,
         });
         director.resolve(&mut enemies, &mut state, 1.0, 1.0 / 60.0, 0.0, 0.95);
         assert!(enemies[0].ai.director_granted);
@@ -292,6 +335,7 @@ mod tests {
             denied_t: 0.0,
             attack_range: 330.0,
             dist_to_player: 700.0,
+            tactic_bonus: 0.0,
         });
         director.propose(AttackProposal {
             enemy_idx: 1,
@@ -306,6 +350,7 @@ mod tests {
             denied_t: 0.0,
             attack_range: 330.0,
             dist_to_player: 180.0,
+            tactic_bonus: 0.0,
         });
         director.resolve(&mut enemies, &mut state, 1.0, 1.0 / 60.0, 0.0, 1.0);
         assert!(!enemies[0].ai.director_granted);

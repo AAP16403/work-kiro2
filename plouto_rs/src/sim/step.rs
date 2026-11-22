@@ -1,31 +1,35 @@
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use crate::sim::ai_skill::ai_skill;
 use crate::sim::behaviors::{
-    cancel_attack_for_interrupt, commit_granted_attacks, remove_telegraph,
-    steer_clear_of_obstacles, update_regular_behavior, AttackScheduler, BehaviorContext,
-    TELEGRAPH_OWNER,
+    append_trap_capped, cancel_attack_for_interrupt, commit_granted_attacks, remove_telegraph,
+    steer_clear_of_obstacles, update_regular_behavior, BehaviorContext, TELEGRAPH_OWNER,
 };
 use crate::sim::bosses::update_boss_enemy;
 use crate::sim::config::{
-    BOOST_DAMAGE_REDUCTION, BOOST_RAM_COOLDOWN_SECONDS, BOOST_RAM_DAMAGE, BOOST_SPEED_MULT,
-    BOSS_WAVE_EVERY, CHAIN_HOPS_PER_STEP_MAX,
-    CHAIN_ARC_COLOR, ELITE_MENDER_COLOR, ELITE_REFLECT_COOLDOWN, ELITE_VOLATILE_COLOR,
-    elite_affix_color, ELITE_REFLECT_SPEED, ELITE_SPLIT_COUNT, ELITE_SPLIT_HP_FRAC,
-    ELITE_VOLATILE_BLAST_DAMAGE, ELITE_VOLATILE_BLAST_RADIUS, ENEMY_CONTACT_DAMAGE, FANFARE_MIN_GAP,
-    SHAKE_DECAY, SHAKE_HIT_CEILING,
-    SHAKE_HIT_FRAME_MAX, SHAKE_HIT_IMPULSE, SHAKE_CRIT_IMPULSE, SHAKE_PLAYER_HIT_BASE,
-    SHAKE_PLAYER_HIT_MAX, SHAKE_PLAYER_HIT_PER_HP, TANK_DEATH_BLAST_DAMAGE,
-    TANK_DEATH_BLAST_RADIUS, ULTRA_BEAM_COLOR, ULTRA_BEAM_THICKNESS, ULTRA_BEAM_TTL,
-    ULTRA_BLAST_RADIUS, ULTRA_COOLDOWN, ULTRA_DAMAGE_BASE, ULTRA_DAMAGE_MULT,
-    EVENT_METEOR_DODGE_WINDOW,
-    EVENT_METEOR_RADIUS, EVENT_METEOR_WARN, PLAYER_HIT_GRACE_SECONDS, enemy_color, powerup_color,
+    elite_affix_color, enemy_color, powerup_color, BOOST_DAMAGE_REDUCTION,
+    BOOST_RAM_COOLDOWN_SECONDS, BOOST_RAM_DAMAGE, BOOST_SPEED_MULT, BOSS_WAVE_EVERY,
+    CHAIN_ARC_COLOR, CHAIN_HOPS_PER_STEP_MAX, ELITE_MENDER_COLOR, ELITE_REFLECT_COOLDOWN,
+    ELITE_REFLECT_SPEED, ELITE_SPLIT_COUNT, ELITE_SPLIT_HP_FRAC, ELITE_VOLATILE_BLAST_DAMAGE,
+    ELITE_VOLATILE_BLAST_RADIUS, ELITE_VOLATILE_COLOR, ENEMY_CONTACT_DAMAGE,
+    EVENT_METEOR_DODGE_WINDOW, EVENT_METEOR_RADIUS, EVENT_METEOR_WARN, FANFARE_MIN_GAP,
+    PLAYER_HIT_GRACE_SECONDS, SHAKE_CRIT_IMPULSE, SHAKE_DECAY, SHAKE_HIT_CEILING,
+    SHAKE_HIT_FRAME_MAX, SHAKE_HIT_IMPULSE, SHAKE_PLAYER_HIT_BASE, SHAKE_PLAYER_HIT_MAX,
+    SHAKE_PLAYER_HIT_PER_HP, TANK_DEATH_BLAST_DAMAGE, TANK_DEATH_BLAST_RADIUS, ULTRA_BEAM_COLOR,
+    ULTRA_BEAM_THICKNESS, ULTRA_BEAM_TTL, ULTRA_BLAST_RADIUS, ULTRA_BOSS_TIER1_FRAC,
+    ULTRA_BOSS_TIER3_FRAC, ULTRA_BOSS_TIER4_FRAC, ULTRA_COOLDOWN, ULTRA_DAMAGE_BASE,
+    ULTRA_DAMAGE_MULT, ULTRA_HOLD_SECONDS, ULTRA_WAVE_HALF_WIDTH, ULTRA_WAVE_SPEED, ULTRA_WAVE_TTL,
+};
+use crate::sim::config::{
+    ECHO_COLOR, ECHO_RING_RADIUS, ECHO_RING_SECONDS, ELITE_MENDER_HEAL, ELITE_MENDER_INTERVAL,
+    ELITE_MENDER_RADIUS, MAGNET_RADIUS_NORMAL, MAGNET_RADIUS_SPECIAL, PICKUP_PULL_BASE_SPEED,
+    PICKUP_PULL_NEARBY_GAIN, PICKUP_RADIUS_NORMAL, PICKUP_RADIUS_SPECIAL,
 };
 use crate::sim::director::AttackDirector;
 use crate::sim::drone::update_drone;
 use crate::sim::enemy::{assign_run_keys, boss_title, swarm_formation_key, Enemy, EnemySubState};
 use crate::sim::events::{begin_wave_event, end_wave_event, update_arena_event, ArenaEvent};
-use crate::sim::hazards::LaserBeam;
+use crate::sim::hazards::{LaserBeam, PendingSplit, Trap, UltraWave};
 use crate::sim::layout::resolve_circle_obstacles;
 use crate::sim::level::{
     enemy_stats, maybe_spawn_wave_powerup, spawn_loot_on_enemy_death, spawn_wave_enemies,
@@ -37,8 +41,9 @@ use crate::sim::math::{
 };
 use crate::sim::mutators::{shape_enemy_volley, steer_velocity, tick_shield_regen};
 use crate::sim::perception::build_perception;
-use crate::sim::player::{perform_dash, recharge_dash, update_boost};
-use crate::sim::steer::compute_formation_targets;
+use crate::sim::player::{
+    compute_dash_cd, perform_dash, recharge_dash, shorten_dash_cooldown, update_boost,
+};
 use crate::sim::powerup::{
     apply_powerup, enemy_time_scale, equip_permanent_weapon, expire_timed_effects,
     expire_weapon_pickup, is_rare_powerup, pickup_magnet_mods, tick_powerups, timed_active,
@@ -51,17 +56,17 @@ use crate::sim::rpg::{
 };
 use crate::sim::specials::{
     apply_repulsor_shockwave, can_split_crit, chain_arc_damage, find_chain_target,
-    spawn_echo_projectile, step_ricochet_bounce, steer_homing_projectiles, EchoRing, RicochetStep,
+    spawn_echo_projectile, steer_homing_projectiles, step_ricochet_bounce, EchoRing, RicochetStep,
 };
 use crate::sim::state::{
     BossRewardOffer, DamageRejection, DamageResult, DamageTarget, PendingPlayerDamage,
     PendingReflect, SimEvent, SimInput, SimState,
 };
-use crate::sim::weapons::{get_effective_fire_rate, get_weapon_color, roll_wave_clear_upgrade, shot_sfx_for_weapon};
-use crate::sim::config::{
-    ECHO_COLOR, ECHO_RING_RADIUS, ECHO_RING_SECONDS, MAGNET_RADIUS_NORMAL, MAGNET_RADIUS_SPECIAL,
-    PICKUP_PULL_BASE_SPEED, PICKUP_PULL_NEARBY_GAIN, PICKUP_RADIUS_NORMAL, PICKUP_RADIUS_SPECIAL,
-    ELITE_MENDER_HEAL, ELITE_MENDER_INTERVAL, ELITE_MENDER_RADIUS,
+use crate::sim::steer::compute_formation_targets;
+use crate::sim::tactics::evaluate_squad_tactics;
+use crate::sim::weapons::{
+    get_effective_fire_rate, get_weapon_color, permanent_weapon_unlock, shot_sfx_for_weapon,
+    weapon_min_cooldown,
 };
 
 pub const WAVE_COOLDOWN_S: f32 = crate::sim::config::WAVE_COOLDOWN;
@@ -137,12 +142,7 @@ fn trigger_phase_shard(state: &mut SimState, events: &mut Vec<SimEvent>) {
     });
 }
 
-fn damage_player(
-    state: &mut SimState,
-    amount: i32,
-    source: &'static str,
-    grace_seconds: f32,
-) {
+fn damage_player(state: &mut SimState, amount: i32, source: &'static str, grace_seconds: f32) {
     state.pending_player_damage.push(PendingPlayerDamage {
         source,
         raw_damage: amount,
@@ -317,26 +317,27 @@ fn damage_enemy_idx(
     }
     let pos = state.enemies[idx].pos;
     let raw_damage = amount;
-    if state.enemies[idx].behavior == "tank" && state.enemies[idx].ai.push_t > 0.0 {
+    let bypass_armor = source == "ultra";
+    if !bypass_armor && state.enemies[idx].behavior == "tank" && state.enemies[idx].ai.push_t > 0.0
+    {
         amount = ((amount as f32) * 0.65).round().max(1.0) as i32;
         events.push(SimEvent::HitParticles {
             pos,
             color: [255, 185, 90],
         });
     }
-    let guarded = !state.enemies[idx].is_boss()
+    let guarded = !bypass_armor
+        && !state.enemies[idx].is_boss()
         && state.enemies.iter().any(|ward| {
             ward.id != target_id
                 && !ward.is_dead
                 && ward.hp > 0
                 && ward.is_elite
                 && ward.elite_affix == "warden"
-                && dist_sq(ward.pos, pos)
-                    <= crate::sim::config::ELITE_WARD_RADIUS.powi(2)
+                && dist_sq(ward.pos, pos) <= crate::sim::config::ELITE_WARD_RADIUS.powi(2)
         });
     if guarded {
-        let protected_amount = ((amount as f32)
-            * crate::sim::config::ELITE_WARD_DAMAGE_MULT)
+        let protected_amount = ((amount as f32) * crate::sim::config::ELITE_WARD_DAMAGE_MULT)
             .round()
             .max(1.0) as i32;
         let absorbed = amount - protected_amount;
@@ -346,6 +347,8 @@ fn damage_enemy_idx(
         }
     }
     state.enemies[idx].hit_flash_timer = 0.12;
+    state.enemies[idx].ai.shield_regen_idle = 0.0;
+    state.enemies[idx].ai.shield_channel_left = 0.0;
     events.push(SimEvent::Audio {
         clip: if is_crit { "hit_crit" } else { "hit" },
         volume: 0.5,
@@ -515,8 +518,7 @@ fn dodge_imminent_meteor_zones(state: &mut SimState, dt: f32) {
             if distance >= safe_radius {
                 continue;
             }
-            let time_pressure =
-                (1.0 - until_impact / EVENT_METEOR_DODGE_WINDOW).clamp(0.0, 1.0);
+            let time_pressure = (1.0 - until_impact / EVENT_METEOR_DODGE_WINDOW).clamp(0.0, 1.0);
             let proximity = (1.0 - distance / safe_radius).clamp(0.0, 1.0);
             let influence = time_pressure * proximity;
             if influence <= 0.0 {
@@ -558,8 +560,7 @@ fn reflect_back(
     let Some(idx) = state.enemies.iter().position(|e| e.id == enemy_id) else {
         return false;
     };
-    if state.enemies[idx].elite_affix != "reflector"
-        || state.enemies[idx].ai.reflect_cd_left > 0.0
+    if state.enemies[idx].elite_affix != "reflector" || state.enemies[idx].ai.reflect_cd_left > 0.0
     {
         return false;
     }
@@ -622,7 +623,14 @@ fn kill_enemy_uncredited(
     player_chain: bool,
     events: &mut Vec<SimEvent>,
 ) {
-    kill_enemy_inner(state, enemy_id, death_particles, player_chain, false, events);
+    kill_enemy_inner(
+        state,
+        enemy_id,
+        death_particles,
+        player_chain,
+        false,
+        events,
+    );
 }
 
 fn kill_enemy_inner(
@@ -652,6 +660,21 @@ fn kill_enemy_inner(
         state.lasers.retain(|hazard| hazard.source != behavior);
         state.traps.retain(|hazard| hazard.source != behavior);
         state.thunders.retain(|hazard| hazard.source != behavior);
+        state
+            .arena_cages
+            .retain(|c| c.owner_id != enemy_id && c.source != behavior);
+        state
+            .boss_meteors
+            .retain(|m| m.owner_id != enemy_id && m.source != behavior);
+        state
+            .phalanx_spears
+            .retain(|s| s.owner_id != enemy_id && s.source != behavior);
+        state
+            .refraction_nodes
+            .retain(|n| n.owner_id != enemy_id && n.source != behavior);
+        state
+            .gravity_fields
+            .retain(|g| g.owner_id != enemy_id && g.source != behavior);
     }
     let ecolor = enemy_color(&behavior, false);
     if death_particles {
@@ -740,29 +763,32 @@ fn kill_enemy_inner(
         }
     }
 
-    // Elite splitter spawns children with no affix
+    // Elite splitter queues a 0.35s mitosis fracture before spawning clamped twins (no frame-0 contact hit).
     if e.elite_affix == "splitter" {
         let count = ELITE_SPLIT_COUNT.max(1);
         let child_hp = ((e.max_hp as f32) * ELITE_SPLIT_HP_FRAC).max(1.0) as i32;
-        let child_cd = e.attack_cd.max(0.5);
-        let child_pad = SimState::enemy_radius_of(&behavior) + 6.0;
-        for i in 0..count {
-            let ang = TAU * (i as f32) / (count as f32);
-            let offset = Vec2::new(ang.cos() * 26.0, ang.sin() * 26.0);
-            let pos = clamp_entity_to_map(
-                e.pos + offset,
-                state.room_radius,
-                child_pad,
-                &state.map_type,
-            );
-            let cid = state.alloc_id();
-            let mut child = Enemy::new(cid, pos, child_hp, e.speed, &behavior);
-            child.max_hp = child_hp;
-            child.attack_cd = child_cd;
-            child.ai.attack_mult = e.ai.attack_mult;
-            assign_run_keys(&mut child, &mut state.enemy_spawn_count);
-            state.enemies.push(child);
-        }
+        let ang0 = (e.spawn_index as f32 * 0.73).rem_euclid(TAU);
+        let ang1 = ang0 + TAU / (count.max(2) as f32);
+        let offsets = [
+            Vec2::new(ang0.cos() * 28.0, ang0.sin() * 28.0),
+            Vec2::new(ang1.cos() * 28.0, ang1.sin() * 28.0),
+        ];
+        state.pending_splits.push(PendingSplit {
+            pos: e.pos,
+            offsets,
+            behavior: behavior.clone(),
+            hp: child_hp,
+            speed: e.speed,
+            attack_mult: e.ai.attack_mult,
+            delay_left: 0.35,
+            total_delay: 0.35,
+        });
+        events.push(SimEvent::Shockwave {
+            pos: e.pos,
+            color: [165, 235, 130],
+            max_radius: 44.0,
+            ttl: 0.35,
+        });
         events.push(SimEvent::AudioCue("split"));
     }
 
@@ -871,7 +897,9 @@ fn explode_player_shell(
         "mortar" => crate::sim::config::PLAYER_MORTAR_BLAST_RADIUS,
         _ => return,
     };
-    let targets: Vec<(u64, f32)> = state.enemies.iter()
+    let targets: Vec<(u64, f32)> = state
+        .enemies
+        .iter()
         .filter(|e| !e.is_dead && e.hp > 0 && Some(e.id) != ignore_enemy_id)
         .filter(|e| !p.hit_ids.contains(&e.id))
         .filter_map(|e| {
@@ -880,7 +908,9 @@ fn explode_player_shell(
         })
         .collect();
     for (id, distance) in targets {
-        let Some(idx) = state.enemies.iter().position(|e| e.id == id) else { continue };
+        let Some(idx) = state.enemies.iter().position(|e| e.id == id) else {
+            continue;
+        };
         let falloff = 1.0 - 0.5 * (distance / radius).clamp(0.0, 1.0);
         let damage = (p.damage as f32 * 0.8 * falloff).round().max(1.0) as i32;
         let source = match p.projectile_type.as_str() {
@@ -900,7 +930,10 @@ fn explode_player_shell(
         }
     }
     let (blast_color, blast_ttl) = if p.projectile_type == "mortar" {
-        ([255, 142, 66], crate::sim::config::PLAYER_MORTAR_BLAST_SECONDS)
+        (
+            [255, 142, 66],
+            crate::sim::config::PLAYER_MORTAR_BLAST_SECONDS,
+        )
     } else {
         ([255, 184, 86], 0.32)
     };
@@ -974,10 +1007,124 @@ fn explode_enemy_bomb(state: &mut SimState, p: &Projectile, events: &mut Vec<Sim
     if dist_sq(p.pos, state.player.pos) <= blast_r * blast_r {
         damage_player(state, blast_dmg, "enemy bomb", PLAYER_HIT_GRACE_SECONDS);
     }
+    if p.source == "boss_trapmaster" {
+        let pool_dmg = (blast_dmg as f32 * 0.65).round().max(6.0) as i32;
+        append_trap_capped(
+            &mut state.traps,
+            Trap::new(p.pos, 56.0, pool_dmg, 2.5, 0.35, "molten_pool").with_source(&p.source),
+        );
+    }
 }
 
-fn trigger_ultra(state: &mut SimState, input: &SimInput, events: &mut Vec<SimEvent>) {
-    if state.player.ultra_charges <= 0 || state.time < state.player.ultra_cd_until {
+fn explode_slag_boulder(state: &mut SimState, p: &Projectile, events: &mut Vec<SimEvent>) {
+    let blast_r = 68.0;
+    let blast_dmg = p.damage.max(12);
+    events.push(SimEvent::Shockwave {
+        pos: p.pos,
+        color: [255, 120, 75],
+        max_radius: blast_r,
+        ttl: 0.28,
+    });
+    events.push(SimEvent::Audio {
+        clip: "explode",
+        volume: 0.72,
+        pitch_jitter: 0.05,
+        min_gap: 0.05,
+    });
+    if dist_sq(p.pos, state.player.pos) <= blast_r * blast_r {
+        damage_player(state, blast_dmg, "slag boulder", PLAYER_HIT_GRACE_SECONDS);
+    }
+    let shard_dmg = (blast_dmg / 2).max(5);
+    for deg in [0.0_f32, 90.0, 180.0, 270.0] {
+        let rad = deg.to_radians();
+        let d = Vec2::new(rad.cos(), rad.sin());
+        state.projectiles.push(
+            Projectile::new(p.pos, d * 215.0, shard_dmg, 1.45, "enemy", "spread")
+                .with_source(&p.source),
+        );
+    }
+}
+
+fn ultra_base_damage(state: &SimState) -> i32 {
+    ULTRA_DAMAGE_BASE
+        + ((state.effective_player_damage() as f32) * ULTRA_DAMAGE_MULT) as i32
+        + state.player.current_weapon.rank.max(1) * 28
+        + state.wave.max(1) * 12
+}
+
+fn ultra_damage_for_enemy(base_dmg: i32, boss_frac: f32, enemy: &Enemy) -> i32 {
+    if enemy.is_boss() {
+        let max_hp = enemy.ai.boss_max_hp.max(enemy.max_hp).max(enemy.hp).max(1);
+        let frac_dmg = ((max_hp as f32) * boss_frac).round().max(1.0) as i32;
+        base_dmg.max(frac_dmg)
+    } else {
+        base_dmg
+    }
+}
+
+fn update_ultra_input(state: &mut SimState, input: &SimInput, dt: f32, events: &mut Vec<SimEvent>) {
+    let ready = state.player.ultra_charges > 0 && state.time >= state.player.ultra_cd_until;
+    if !ready {
+        state.player.ultra_hold_armed = false;
+        state.player.ultra_charge_t = 0.0;
+        return;
+    }
+
+    // Optimized zero-latency rule: when holding 1–2 charges, fire Tier 1 immediately on press.
+    if state.player.ultra_charges <= 2 {
+        state.player.ultra_hold_armed = false;
+        state.player.ultra_charge_t = 0.0;
+        if input.ultra_pressed {
+            trigger_ultra_tier(state, input, 1, events);
+        }
+        return;
+    }
+
+    // 3 or 4 charges accumulated: quick tap spends 1 charge (Tier 1); holding >= 0.30s unleashes
+    // the full accumulated Overdrive tier (Tier 3 Glintstone Wave or Tier 4 Arena Cataclysm).
+    if input.ultra_pressed && !state.player.ultra_hold_armed {
+        if input.ultra_held {
+            state.player.ultra_hold_armed = true;
+            state.player.ultra_charge_t = 0.0;
+        } else {
+            trigger_ultra_tier(state, input, 1, events);
+            return;
+        }
+    }
+
+    if state.player.ultra_hold_armed {
+        if input.ultra_held {
+            state.player.ultra_charge_t += dt.max(0.0);
+            if state.player.ultra_charge_t >= ULTRA_HOLD_SECONDS {
+                let tier = if state.player.ultra_charges >= 4 {
+                    4
+                } else {
+                    3
+                };
+                state.player.ultra_hold_armed = false;
+                state.player.ultra_charge_t = 0.0;
+                trigger_ultra_tier(state, input, tier, events);
+            }
+        } else {
+            state.player.ultra_hold_armed = false;
+            state.player.ultra_charge_t = 0.0;
+            trigger_ultra_tier(state, input, 1, events);
+        }
+    }
+}
+
+fn trigger_ultra_tier(
+    state: &mut SimState,
+    input: &SimInput,
+    tier: u8,
+    events: &mut Vec<SimEvent>,
+) {
+    let spend = match tier {
+        4 => 4,
+        3 => 3,
+        _ => 1,
+    };
+    if state.player.ultra_charges < spend || state.time < state.player.ultra_cd_until {
         return;
     }
 
@@ -985,55 +1132,79 @@ fn trigger_ultra(state: &mut SimState, input: &SimInput, events: &mut Vec<SimEve
     if aim.length_squared() <= 1e-12 {
         aim = Vec2::new(1.0, 0.0);
     }
-    let muzzle = state.player.pos + aim * 28.0;
-    let dmg = ULTRA_DAMAGE_BASE
-        + ((state.effective_player_damage() as f32) * ULTRA_DAMAGE_MULT) as i32;
+    let muzzle = state.player.pos + aim * 24.0;
+    let base_dmg = ultra_base_damage(state);
     let beam_thickness = ULTRA_BEAM_THICKNESS;
     let beam_ttl = ULTRA_BEAM_TTL;
 
-    let hit_enemy_ultra =
-        |state: &mut SimState, enemy_id: u64, amount: i32, events: &mut Vec<SimEvent>| {
-            let Some(idx) = state.enemies.iter().position(|e| e.id == enemy_id) else {
-                return;
-            };
-            if state.runtime.enable_powerup_edges && state.enemies[idx].is_dead {
-                return;
-            }
-            let epos = state.enemies[idx].pos;
-            let beh = state.enemies[idx].behavior.clone();
-            damage_enemy_idx(state, idx, amount, false, "ultra", events);
-            events.push(SimEvent::HitParticles {
-                pos: epos,
-                color: enemy_color(&beh, false),
-            });
-            if state
-                .enemies
-                .iter()
-                .position(|e| e.id == enemy_id)
-                .is_some_and(|i| state.enemies[i].hp <= 0)
-            {
-                let chains = state.runtime.enable_powerup_edges;
-                kill_enemy_by_id(state, enemy_id, true, chains, events);
-                state.run_stats.on_ultra_kill();
-            }
+    let hit_enemy_ultra = |state: &mut SimState,
+                           enemy_id: u64,
+                           base_amount: i32,
+                           boss_frac: f32,
+                           events: &mut Vec<SimEvent>| {
+        let Some(idx) = state.enemies.iter().position(|e| e.id == enemy_id) else {
+            return;
         };
+        if state.runtime.enable_powerup_edges && state.enemies[idx].is_dead {
+            return;
+        }
+        let epos = state.enemies[idx].pos;
+        let beh = state.enemies[idx].behavior.clone();
+        let amount = ultra_damage_for_enemy(base_amount, boss_frac, &state.enemies[idx]);
+        damage_enemy_idx(state, idx, amount, false, "ultra", events);
+        events.push(SimEvent::HitParticles {
+            pos: epos,
+            color: enemy_color(&beh, false),
+        });
+        if state
+            .enemies
+            .iter()
+            .position(|e| e.id == enemy_id)
+            .is_some_and(|i| state.enemies[i].hp <= 0)
+        {
+            let chains = state.runtime.enable_powerup_edges;
+            kill_enemy_by_id(state, enemy_id, true, chains, events);
+            state.run_stats.on_ultra_kill();
+        }
+    };
 
     let spawn_player_beam = |state: &mut SimState,
                              start: Vec2,
                              dir: Vec2,
                              length: f32,
-                             damage: i32,
+                             base_amount: i32,
+                             boss_frac: f32,
                              thickness: f32,
                              color: [u8; 3],
                              events: &mut Vec<SimEvent>| {
         let end = start + dir * length;
         let bid = state.alloc_id();
         state.lasers.push(
-            LaserBeam::new(start, end, damage, thickness, beam_ttl, 0.0, color, "player")
-                .with_id(bid),
+            LaserBeam::new(
+                start,
+                end,
+                base_amount,
+                thickness,
+                beam_ttl,
+                0.0,
+                color,
+                "player",
+            )
+            .with_id(bid),
         );
         events.push(SimEvent::LaserBeamFx { start, end, color });
         let half_t = thickness * 0.5;
+        state.projectiles.retain(|p| {
+            if p.owner != "enemy" {
+                return true;
+            }
+            let r = half_t + SimState::projectile_radius_of(&p.projectile_type) + 6.0;
+            point_segment_distance_sq(p.pos, start, end) > r * r
+        });
+        state.refraction_nodes.retain(|n| {
+            let r = half_t + n.radius;
+            point_segment_distance_sq(n.pos, start, end) > r * r
+        });
         let hit_ids: Vec<u64> = state
             .enemies
             .iter()
@@ -1045,81 +1216,266 @@ fn trigger_ultra(state: &mut SimState, input: &SimInput, events: &mut Vec<SimEve
             .map(|e| e.id)
             .collect();
         for eid in hit_ids {
-            hit_enemy_ultra(state, eid, damage, events);
+            hit_enemy_ultra(state, eid, base_amount, boss_frac, events);
         }
     };
 
-    let variant = state.player.ultra_variant_idx % 3;
-    state.player.ultra_variant_idx = (variant + 1) % 3;
-    let mut flash_r = 120.0;
     let rr = state.room_radius;
+    let mut flash_r = 140.0;
+    let flash_color: [u8; 3];
 
-    if variant == 0 {
-        spawn_player_beam(
-            state,
-            muzzle,
-            aim,
-            rr * 2.05,
-            dmg,
-            beam_thickness,
-            ULTRA_BEAM_COLOR,
-            events,
-        );
-        state.add_shake(12.0, None);
-    } else if variant == 1 {
-        for deg in [-16.0_f32, 0.0, 16.0] {
-            let d = aim.rotated_deg(deg);
-            spawn_player_beam(
-                state,
-                muzzle,
-                d,
-                rr * 1.9,
-                ((dmg as f32) * 0.88) as i32,
-                beam_thickness * 0.8,
-                [255, 180, 180],
-                events,
+    if tier >= 4 {
+        flash_r = rr * 1.4;
+        flash_color = [255, 235, 160];
+        let cataclysm_base = ((base_dmg as f32) * 3.0).round() as i32;
+        state.projectiles.retain(|p| p.owner == "player");
+        state.traps.clear();
+        state.arena_cages.clear();
+        state.boss_meteors.clear();
+        state.phalanx_spears.clear();
+        state.refraction_nodes.clear();
+        state.gravity_fields.clear();
+        state.thunders.clear();
+        state.lasers.retain(|l| l.owner == "player");
+
+        for spoke in 0..8 {
+            let ang = spoke as f32 * (TAU / 8.0);
+            let dir = Vec2::new(ang.cos(), ang.sin());
+            let end = state.player.pos + dir * (rr * 2.1);
+            let bid = state.alloc_id();
+            state.lasers.push(
+                LaserBeam::new(
+                    state.player.pos,
+                    end,
+                    cataclysm_base,
+                    22.0,
+                    0.24,
+                    0.0,
+                    [255, 220, 145],
+                    "player",
+                )
+                .with_id(bid),
             );
+            events.push(SimEvent::LaserBeamFx {
+                start: state.player.pos,
+                end,
+                color: [255, 220, 145],
+            });
         }
-        state.add_shake(14.0, None);
-    } else {
-        let blast_r = ULTRA_BLAST_RADIUS;
-        flash_r = blast_r;
-        let blast_dmg = ((dmg as f32) * 0.70) as i32;
-        let hit_ids: Vec<u64> = state
+        let all_ids: Vec<u64> = state
             .enemies
             .iter()
-            .filter(|e| !e.is_dead && e.hp > 0 && dist(e.pos, state.player.pos) <= blast_r)
+            .filter(|e| !e.is_dead && e.hp > 0)
             .map(|e| e.id)
             .collect();
-        for eid in hit_ids {
-            hit_enemy_ultra(state, eid, blast_dmg, events);
+        for eid in all_ids {
+            hit_enemy_ultra(state, eid, cataclysm_base, ULTRA_BOSS_TIER4_FRAC, events);
         }
         events.push(SimEvent::Shockwave {
             pos: state.player.pos,
-            color: [255, 220, 180],
-            max_radius: blast_r,
-            ttl: 0.35,
+            color: [255, 225, 150],
+            max_radius: rr * 1.6,
+            ttl: 0.45,
         });
-        events.push(SimEvent::PickupCollection {
-            pos: state.player.pos,
-            color: [255, 220, 180],
+        events.push(SimEvent::Popup {
+            pos: state.player.pos + Vec2::new(0.0, 26.0),
+            text: "CATACLYSM ULTRA!".to_string(),
+            color: [255, 230, 140],
+            big: true,
         });
-        spawn_player_beam(
-            state,
-            muzzle,
-            aim,
-            rr * 1.55,
-            ((dmg as f32) * 0.48) as i32,
-            beam_thickness * 0.7,
-            [255, 210, 120],
-            events,
-        );
-        state.add_shake(16.0, None);
+        state.add_shake(20.0, None);
+        state.hitstop = state.hitstop.max(0.11);
+    } else if tier == 3 {
+        flash_r = 210.0;
+        flash_color = [135, 230, 255];
+        let wave_dmg = ((base_dmg as f32) * 1.65).round() as i32;
+        state.ultra_waves.push(UltraWave {
+            pos: muzzle,
+            dir: aim,
+            speed: ULTRA_WAVE_SPEED,
+            half_width: ULTRA_WAVE_HALF_WIDTH,
+            damage: wave_dmg,
+            boss_damage_frac: ULTRA_BOSS_TIER3_FRAC,
+            ttl: ULTRA_WAVE_TTL,
+            max_ttl: ULTRA_WAVE_TTL,
+            hit_ids: Vec::with_capacity(16),
+        });
+        events.push(SimEvent::Shockwave {
+            pos: muzzle,
+            color: [135, 230, 255],
+            max_radius: 170.0,
+            ttl: 0.30,
+        });
+        events.push(SimEvent::Popup {
+            pos: state.player.pos + Vec2::new(0.0, 24.0),
+            text: "GLINTSTONE WAVE!".to_string(),
+            color: [145, 235, 255],
+            big: true,
+        });
+        state.add_shake(15.0, None);
+        state.hitstop = state.hitstop.max(0.08);
+    } else {
+        let variant = state.player.ultra_variant_idx % 3;
+        state.player.ultra_variant_idx = (variant + 1) % 3;
+        if variant == 0 {
+            flash_color = ULTRA_BEAM_COLOR;
+            spawn_player_beam(
+                state,
+                muzzle,
+                aim,
+                rr * 2.1,
+                base_dmg,
+                ULTRA_BOSS_TIER1_FRAC,
+                beam_thickness,
+                ULTRA_BEAM_COLOR,
+                events,
+            );
+            state.add_shake(12.0, None);
+        } else if variant == 1 {
+            flash_color = [255, 180, 180];
+            let fan_dmg = ((base_dmg as f32) * 0.88) as i32;
+            let mut hit_bosses: Vec<u64> = Vec::new();
+            for deg in [-16.0_f32, 0.0, 16.0] {
+                let d = aim.rotated_deg(deg);
+                let end = muzzle + d * (rr * 1.95);
+                let bid = state.alloc_id();
+                state.lasers.push(
+                    LaserBeam::new(
+                        muzzle,
+                        end,
+                        fan_dmg,
+                        beam_thickness * 0.82,
+                        beam_ttl,
+                        0.0,
+                        [255, 180, 180],
+                        "player",
+                    )
+                    .with_id(bid),
+                );
+                events.push(SimEvent::LaserBeamFx {
+                    start: muzzle,
+                    end,
+                    color: [255, 180, 180],
+                });
+                let half_t = beam_thickness * 0.41;
+                state.projectiles.retain(|p| {
+                    if p.owner != "enemy" {
+                        return true;
+                    }
+                    let r = half_t + SimState::projectile_radius_of(&p.projectile_type) + 5.0;
+                    point_segment_distance_sq(p.pos, muzzle, end) > r * r
+                });
+                state.refraction_nodes.retain(|n| {
+                    let r = half_t + n.radius;
+                    point_segment_distance_sq(n.pos, muzzle, end) > r * r
+                });
+                let hit_ids: Vec<u64> = state
+                    .enemies
+                    .iter()
+                    .filter(|e| !e.is_dead && e.hp > 0)
+                    .filter(|e| {
+                        let r = half_t + SimState::enemy_radius_of(&e.behavior);
+                        point_segment_distance_sq(e.pos, muzzle, end) <= r * r
+                    })
+                    .map(|e| e.id)
+                    .collect();
+                for eid in hit_ids {
+                    let is_boss = state
+                        .enemies
+                        .iter()
+                        .find(|e| e.id == eid)
+                        .is_some_and(|e| e.is_boss());
+                    if is_boss {
+                        if hit_bosses.contains(&eid) {
+                            continue;
+                        }
+                        hit_bosses.push(eid);
+                    }
+                    hit_enemy_ultra(state, eid, fan_dmg, ULTRA_BOSS_TIER1_FRAC, events);
+                }
+            }
+            state.add_shake(14.0, None);
+        } else {
+            let blast_r = ULTRA_BLAST_RADIUS;
+            flash_r = blast_r;
+            flash_color = [255, 220, 180];
+            let blast_dmg = ((base_dmg as f32) * 0.70) as i32;
+            let pulse_beam_dmg = ((base_dmg as f32) * 0.48) as i32;
+            state.projectiles.retain(|p| {
+                p.owner == "player" || dist_sq(p.pos, state.player.pos) > blast_r * blast_r
+            });
+            let mut hit_bosses: Vec<u64> = Vec::new();
+            let hit_ids: Vec<u64> = state
+                .enemies
+                .iter()
+                .filter(|e| !e.is_dead && e.hp > 0 && dist(e.pos, state.player.pos) <= blast_r)
+                .map(|e| e.id)
+                .collect();
+            for eid in hit_ids {
+                if state
+                    .enemies
+                    .iter()
+                    .find(|e| e.id == eid)
+                    .is_some_and(|e| e.is_boss())
+                {
+                    hit_bosses.push(eid);
+                }
+                hit_enemy_ultra(state, eid, blast_dmg, ULTRA_BOSS_TIER1_FRAC, events);
+            }
+            events.push(SimEvent::Shockwave {
+                pos: state.player.pos,
+                color: [255, 220, 180],
+                max_radius: blast_r,
+                ttl: 0.35,
+            });
+            events.push(SimEvent::PickupCollection {
+                pos: state.player.pos,
+                color: [255, 220, 180],
+            });
+            let end = muzzle + aim * (rr * 1.65);
+            let bid = state.alloc_id();
+            state.lasers.push(
+                LaserBeam::new(
+                    muzzle,
+                    end,
+                    pulse_beam_dmg,
+                    beam_thickness * 0.78,
+                    beam_ttl,
+                    0.0,
+                    [255, 210, 120],
+                    "player",
+                )
+                .with_id(bid),
+            );
+            events.push(SimEvent::LaserBeamFx {
+                start: muzzle,
+                end,
+                color: [255, 210, 120],
+            });
+            let half_t = beam_thickness * 0.39;
+            let beam_hits: Vec<u64> = state
+                .enemies
+                .iter()
+                .filter(|e| !e.is_dead && e.hp > 0)
+                .filter(|e| {
+                    let r = half_t + SimState::enemy_radius_of(&e.behavior);
+                    point_segment_distance_sq(e.pos, muzzle, end) <= r * r
+                })
+                .map(|e| e.id)
+                .collect();
+            for eid in beam_hits {
+                if hit_bosses.contains(&eid) {
+                    continue;
+                }
+                hit_enemy_ultra(state, eid, pulse_beam_dmg, ULTRA_BOSS_TIER1_FRAC, events);
+            }
+            state.add_shake(16.0, None);
+        }
+        state.hitstop = state.hitstop.max(0.06);
     }
 
     if has_relic(&state.run_permanent_rewards, "relic_aegis_relay") {
-        let restored = (crate::sim::config::SHIELD_MAX - state.player.shield)
-            .clamp(0, 14);
+        let restored = (crate::sim::config::SHIELD_MAX - state.player.shield).clamp(0, 14);
         if restored > 0 {
             state.player.shield += restored;
             events.push(SimEvent::Popup {
@@ -1135,11 +1491,6 @@ fn trigger_ultra(state: &mut SimState, input: &SimInput, events: &mut Vec<SimEve
         }
     }
 
-    let flash_color = match variant {
-        0 => ULTRA_BEAM_COLOR,
-        1 => [255, 180, 180],
-        _ => [255, 220, 180],
-    };
     events.push(SimEvent::UltraFlash {
         pos: state.player.pos,
         color: flash_color,
@@ -1147,16 +1498,24 @@ fn trigger_ultra(state: &mut SimState, input: &SimInput, events: &mut Vec<SimEve
     });
     events.push(SimEvent::Audio {
         clip: "ultra_fire",
-        volume: 0.9,
+        volume: if tier >= 3 { 1.0 } else { 0.9 },
         pitch_jitter: 0.0,
         min_gap: 0.0,
     });
-    state.hitstop = state.hitstop.max(0.06);
-    state.player.ultra_charges = (state.player.ultra_charges - 1).max(0);
+    state.player.ultra_charges = (state.player.ultra_charges - spend).max(0);
     state.run_stats.on_ultra_use();
-    state.player.ultra_cd_duration = (ULTRA_COOLDOWN * state.temp_mods.ultra_cd).max(0.1);
+    let base_cd = if state.player.ultra_charges > 0 && tier == 1 {
+        0.35
+    } else {
+        ULTRA_COOLDOWN * state.temp_mods.ultra_cd
+    };
+    state.player.ultra_cd_duration = base_cd.max(0.1);
     state.player.ultra_cd_until = state.time + state.player.ultra_cd_duration;
-    events.push(SimEvent::ScreenFlashUltra(1.0));
+    events.push(SimEvent::ScreenFlashUltra(if tier >= 4 {
+        1.35
+    } else {
+        1.0
+    }));
 }
 
 fn trigger_repulsor_shockwave(state: &mut SimState, events: &mut Vec<SimEvent>) {
@@ -1167,11 +1526,8 @@ fn trigger_repulsor_shockwave(state: &mut SimState, events: &mut Vec<SimEvent>) 
         .filter(|e| !e.is_dead && e.hp > 0)
         .map(|e| (e.pos, &mut e.stun_until))
         .collect();
-    let rep_stats = apply_repulsor_shockwave(
-        state.player.pos,
-        &mut state.projectiles,
-        &mut enemy_stuns,
-    );
+    let rep_stats =
+        apply_repulsor_shockwave(state.player.pos, &mut state.projectiles, &mut enemy_stuns);
     let r2 = crate::sim::config::REPULSOR_RANGE * crate::sim::config::REPULSOR_RANGE;
     let lasers = &mut state.lasers;
     for e in &mut state.enemies {
@@ -1188,17 +1544,73 @@ fn trigger_repulsor_shockwave(state: &mut SimState, events: &mut Vec<SimEvent>) 
     });
 }
 
+fn shorten_pending_fire_cooldown(state: &mut SimState, previous_fire_rate: f32) {
+    let now = state.time;
+    if now < state.player.laser_until
+        || state.player.next_shot_time <= now
+        || state.player.next_shot_time <= state.player.last_shot
+    {
+        return;
+    }
+
+    let current_fire_rate = state.effective_player_fire_rate();
+    if current_fire_rate >= previous_fire_rate {
+        return;
+    }
+
+    let weapon = &state.player.current_weapon;
+    let min_cooldown = weapon_min_cooldown(weapon);
+    let previous_interval = get_effective_fire_rate(weapon, previous_fire_rate).max(min_cooldown);
+    let new_interval = get_effective_fire_rate(weapon, current_fire_rate).max(min_cooldown);
+    if new_interval >= previous_interval {
+        return;
+    }
+
+    // Preserve the cadence jitter already rolled for this shot; only move its deadline earlier.
+    let jitter = weapon.cadence_jitter.clamp(0.0, 0.95);
+    let scheduled_interval = state.player.next_shot_time - state.player.last_shot;
+    let jitter_scale = (scheduled_interval / previous_interval).clamp(1.0 - jitter, 1.0 + jitter);
+    let shortened_deadline = (state.player.last_shot + new_interval * jitter_scale)
+        .max(state.player.last_shot + min_cooldown)
+        .max(now);
+    state.player.next_shot_time = state.player.next_shot_time.min(shortened_deadline);
+}
+
+fn shorten_active_ultra_cooldown(state: &mut SimState, previous_cooldown_mult: f32) {
+    if state.temp_mods.ultra_cd >= previous_cooldown_mult
+        || state.player.ultra_cd_until <= state.time
+        || state.player.ultra_cd_duration <= 0.0
+    {
+        return;
+    }
+
+    let new_duration = (ULTRA_COOLDOWN * state.temp_mods.ultra_cd).max(0.1);
+    if new_duration >= state.player.ultra_cd_duration {
+        return;
+    }
+
+    let started_at = state.player.ultra_cd_until - state.player.ultra_cd_duration;
+    let shortened_deadline = (started_at + new_duration).max(state.time);
+    state.player.ultra_cd_until = state.player.ultra_cd_until.min(shortened_deadline);
+    state.player.ultra_cd_duration = new_duration;
+}
+
 pub fn apply_boss_temp_reward(state: &mut SimState, key: &str, duration: i32) -> Vec<SimEvent> {
     let mut events = Vec::new();
     let k = key.trim().to_ascii_lowercase();
+    let previous_fire_rate = state.effective_player_fire_rate();
+    let previous_ultra_cooldown_mult = state.temp_mods.ultra_cd;
     if !apply_temp_reward(&mut state.active_temp_rewards, &k, duration) {
         return events;
     }
     state.last_reward_temp_key = k.clone();
     if k == "temp_ultra_flux" {
-        state.player.ultra_charges = (state.player.ultra_charges + 1).min(state.player.ultra_max_charges);
+        state.player.ultra_charges =
+            (state.player.ultra_charges + 1).min(state.player.ultra_max_charges);
     }
     state.temp_mods = recompute_temp_mods(&state.active_temp_rewards);
+    shorten_pending_fire_cooldown(state, previous_fire_rate);
+    shorten_active_ultra_cooldown(state, previous_ultra_cooldown_mult);
     events.push(SimEvent::Audio {
         clip: "pickup_rare",
         volume: 0.8,
@@ -1216,6 +1628,8 @@ pub fn apply_boss_temp_reward(state: &mut SimState, key: &str, duration: i32) ->
 pub fn apply_boss_perm_reward(state: &mut SimState, key: &str) -> Vec<SimEvent> {
     let mut events = Vec::new();
     let k = key.trim().to_ascii_lowercase();
+    let previous_fire_rate = state.effective_player_fire_rate();
+    let previous_dash_cooldown_mult = state.dash_cd_mult;
     let applied = apply_perm_reward(
         &mut state.player,
         &mut state.run_permanent_rewards,
@@ -1223,6 +1637,14 @@ pub fn apply_boss_perm_reward(state: &mut SimState, key: &str) -> Vec<SimEvent> 
         &mut state.dash_cd_mult,
     );
     if applied {
+        shorten_pending_fire_cooldown(state, previous_fire_rate);
+        if state.dash_cd_mult < previous_dash_cooldown_mult {
+            shorten_dash_cooldown(
+                &mut state.player,
+                state.time,
+                compute_dash_cd(state.dash_cd_difficulty, state.dash_cd_mult),
+            );
+        }
         state.last_reward_perm_key = k;
         state.pending_boss_reward = None;
         events.push(SimEvent::Audio {
@@ -1296,8 +1718,7 @@ fn tick_elite_menders(
         let mut healed_any = false;
         for &(_, _, target_id) in candidates.iter().take(2) {
             if let Some(target) = state.enemies.iter_mut().find(|enemy| enemy.id == target_id) {
-                let heal_amt =
-                    ELITE_MENDER_HEAL + (target.max_hp as f32 * 0.12).round() as i32;
+                let heal_amt = ELITE_MENDER_HEAL + (target.max_hp as f32 * 0.12).round() as i32;
                 let prev_hp = target.hp;
                 target.hp = (target.hp + heal_amt).min(target.max_hp);
                 let healed = target.hp - prev_hp;
@@ -1404,6 +1825,67 @@ fn tick_engineer_support(
     }
 }
 
+fn tick_active_elites(state: &mut SimState, enemy_dt: f32, events: &mut Vec<SimEvent>) {
+    if enemy_dt <= 0.0 {
+        return;
+    }
+    let now = state.time;
+    for enemy in &mut state.enemies {
+        if enemy.is_dead || enemy.hp <= 0 || !enemy.is_elite || enemy.is_stunned(now) {
+            continue;
+        }
+        if enemy.elite_affix == "shielded" {
+            let cap = if enemy.ai.shield_max > 0 {
+                enemy.ai.shield_max
+            } else {
+                ((enemy.max_hp as f32) * crate::sim::config::ELITE_SHIELDED_HP_FRAC)
+                    .round()
+                    .max(1.0) as i32
+            };
+            enemy.ai.shield_max = cap;
+            if enemy.shield < cap {
+                if enemy.ai.shield_channel_left > 0.0 {
+                    enemy.ai.shield_channel_left =
+                        (enemy.ai.shield_channel_left - enemy_dt).max(0.0);
+                    if enemy.ai.shield_channel_left <= 0.0 {
+                        let restore = ((cap as f32) * 0.35).round().max(4.0) as i32;
+                        let added = (cap - enemy.shield).min(restore);
+                        enemy.shield += added;
+                        enemy.ai.shield_regen_idle = 0.0;
+                        if added > 0 {
+                            events.push(SimEvent::Popup {
+                                pos: enemy.pos + Vec2::new(0.0, -14.0),
+                                text: format!("+{added} AEGIS"),
+                                color: [110, 225, 255],
+                                big: false,
+                            });
+                            events.push(SimEvent::Shockwave {
+                                pos: enemy.pos,
+                                color: [110, 225, 255],
+                                max_radius: enemy.radius * 2.4,
+                                ttl: 0.28,
+                            });
+                        }
+                    }
+                } else {
+                    enemy.ai.shield_regen_idle += enemy_dt;
+                    if enemy.ai.shield_regen_idle >= 3.5 {
+                        enemy.ai.shield_channel_left = 0.80;
+                    }
+                }
+            }
+        } else if enemy.elite_affix == "warden" && enemy.ai.elite_action_cd <= 0.0 {
+            enemy.ai.elite_action_cd = 4.5;
+            events.push(SimEvent::Shockwave {
+                pos: enemy.pos,
+                color: [145, 200, 255],
+                max_radius: crate::sim::config::ELITE_WARD_RADIUS,
+                ttl: 0.35,
+            });
+        }
+    }
+}
+
 pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent> {
     let mut events = Vec::with_capacity(16);
     if state.game_over || state.pending_boss_reward.is_some() {
@@ -1441,9 +1923,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     if input.dash_pressed {
         trigger_dash(state, input, &mut events);
     }
-    if input.ultra_pressed {
-        trigger_ultra(state, input, &mut events);
-    }
+    update_ultra_input(state, input, dt, &mut events);
 
     let boost_requested =
         input.boost_held && (input.move_dir.length_squared() > 0.0 || state.player.is_dashing);
@@ -1530,7 +2010,10 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 .map(|ev| format!("  -  {}", ev.display_name().to_ascii_uppercase()))
                 .unwrap_or_default();
             let subtitle = if let Some(intro) = intro_hint {
-                format!("NEW THREAT: {intro}  -  {} hostiles{suffix}", state.enemies.len())
+                format!(
+                    "NEW THREAT: {intro}  -  {} hostiles{suffix}",
+                    state.enemies.len()
+                )
             } else {
                 format!(
                     "{}  -  {} hostiles{}",
@@ -1592,6 +2075,35 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     while ti < state.traps.len() {
         state.traps[ti].t += enemy_dt;
         state.traps[ti].ttl -= enemy_dt;
+        let kind = state.traps[ti].kind.as_str();
+        // Timed one-shot detonation traps (spore_pod, nexus_stake) explode as soon as armed_delay finishes.
+        if matches!(kind, "spore_pod" | "nexus_stake")
+            && state.traps[ti].t >= state.traps[ti].armed_delay
+        {
+            let tr = state.traps.swap_remove(ti);
+            let hit_r = tr.radius + player_radius;
+            let color = if tr.kind == "nexus_stake" {
+                [255, 95, 165]
+            } else {
+                [195, 240, 110]
+            };
+            events.push(SimEvent::Shockwave {
+                pos: tr.pos,
+                color,
+                max_radius: tr.radius,
+                ttl: 0.28,
+            });
+            events.push(SimEvent::Audio {
+                clip: "explode",
+                volume: 0.65,
+                pitch_jitter: 0.06,
+                min_gap: 0.04,
+            });
+            if tr.damage > 0 && dist_sq(tr.pos, state.player.pos) <= hit_r * hit_r {
+                damage_player(state, tr.damage, "floor trap", PLAYER_HIT_GRACE_SECONDS);
+            }
+            continue;
+        }
         if state.traps[ti].ttl <= 0.0 {
             state.traps.swap_remove(ti);
             continue;
@@ -1607,6 +2119,12 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             let hit_r = state.traps[ti].radius + player_radius;
             if dist_sq(state.traps[ti].pos, state.player.pos) <= hit_r * hit_r {
                 let dmg = state.traps[ti].damage;
+                if state.traps[ti].kind == "molten_pool" {
+                    // Persistent area hazard: damages player on grace without disappearing.
+                    damage_player(state, dmg, "molten pool", PLAYER_HIT_GRACE_SECONDS);
+                    ti += 1;
+                    continue;
+                }
                 state.traps.swap_remove(ti);
                 damage_player(state, dmg, "floor trap", PLAYER_HIT_GRACE_SECONDS);
                 continue;
@@ -1722,6 +2240,17 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         let next_vel = steer_velocity(state.player.move_vel, desired_vel, dt, &state.rules);
         state.player.move_vel = next_vel;
         state.player.pos += next_vel * dt;
+
+        // Eclipse Archon Totality gravity pull (escapable; dash ignores gravity cleanly).
+        for gf in &state.gravity_fields {
+            if gf.warn_left <= 0.0 && gf.pull_strength > 0.0 {
+                let to_center = gf.center - state.player.pos;
+                let d = to_center.length();
+                if d > 36.0 {
+                    state.player.pos += (to_center / d) * (gf.pull_strength * enemy_dt);
+                }
+            }
+        }
     }
 
     recharge_dash(
@@ -1739,11 +2268,35 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     );
 
     let p_pad = player_radius * 2.0 + 4.0;
-    state.player.pos = clamp_entity_to_map(state.player.pos, state.room_radius, p_pad, &state.map_type);
+    state.player.pos =
+        clamp_entity_to_map(state.player.pos, state.room_radius, p_pad, &state.map_type);
     if state.runtime.enable_obstacles && !state.obstacles.is_empty() {
         state.player.pos =
             resolve_circle_obstacles(state.player.pos, player_radius, &state.obstacles, 2);
-        state.player.pos = clamp_entity_to_map(state.player.pos, state.room_radius, p_pad, &state.map_type);
+        state.player.pos =
+            clamp_entity_to_map(state.player.pos, state.room_radius, p_pad, &state.map_type);
+    }
+
+    // Ocular Abyss Containment Cage: constrains ONLY player movement; player shots pass freely through.
+    let mut cage_shock_dmg = 0_i32;
+    for cage in &state.arena_cages {
+        if cage.warn_left <= 0.0 {
+            let max_r = (cage.current_radius - player_radius - 2.0).max(40.0);
+            let offset = state.player.pos - cage.center;
+            let d = offset.length();
+            if d > max_r && d > 1e-4 {
+                state.player.pos = clamp_entity_to_map(
+                    cage.center + (offset / d) * max_r,
+                    state.room_radius,
+                    p_pad,
+                    &state.map_type,
+                );
+                cage_shock_dmg = cage_shock_dmg.max(cage.contact_damage);
+            }
+        }
+    }
+    if cage_shock_dmg > 0 {
+        damage_player(state, cage_shock_dmg, "abyss cage", 0.55);
     }
 
     if dash_ended && state.runtime.enable_echo {
@@ -1801,9 +2354,9 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             get_effective_fire_rate(&weapon, state.effective_player_fire_rate())
         };
         if !laser_active && weapon.cadence_jitter > 0.0 {
-            let j = state.rng.range_f32(
-                1.0 - weapon.cadence_jitter, 1.0 + weapon.cadence_jitter,
-            );
+            let j = state
+                .rng
+                .range_f32(1.0 - weapon.cadence_jitter, 1.0 + weapon.cadence_jitter);
             weapon_cd *= j;
         }
         if !laser_active {
@@ -1813,7 +2366,12 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         if aim.length_squared() <= 1e-12 {
             aim = Vec2::new(1.0, 0.0);
         }
-        let muzzle = state.player.pos + aim * 40.0;
+        let muzzle_offset = if !laser_active && weapon.projectile_type == "mortar" {
+            40.0
+        } else {
+            10.0
+        };
+        let muzzle = state.player.pos + aim * muzzle_offset;
         if laser_active {
             let beam_len = state.room_radius * 1.6;
             let end = muzzle + aim * beam_len;
@@ -1846,7 +2404,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             let chains = state.runtime.enable_powerup_edges;
             for eid in hit_ids {
                 if let Some(idx) = state.enemies.iter().position(|e| e.id == eid) {
-                    damage_enemy_idx(state, idx, dmg, false, "ultra beam", &mut events);
+                    damage_enemy_idx(state, idx, dmg, false, "laser pickup", &mut events);
                     hit_shake += SHAKE_HIT_IMPULSE;
                     if state.enemies[idx].hp <= 0 {
                         kill_enemy_by_id(state, eid, false, chains, &mut events);
@@ -1901,7 +2459,10 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 min_gap: 0.03,
             });
         }
-        events.push(SimEvent::MuzzleFlash { pos: muzzle, dir: aim });
+        events.push(SimEvent::MuzzleFlash {
+            pos: muzzle,
+            dir: aim,
+        });
         state.player.last_shot = state.time;
         state.player.next_shot_time = state.time + weapon_cd;
     }
@@ -1956,15 +2517,11 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         .enemies
         .iter()
         .filter(|e| !e.is_dead && e.hp > 0 && e.behavior == "swarm")
-        .map(|e| {
-            (
-                e.id,
-                e.pos,
-                e.vel,
-                swarm_formation_key(e).0,
-            )
-        })
+        .map(|e| (e.id, e.pos, e.vel, swarm_formation_key(e).0))
         .collect();
+    if swarm_snaps.is_empty() {
+        state.swarm_brain = None;
+    }
     let spawn_snaps: Vec<(u64, Vec2, f32)> = state
         .enemies
         .iter()
@@ -1998,8 +2555,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         })
         .map(|e| e.ai.summon_target_count as usize)
         .sum();
-    let regular_non_boss_spawn_cap =
-        non_boss_spawn_cap.saturating_sub(reserved_boss_spawn_slots);
+    let regular_non_boss_spawn_cap = non_boss_spawn_cap.saturating_sub(reserved_boss_spawn_slots);
     let egg_sac_count = state
         .enemies
         .iter()
@@ -2007,8 +2563,15 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         .count();
 
     let skill = ai_skill(&state.difficulty, state.wave);
+    let squad = evaluate_squad_tactics(
+        &state.enemies,
+        &perception,
+        &mut state.squad_tactics,
+        state.room_radius,
+        &state.map_type,
+        enemy_dt,
+    );
     let mut queued_spawns = Vec::new();
-    let mut attack_scheduler = AttackScheduler::for_enemies(&state.enemies);
     let mut director = AttackDirector::new(
         &state.enemies,
         perception.breathing_room_left,
@@ -2060,9 +2623,13 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             projectiles: &mut state.projectiles,
             traps: &mut state.traps,
             lasers: &mut state.lasers,
+            arena_cages: &mut state.arena_cages,
+            boss_meteors: &mut state.boss_meteors,
+            phalanx_spears: &mut state.phalanx_spears,
+            refraction_nodes: &mut state.refraction_nodes,
+            gravity_fields: &mut state.gravity_fields,
             swarm_brain: &mut state.swarm_brain,
             queued_spawns: &mut queued_spawns,
-            attack_scheduler: &mut attack_scheduler,
         };
 
         if is_boss {
@@ -2071,6 +2638,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             let boss_transition = update_boss_enemy(
                 &mut state.enemies[idx],
                 &mut bctx,
+                &perception,
+                &skill,
                 &state.difficulty,
                 state.max_enemies,
                 total_live_enemies,
@@ -2115,7 +2684,11 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 // both thresholds in one frame, so carry the pattern shift on
                 // the rage banner instead of silently dropping that cue.
                 let subtitle = if boss_transition.phase_changed {
-                    let phase_label = if phase_after >= 2 { "PHASE III" } else { "PHASE II" };
+                    let phase_label = if phase_after >= 2 {
+                        "PHASE III"
+                    } else {
+                        "PHASE II"
+                    };
                     format!(
                         "{}  -  {} PATTERN  -  ATTACKS QUICKEN",
                         boss_title(&state.enemies[idx].behavior),
@@ -2139,6 +2712,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 &mut bctx,
                 &perception,
                 &skill,
+                &squad,
                 &mut director,
             );
             intents[idx] = Some(intent);
@@ -2165,6 +2739,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         &mut state.rng,
         &perception,
         &skill,
+        &squad,
         state.wave,
         state.room_radius,
         &state.map_type,
@@ -2187,8 +2762,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             continue;
         }
         if child.behavior == "swarm" && !child.is_boss() {
-            let (hp, speed, atk_mult) =
-                enemy_stats("swarm", state.wave, &state.difficulty);
+            let (hp, speed, atk_mult) = enemy_stats("swarm", state.wave, &state.difficulty);
             child.hp = hp;
             child.max_hp = hp;
             child.speed = speed * state.rules.enemy_speed_mult;
@@ -2199,7 +2773,12 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             }
             child.speed *= state.rules.enemy_speed_mult;
         }
-        child.pos = clamp_entity_to_map(child.pos, state.room_radius, child.radius + 6.0, &state.map_type);
+        child.pos = clamp_entity_to_map(
+            child.pos,
+            state.room_radius,
+            child.radius + 6.0,
+            &state.map_type,
+        );
         assign_run_keys(&mut child, &mut state.enemy_spawn_count);
         if !child.is_boss() {
             live_non_boss += 1;
@@ -2216,6 +2795,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         &state.difficulty,
         &perception,
         &skill,
+        &squad,
         state.room_radius,
         &state.map_type,
         enemy_dt,
@@ -2260,12 +2840,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             &state.map_type,
         );
         if state.runtime.enable_obstacles && !state.obstacles.is_empty() {
-            state.enemies[idx].pos = resolve_circle_obstacles(
-                state.enemies[idx].pos,
-                rad,
-                &state.obstacles,
-                2,
-            );
+            state.enemies[idx].pos =
+                resolve_circle_obstacles(state.enemies[idx].pos, rad, &state.obstacles, 2);
             state.enemies[idx].pos = clamp_entity_to_map(
                 state.enemies[idx].pos,
                 state.room_radius,
@@ -2348,12 +2924,12 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             } else if stunned {
                 // Stunned non-boss enemies do not damage on passive contact
             } else {
-                damage_player(
-                    state,
-                    ENEMY_CONTACT_DAMAGE,
-                    "enemy contact",
-                    PLAYER_HIT_GRACE_SECONDS,
-                );
+                let damage = match state.enemies[idx].behavior.as_str() {
+                    "swarm" => 6,
+                    "tank" => 12,
+                    _ => ENEMY_CONTACT_DAMAGE,
+                };
+                damage_player(state, damage, "enemy contact", 0.18);
                 kill_enemy_uncredited(state, eid, false, false, &mut events);
             }
         }
@@ -2430,8 +3006,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         state.projectiles[pi].step(step_dt);
 
         if is_player_p {
-            let can_ricochet = player_ricochet_active
-                && state.projectiles[pi].projectile_type != "mortar";
+            let can_ricochet =
+                player_ricochet_active && state.projectiles[pi].projectile_type != "mortar";
             match step_ricochet_bounce(
                 &mut state.projectiles[pi],
                 can_ricochet,
@@ -2539,9 +3115,11 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             while candidate_idx < candidates.len() {
                 let (_, _, eid, impact) = candidates[candidate_idx];
                 candidate_idx += 1;
-                let Some(ei) = state.enemies.iter().position(|e| {
-                    e.id == eid && !e.is_dead && e.hp > 0
-                }) else {
+                let Some(ei) = state
+                    .enemies
+                    .iter()
+                    .position(|e| e.id == eid && !e.is_dead && e.hp > 0)
+                else {
                     continue;
                 };
                 state.projectiles[i].hit_ids.push(eid);
@@ -2550,12 +3128,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 if reflect_back(state, eid, pdmg, &mut events) {
                     let mut removed = state.projectiles.swap_remove(i);
                     removed.pos = impact;
-                    resolve_player_projectile_retirement(
-                        state,
-                        &removed,
-                        Some(eid),
-                        &mut events,
-                    );
+                    resolve_player_projectile_retirement(state, &removed, Some(eid), &mut events);
                     projectile_retired = true;
                     break;
                 }
@@ -2581,7 +3154,10 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 } else {
                     SHAKE_HIT_IMPULSE * ((pdmg as f32) / 10.0).clamp(0.5, 1.5)
                 };
-                events.push(SimEvent::HitParticles { pos: epos, color: ecolor });
+                events.push(SimEvent::HitParticles {
+                    pos: epos,
+                    color: ecolor,
+                });
 
                 if state.runtime.enable_shards && can_split_crit(&state.projectiles[i]) {
                     let shard_col = state
@@ -2626,19 +3202,16 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
 
                 let mut removed = state.projectiles.swap_remove(i);
                 removed.pos = impact;
-                resolve_player_projectile_retirement(
-                    state,
-                    &removed,
-                    Some(eid),
-                    &mut events,
-                );
+                resolve_player_projectile_retirement(state, &removed, Some(eid), &mut events);
                 projectile_retired = true;
                 break;
             }
             if !projectile_retired {
-                let retire_at = state.projectiles[i]
-                    .boundary_spent
-                    .or_else(|| state.projectiles[i].ttl_expired.then_some(state.projectiles[i].pos));
+                let retire_at = state.projectiles[i].boundary_spent.or_else(|| {
+                    state.projectiles[i]
+                        .ttl_expired
+                        .then_some(state.projectiles[i].pos)
+                });
                 if let Some(impact) = retire_at {
                     let mut removed = state.projectiles.swap_remove(i);
                     removed.pos = impact;
@@ -2651,7 +3224,35 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         } else {
             let ppos = state.player.pos;
             let hit_r = pr + player_radius;
-            if state.projectiles[i].projectile_type != "bomb" {
+            if state.projectiles[i].projectile_type == "boomerang_lance" {
+                let stage = state.projectiles[i].boomerang_stage;
+                state.projectiles[i].boomerang_timer -= enemy_dt;
+                if stage == 0 && state.projectiles[i].boomerang_timer <= 0.0 {
+                    state.projectiles[i].boomerang_stage = 1;
+                    state.projectiles[i].boomerang_timer = 0.45;
+                    state.projectiles[i].vel = Vec2::ZERO;
+                } else if stage == 1 && state.projectiles[i].boomerang_timer <= 0.0 {
+                    state.projectiles[i].boomerang_stage = 2;
+                    let owner_pos = state
+                        .enemies
+                        .iter()
+                        .find(|e| e.id == state.projectiles[i].boomerang_owner_id)
+                        .map(|e| e.pos)
+                        .unwrap_or(Vec2::ZERO);
+                    let ret_dir = (owner_pos - state.projectiles[i].pos).normalized();
+                    let ret_dir = if ret_dir.length_squared() > 1e-6 {
+                        ret_dir
+                    } else {
+                        Vec2::new(1.0, 0.0)
+                    };
+                    let spd = state.projectiles[i].boomerang_speed.max(240.0) * 1.18;
+                    state.projectiles[i].vel = ret_dir * spd;
+                }
+            }
+            if !matches!(
+                state.projectiles[i].projectile_type.as_str(),
+                "bomb" | "egg_pod" | "slag_boulder"
+            ) {
                 if let Some((_, _, impact)) =
                     projectile_circle_impact(&state.projectiles[i], ppos, hit_r)
                 {
@@ -2668,8 +3269,51 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             }
             if state.projectiles[i].ttl_expired {
                 let removed = state.projectiles.swap_remove(i);
-                if removed.projectile_type == "bomb" {
-                    explode_enemy_bomb(state, &removed, &mut events);
+                match removed.projectile_type.as_str() {
+                    "bomb" => explode_enemy_bomb(state, &removed, &mut events),
+                    "slag_boulder" => explode_slag_boulder(state, &removed, &mut events),
+                    "egg_pod" => {
+                        let boss_alive = state
+                            .enemies
+                            .iter()
+                            .any(|e| !e.is_dead && e.hp > 0 && e.is_boss());
+                        let cap = state
+                            .max_enemies
+                            .saturating_add(if boss_alive { 4 } else { 0 });
+                        let live_non_boss = state
+                            .enemies
+                            .iter()
+                            .filter(|e| !e.is_dead && e.hp > 0 && !e.is_boss())
+                            .count();
+                        if live_non_boss < cap {
+                            let id = state.alloc_id();
+                            let pos = clamp_entity_to_map(
+                                removed.pos,
+                                state.room_radius,
+                                crate::sim::config::enemy_radius("egg_sac") + 6.0,
+                                &state.map_type,
+                            );
+                            let mut sac = crate::sim::level::make_summoned_enemy(
+                                id,
+                                pos,
+                                "egg_sac",
+                                state.wave,
+                                &state.difficulty,
+                                &mut state.rng,
+                            );
+                            sac.ai.hatch_timer = 3.5;
+                            sac.ai.max_hatch_timer = 3.5;
+                            assign_run_keys(&mut sac, &mut state.enemy_spawn_count);
+                            state.enemies.push(sac);
+                            events.push(SimEvent::Shockwave {
+                                pos,
+                                color: [230, 140, 255],
+                                max_radius: 42.0,
+                                ttl: 0.22,
+                            });
+                        }
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -2677,8 +3321,419 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         i += 1;
     }
 
-    // Damage before this point resolves before a same-tick healing pickup, as
-    // it did in the original combat order. Late beam hits resolve at step end.
+    // Player shots damage destructible Prisma Refraction Nodes
+    if !state.refraction_nodes.is_empty() {
+        let mut pi_n = 0;
+        while pi_n < state.projectiles.len() {
+            if state.projectiles[pi_n].owner != "player" {
+                pi_n += 1;
+                continue;
+            }
+            let pr = SimState::projectile_radius_of(&state.projectiles[pi_n].projectile_type);
+            let mut hit_node = None;
+            for (ni, node) in state.refraction_nodes.iter().enumerate() {
+                if projectile_circle_impact(&state.projectiles[pi_n], node.pos, node.radius + pr)
+                    .is_some()
+                {
+                    hit_node = Some(ni);
+                    break;
+                }
+            }
+            if let Some(ni) = hit_node {
+                let dmg = state.projectiles[pi_n].damage;
+                state.refraction_nodes[ni].hp -= dmg;
+                events.push(SimEvent::HitParticles {
+                    pos: state.refraction_nodes[ni].pos,
+                    color: [160, 235, 255],
+                });
+                if state.projectiles[pi_n].pierce_left > 0 {
+                    state.projectiles[pi_n].pierce_left -= 1;
+                    pi_n += 1;
+                } else {
+                    state.projectiles.swap_remove(pi_n);
+                }
+            } else {
+                pi_n += 1;
+            }
+        }
+    }
+
+    // Tier-3 Ultra Glintstone Waves (player clock)
+    let mut wi = 0;
+    while wi < state.ultra_waves.len() {
+        let prev_pos = state.ultra_waves[wi].pos;
+        let dir = state.ultra_waves[wi].dir;
+        let step_dist = state.ultra_waves[wi].speed * dt;
+        state.ultra_waves[wi].pos += dir * step_dist;
+        state.ultra_waves[wi].ttl -= dt;
+        let cur_pos = state.ultra_waves[wi].pos;
+        let hw = state.ultra_waves[wi].half_width;
+        let perp_dir = Vec2::new(-dir.y, dir.x);
+        let seg_a = cur_pos - perp_dir * hw;
+        let seg_b = cur_pos + perp_dir * hw;
+        let sweep_r = step_dist.max(24.0) * 0.5 + 16.0;
+
+        // Cleave enemy projectiles & traps in the crescent sweep
+        state.projectiles.retain(|p| {
+            p.owner == "player"
+                || point_segment_distance_sq(p.pos, seg_a, seg_b) > (sweep_r + 12.0).powi(2)
+        });
+        state.traps.retain(|tr| {
+            point_segment_distance_sq(tr.pos, seg_a, seg_b) > (sweep_r + tr.radius).powi(2)
+        });
+        // Shatter boss refraction crystals and Abyssal Containment Cages on contact
+        state.refraction_nodes.retain(|n| {
+            point_segment_distance_sq(n.pos, seg_a, seg_b) > (sweep_r + n.radius).powi(2)
+        });
+        let shattered_cages: Vec<u64> = state
+            .arena_cages
+            .iter()
+            .filter(|c| (cur_pos - c.center).length() <= c.current_radius + hw)
+            .map(|c| c.owner_id)
+            .collect();
+        if !shattered_cages.is_empty() {
+            state
+                .arena_cages
+                .retain(|c| !shattered_cages.contains(&c.owner_id));
+            for oid in shattered_cages {
+                if let Some(boss) = state.enemies.iter_mut().find(|e| e.id == oid) {
+                    boss.ai.boss_phase_recovery_left = boss.ai.boss_phase_recovery_left.max(1.2);
+                    events.push(SimEvent::Popup {
+                        pos: boss.pos + Vec2::new(0.0, 22.0),
+                        text: "CAGE SHATTERED!".to_string(),
+                        color: [145, 235, 255],
+                        big: true,
+                    });
+                }
+            }
+        }
+
+        let base_w_dmg = state.ultra_waves[wi].damage;
+        let boss_frac = state.ultra_waves[wi].boss_damage_frac;
+        let hit_candidates: Vec<u64> = state
+            .enemies
+            .iter()
+            .filter(|e| !e.is_dead && e.hp > 0 && !state.ultra_waves[wi].hit_ids.contains(&e.id))
+            .filter(|e| {
+                let er = SimState::enemy_radius_of(&e.behavior);
+                point_segment_distance_sq(e.pos, seg_a, seg_b) <= (sweep_r + er).powi(2)
+                    || point_segment_distance_sq(e.pos, prev_pos, cur_pos) <= (hw + er).powi(2)
+            })
+            .map(|e| e.id)
+            .collect();
+        for eid in hit_candidates {
+            state.ultra_waves[wi].hit_ids.push(eid);
+            if let Some(idx) = state.enemies.iter().position(|e| e.id == eid) {
+                let epos = state.enemies[idx].pos;
+                let beh = state.enemies[idx].behavior.clone();
+                let dmg = ultra_damage_for_enemy(base_w_dmg, boss_frac, &state.enemies[idx]);
+                damage_enemy_idx(state, idx, dmg, false, "ultra", &mut events);
+                events.push(SimEvent::HitParticles {
+                    pos: epos,
+                    color: enemy_color(&beh, false),
+                });
+                if state
+                    .enemies
+                    .iter()
+                    .position(|e| e.id == eid)
+                    .is_some_and(|i| state.enemies[i].hp <= 0)
+                {
+                    let chains = state.runtime.enable_powerup_edges;
+                    kill_enemy_by_id(state, eid, true, chains, &mut events);
+                    state.run_stats.on_ultra_kill();
+                }
+            }
+        }
+
+        if state.ultra_waves[wi].ttl <= 0.0 || cur_pos.length() > state.room_radius * 1.45 + hw {
+            state.ultra_waves.swap_remove(wi);
+        } else {
+            wi += 1;
+        }
+    }
+
+    // Tick ArenaCages (Ocular Abyss movement-only boundary, enemy_dt)
+    let mut ci = 0;
+    while ci < state.arena_cages.len() {
+        let c = &mut state.arena_cages[ci];
+        if c.warn_left > 0.0 {
+            c.warn_left = (c.warn_left - enemy_dt).max(0.0);
+            let frac = 1.0 - (c.warn_left / c.warn_total.max(0.01)).clamp(0.0, 1.0);
+            c.current_radius = c.start_radius + (c.target_radius - c.start_radius) * frac;
+        } else {
+            c.current_radius = c.target_radius;
+            c.ttl -= enemy_dt;
+        }
+        if c.ttl <= 0.0 {
+            state.arena_cages.swap_remove(ci);
+        } else {
+            ci += 1;
+        }
+    }
+
+    // Tick BossMeteors (Ocular Abyss Void Meteor Rain, enemy_dt)
+    let mut mi = 0;
+    while mi < state.boss_meteors.len() {
+        state.boss_meteors[mi].warn_left -= enemy_dt;
+        if state.boss_meteors[mi].warn_left <= 0.0 {
+            let m = state.boss_meteors.swap_remove(mi);
+            events.push(SimEvent::AudioCue("meteor_impact"));
+            events.push(SimEvent::Shockwave {
+                pos: m.pos,
+                color: m.color,
+                max_radius: m.radius * 1.15,
+                ttl: 0.30,
+            });
+            let hit_r = m.radius + player_radius;
+            if dist_sq(m.pos, state.player.pos) <= hit_r * hit_r {
+                damage_player(state, m.damage, "void meteor", PLAYER_HIT_GRACE_SECONDS);
+            }
+        } else {
+            mi += 1;
+        }
+    }
+
+    // Tick PhalanxSpears (Origin Nexus Elden Ring spear arc, enemy_dt)
+    let mut si = 0;
+    while si < state.phalanx_spears.len() {
+        let owner_pos = state
+            .enemies
+            .iter()
+            .find(|e| e.id == state.phalanx_spears[si].owner_id)
+            .map(|e| e.pos);
+        if !state.phalanx_spears[si].launched {
+            if let Some(op) = owner_pos {
+                state.phalanx_spears[si].pos = op + state.phalanx_spears[si].orbit_offset;
+            }
+            if state.phalanx_spears[si].stage_delay > 0.0 {
+                state.phalanx_spears[si].stage_delay =
+                    (state.phalanx_spears[si].stage_delay - enemy_dt).max(0.0);
+                let aim = (state.player.pos - state.phalanx_spears[si].pos).normalized();
+                if aim.length_squared() > 1e-6 {
+                    state.phalanx_spears[si].dir = aim;
+                }
+            } else {
+                if state.phalanx_spears[si].lock_left >= state.phalanx_spears[si].lock_total - 1e-5
+                {
+                    let lead = state.player.pos + perception.smoothed_vel * 0.14;
+                    let aim = (lead - state.phalanx_spears[si].pos).normalized();
+                    if aim.length_squared() > 1e-6 {
+                        state.phalanx_spears[si].dir = aim;
+                    }
+                }
+                state.phalanx_spears[si].lock_left -= enemy_dt;
+                if state.phalanx_spears[si].lock_left <= 0.0 {
+                    state.phalanx_spears[si].launched = true;
+                    events.push(SimEvent::Audio {
+                        clip: "enemy_shot",
+                        volume: 0.58,
+                        pitch_jitter: 0.08,
+                        min_gap: 0.03,
+                    });
+                }
+            }
+            si += 1;
+            continue;
+        }
+
+        let prev = state.phalanx_spears[si].pos;
+        let vel = state.phalanx_spears[si].dir * state.phalanx_spears[si].speed;
+        state.phalanx_spears[si].pos += vel * enemy_dt;
+        state.phalanx_spears[si].ttl -= enemy_dt;
+        let cur = state.phalanx_spears[si].pos;
+        let hit_r = 9.0 + player_radius;
+        if point_segment_distance_sq(state.player.pos, prev, cur) <= hit_r * hit_r {
+            let dmg = state.phalanx_spears[si].damage;
+            state.phalanx_spears.swap_remove(si);
+            damage_player(state, dmg, "phalanx spear", PLAYER_HIT_GRACE_SECONDS);
+            continue;
+        }
+        let embedded = state.phalanx_spears[si].embed_as_stake
+            && (cur - state.phalanx_spears[si].stake_target).length_squared() <= 26.0_f32.powi(2);
+        if embedded || state.phalanx_spears[si].ttl <= 0.0 || cur.length() > state.room_radius * 1.3
+        {
+            let sp = state.phalanx_spears.swap_remove(si);
+            if sp.embed_as_stake {
+                let stake_pos =
+                    clamp_entity_to_map(sp.pos, state.room_radius, 24.0, &state.map_type);
+                append_trap_capped(
+                    &mut state.traps,
+                    Trap::new(stake_pos, 64.0, sp.damage, 1.2, 0.65, "nexus_stake")
+                        .with_source(&sp.source),
+                );
+            }
+        } else {
+            si += 1;
+        }
+    }
+
+    // Tick RefractionNodes (Prisma Overlord split-beam crystals, enemy_dt)
+    let mut ni = 0;
+    while ni < state.refraction_nodes.len() {
+        if state.refraction_nodes[ni].hp <= 0 {
+            let n = state.refraction_nodes.swap_remove(ni);
+            events.push(SimEvent::Shockwave {
+                pos: n.pos,
+                color: [160, 235, 255],
+                max_radius: 48.0,
+                ttl: 0.24,
+            });
+            events.push(SimEvent::AudioCue("kill"));
+            continue;
+        }
+        let delta = state.refraction_nodes[ni].target_pos - state.refraction_nodes[ni].pos;
+        let d = delta.length();
+        if d > 4.0 {
+            let step_d = (260.0 * enemy_dt).min(d);
+            state.refraction_nodes[ni].pos += (delta / d) * step_d;
+        }
+        state.refraction_nodes[ni].fire_cd -= enemy_dt;
+        if !state.refraction_nodes[ni].fired_beams && state.refraction_nodes[ni].fire_cd <= 0.0 {
+            state.refraction_nodes[ni].fired_beams = true;
+            let npos = state.refraction_nodes[ni].pos;
+            let src = state.refraction_nodes[ni].source.clone();
+            let angles = state.refraction_nodes[ni].active_angles_deg;
+            let dmg = (10 + state.wave / 3).min(22);
+            let span = state.room_radius * 1.9;
+            for deg in angles {
+                let rad = deg.to_radians();
+                let bdir = Vec2::new(rad.cos(), rad.sin());
+                state.lasers.push(
+                    LaserBeam::new(
+                        npos,
+                        npos + bdir * span,
+                        dmg,
+                        9.0,
+                        0.18,
+                        0.75,
+                        [180, 145, 255],
+                        "enemy",
+                    )
+                    .with_source(&src),
+                );
+            }
+        }
+        state.refraction_nodes[ni].ttl -= enemy_dt;
+        if state.refraction_nodes[ni].ttl <= 0.0 {
+            state.refraction_nodes.swap_remove(ni);
+        } else {
+            ni += 1;
+        }
+    }
+
+    // Tick GravityFields (Eclipse Archon Totality pull + safe-corona pulse, enemy_dt)
+    let mut gi = 0;
+    while gi < state.gravity_fields.len() {
+        let owner_pos = state
+            .enemies
+            .iter()
+            .find(|e| e.id == state.gravity_fields[gi].owner_id)
+            .map(|e| e.pos);
+        if let Some(op) = owner_pos {
+            state.gravity_fields[gi].center = op;
+        }
+        let gf = &mut state.gravity_fields[gi];
+        gf.safe_angle_rad = (gf.safe_angle_rad + gf.angular_vel_rad_s * enemy_dt).rem_euclid(TAU);
+        if gf.warn_left > 0.0 {
+            gf.warn_left = (gf.warn_left - enemy_dt).max(0.0);
+        } else {
+            gf.ttl -= enemy_dt;
+            gf.pulse_cd -= enemy_dt;
+            if gf.pulse_cd <= 0.0 {
+                gf.pulse_cd = 0.72;
+                let offset = state.player.pos - gf.center;
+                if offset.length() > 54.0 {
+                    let p_ang = offset.y.atan2(offset.x);
+                    let delta = (p_ang - gf.safe_angle_rad + PI).rem_euclid(TAU) - PI;
+                    if delta.abs() > gf.safe_half_arc_rad {
+                        let dmg = gf.outer_damage;
+                        damage_player(state, dmg, "eclipse totality", PLAYER_HIT_GRACE_SECONDS);
+                    }
+                }
+            }
+        }
+        if state.gravity_fields[gi].ttl <= 0.0 {
+            state.gravity_fields.swap_remove(gi);
+        } else {
+            gi += 1;
+        }
+    }
+
+    // Tick PendingSplits (delayed elite splitter mitosis so splitlings don't frame-0 contact-hit)
+    let mut spli = 0;
+    while spli < state.pending_splits.len() {
+        state.pending_splits[spli].delay_left -= enemy_dt;
+        if state.pending_splits[spli].delay_left <= 0.0 {
+            let ps = state.pending_splits.swap_remove(spli);
+            let child_pad = SimState::enemy_radius_of(&ps.behavior) + 6.0;
+            for offset in ps.offsets {
+                let pos = clamp_entity_to_map(
+                    ps.pos + offset,
+                    state.room_radius,
+                    child_pad,
+                    &state.map_type,
+                );
+                let cid = state.alloc_id();
+                let mut child = Enemy::new(cid, pos, ps.hp, ps.speed, &ps.behavior);
+                child.max_hp = ps.hp;
+                child.attack_cd = 0.6;
+                child.ai.attack_mult = ps.attack_mult;
+                assign_run_keys(&mut child, &mut state.enemy_spawn_count);
+                state.enemies.push(child);
+            }
+            events.push(SimEvent::AudioCue("split"));
+            events.push(SimEvent::Shockwave {
+                pos: ps.pos,
+                color: [165, 235, 130],
+                max_radius: 40.0,
+                ttl: 0.22,
+            });
+        } else {
+            spli += 1;
+        }
+    }
+
+    // LaserBeams tick
+    let mut li = 0;
+    while li < state.lasers.len() {
+        let ldt = if state.lasers[li].owner == "enemy" || state.lasers[li].owner == "telegraph" {
+            enemy_dt
+        } else {
+            dt
+        };
+        state.lasers[li].t += ldt;
+        if state.lasers[li].owner == "enemy"
+            && state.lasers[li].t >= state.lasers[li].warn
+            && !state.lasers[li].hit_done
+        {
+            let hit_r = state.lasers[li].thickness * 0.55 + player_radius * 0.35;
+            if point_segment_distance_sq(
+                state.player.pos,
+                state.lasers[li].start,
+                state.lasers[li].end,
+            ) <= hit_r * hit_r
+            {
+                state.lasers[li].hit_done = true;
+                let dmg = state.lasers[li].damage;
+                let s = state.lasers[li].start;
+                let e = state.lasers[li].end;
+                let c = state.lasers[li].color;
+                damage_player(state, dmg, "enemy laser", PLAYER_HIT_GRACE_SECONDS);
+                events.push(SimEvent::LaserBeamFx {
+                    start: s,
+                    end: e,
+                    color: c,
+                });
+            }
+        }
+        if state.lasers[li].t >= state.lasers[li].warn + state.lasers[li].ttl {
+            state.lasers.swap_remove(li);
+        } else {
+            li += 1;
+        }
+    }
+
+    // Arbitrate contact, projectiles and beams together before collecting healing pickups.
     resolve_pending_player_damage(state, &mut events);
 
     // Powerups magnet pull & collection
@@ -2703,9 +3758,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         if d2 > 1e-12 && d2 < mag_r * mag_r {
             let d = d2.sqrt();
             let pull = (state.player.pos - state.powerups[pui].pos) / d;
-            let pull_spd = (PICKUP_PULL_BASE_SPEED
-                + (mag_r - d) * PICKUP_PULL_NEARBY_GAIN)
-                * mag_pull_mult;
+            let pull_spd =
+                (PICKUP_PULL_BASE_SPEED + (mag_r - d) * PICKUP_PULL_NEARBY_GAIN) * mag_pull_mult;
             state.powerups[pui].pos += pull * (pull_spd * dt);
             d2 = dist_sq(state.powerups[pui].pos, state.player.pos);
         }
@@ -2723,6 +3777,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 color: col,
             });
             let rare = is_rare_powerup(&pu.kind);
+            let previous_fire_rate = state.effective_player_fire_rate();
             let outcome = apply_powerup(
                 &mut state.player,
                 &pu,
@@ -2732,6 +3787,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 &mut state.repulsor,
                 &mut state.rng,
             );
+            shorten_pending_fire_cooldown(state, previous_fire_rate);
             state.run_stats.on_pickup();
             events.push(SimEvent::Audio {
                 clip: match outcome.sound {
@@ -2788,14 +3844,20 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
 
     tick_elite_menders(state, enemy_dt, dt, &mut events);
     tick_engineer_support(state, enemy_dt, dt, &mut events);
+    tick_active_elites(state, enemy_dt, &mut events);
 
     // Wave clear check. Achievement credit (RunStats wave/arena) is deferred to the end of the
     // step, so a wave cleared on the same step the player dies does not count.
     let mut wave_cleared_this_step = false;
-    if state.wave_active && state.enemies.is_empty() {
+    if state.wave_active && state.enemies.is_empty() && state.pending_splits.is_empty() {
         wave_cleared_this_step = true;
         let cleared_wave = state.wave;
         state.wave_active = false;
+        state.arena_cages.clear();
+        state.boss_meteors.clear();
+        state.phalanx_spears.clear();
+        state.refraction_nodes.clear();
+        state.gravity_fields.clear();
         if let Some(mut ev) = state.arena_event.take() {
             end_wave_event(&mut ev, &mut []);
         }
@@ -2840,12 +3902,23 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         if new_segment != state.layout_segment {
             state.layout_segment = new_segment;
         }
-        if let Some(upgrade) = roll_wave_clear_upgrade(
-            Some(&state.player.current_weapon),
-            state.wave,
-            &mut state.rng,
-            0.5,
-        ) {
+        let permanent_weapon = state
+            .player
+            .weapon_base
+            .as_ref()
+            .unwrap_or(&state.player.current_weapon);
+        if let Some(upgrade) = permanent_weapon_unlock(permanent_weapon, state.wave) {
+            let label = if state.player.weapon_base.is_some() {
+                "NEXT LOADOUT"
+            } else {
+                "EQUIPPED"
+            };
+            events.push(SimEvent::Popup {
+                pos: state.player.pos,
+                text: format!("{label} · {}", upgrade.name),
+                color: get_weapon_color(&upgrade.projectile_type),
+                big: true,
+            });
             equip_permanent_weapon(&mut state.player, upgrade);
         }
         maybe_spawn_wave_powerup(
@@ -2895,48 +3968,6 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
 
     state.score.update(dt);
     state.chain.prune(state.time);
-
-    // LaserBeams tick
-    let mut li = 0;
-    while li < state.lasers.len() {
-        let ldt = if state.lasers[li].owner == "enemy" || state.lasers[li].owner == "telegraph" {
-            enemy_dt
-        } else {
-            dt
-        };
-        state.lasers[li].t += ldt;
-        if state.lasers[li].owner == "enemy"
-            && state.lasers[li].t >= state.lasers[li].warn
-            && !state.lasers[li].hit_done
-        {
-            let hit_r = state.lasers[li].thickness * 0.55 + player_radius * 0.35;
-            if point_segment_distance_sq(
-                state.player.pos,
-                state.lasers[li].start,
-                state.lasers[li].end,
-            ) <= hit_r * hit_r
-            {
-                state.lasers[li].hit_done = true;
-                let dmg = state.lasers[li].damage;
-                let s = state.lasers[li].start;
-                let e = state.lasers[li].end;
-                let c = state.lasers[li].color;
-                damage_player(state, dmg, "enemy laser", PLAYER_HIT_GRACE_SECONDS);
-                events.push(SimEvent::LaserBeamFx {
-                    start: s,
-                    end: e,
-                    color: c,
-                });
-            }
-        }
-        if state.lasers[li].t >= state.lasers[li].warn + state.lasers[li].ttl {
-            state.lasers.swap_remove(li);
-        } else {
-            li += 1;
-        }
-    }
-
-    resolve_pending_player_damage(state, &mut events);
 
     if wave_cleared_this_step && state.player.hp > 0 {
         state.run_stats.on_wave_clear();

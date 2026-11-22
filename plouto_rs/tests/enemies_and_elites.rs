@@ -5,14 +5,15 @@ use plouto_rs::render::particles::ParticleSystem;
 use plouto_rs::render::sdf::{linear_rgba, linear_rgba_f, SdfBatch};
 use plouto_rs::render::text::TextBatch;
 use plouto_rs::render::world::WorldRenderer;
-use plouto_rs::sim::behaviors::{BOMBER_FUSE_SECONDS, SWARM_SURGE_TELEGRAPH_SECONDS, TELEGRAPH_OWNER};
+use plouto_rs::sim::behaviors::{
+    BOMBER_FUSE_SECONDS, SWARM_SURGE_TELEGRAPH_SECONDS, TELEGRAPH_OWNER,
+};
 use plouto_rs::sim::config::{
     BOMB_BLAST_RADIUS, DONUT_INNER_RATIO, ELITE_MENDER_HEAL, ELITE_MENDER_RADIUS,
-    ELITE_REFLECT_COOLDOWN, ELITE_SHIELDED_HP_FRAC, ELITE_SPLIT_COUNT,
-    ELITE_VOLATILE_BLAST_RADIUS, ELITE_WARD_DAMAGE_MULT, ELITE_WARD_RADIUS, ISO_SCALE_X,
-    MAP_CROSS, MAP_DIAMOND, MAP_DONUT, MAX_ACTIVE_CONSTRUCTIONS,
-    REPULSOR_RANGE, SNIPER_LOCK_SECONDS, TANK_DEATH_BLAST_DAMAGE, TANK_DEATH_BLAST_RADIUS,
-    TANK_RANGE,
+    ELITE_REFLECT_COOLDOWN, ELITE_SHIELDED_HP_FRAC, ELITE_SPLIT_COUNT, ELITE_VOLATILE_BLAST_RADIUS,
+    ELITE_WARD_DAMAGE_MULT, ELITE_WARD_RADIUS, ISO_SCALE_X, MAP_CROSS, MAP_DIAMOND, MAP_DONUT,
+    MAX_ACTIVE_CONSTRUCTIONS, REPULSOR_RANGE, SNIPER_LOCK_SECONDS, TANK_DEATH_BLAST_DAMAGE,
+    TANK_DEATH_BLAST_RADIUS, TANK_RANGE,
 };
 use plouto_rs::sim::enemy::{swarm_formation_key, Enemy, EnemySubState};
 use plouto_rs::sim::hazards::Trap;
@@ -47,13 +48,20 @@ fn color_matches(c: [f32; 4], target: [f32; 4], tol: f32) -> bool {
 
 #[test]
 fn tank_armored_surge_reduces_damage_and_death_blast_triggers_on_ultra() {
-    // Part A: Armored Surge (push_t > 0.0) reduces damage by 0.65x across damage paths (including Ultra).
+    // Part A: Armored Surge (push_t > 0.0) reduces regular weapon damage by 0.65x and emits
+    // amber armor hit particles, whereas Ultra bypasses Tank push_t armor reduction.
     let mut state_surge = new_active_state("circle", "normal", vec![]);
     state_surge.player.pos = Vec2::ZERO;
     state_surge.player.ultra_charges = 2;
     state_surge.player.ultra_variant_idx = 0;
 
-    let mut tank_surge = Enemy::new(state_surge.alloc_id(), Vec2::new(140.0, 0.0), 500, 50.0, "tank");
+    let mut tank_surge = Enemy::new(
+        state_surge.alloc_id(),
+        Vec2::new(140.0, 0.0),
+        500,
+        50.0,
+        "tank",
+    );
     tank_surge.ai.push_t = 0.65;
     tank_surge.ai.brace_t = Some(2.0);
     state_surge.enemies.push(tank_surge);
@@ -61,25 +69,62 @@ fn tank_armored_surge_reduces_damage_and_death_blast_triggers_on_ultra() {
     let mut state_normal = state_surge.clone();
     state_normal.enemies[0].ai.push_t = 0.0;
 
-    let mut input = SimInput::default();
-    input.aim_world = Vec2::new(140.0, 0.0);
-    input.ultra_pressed = true;
+    let mut shot_surge = Projectile::new(
+        Vec2::new(125.0, 0.0),
+        Vec2::new(1000.0, 0.0),
+        100,
+        1.0,
+        "player",
+        "bullet",
+    );
+    shot_surge.prev_pos = Some(Vec2::new(115.0, 0.0));
+    state_surge.projectiles.push(shot_surge.clone());
+    state_normal.projectiles.push(shot_surge);
 
-    let events_surge = step(&mut state_surge, &input, DT);
-    let events_normal = step(&mut state_normal, &input, DT);
+    let events_surge = step(&mut state_surge, &SimInput::default(), DT);
+    let events_normal = step(&mut state_normal, &SimInput::default(), DT);
 
     let dmg_surge = 500 - state_surge.enemies[0].hp;
     let dmg_normal = 500 - state_normal.enemies[0].hp;
     let expected_surge = ((dmg_normal as f32) * 0.65).round().max(1.0) as i32;
-    assert_eq!(dmg_surge, expected_surge, "push_t > 0.0 must apply 0.65x armor reduction");
+    assert_eq!(
+        dmg_surge, expected_surge,
+        "push_t > 0.0 must apply 0.65x armor reduction on regular shots"
+    );
     assert!(
         events_surge.iter().any(|ev| matches!(
             ev,
-            SimEvent::HitParticles { color: [255, 185, 90], .. }
+            SimEvent::HitParticles {
+                color: [255, 185, 90],
+                ..
+            }
         )),
         "armored surge hit should emit amber armor particles"
     );
-    assert!(events_normal.iter().any(|ev| matches!(ev, SimEvent::DamageResolved(_))));
+    assert!(events_normal
+        .iter()
+        .any(|ev| matches!(ev, SimEvent::DamageResolved(_))));
+
+    // Verify Ultra bypasses Tank push_t armor reduction.
+    let hp_before_ultra_surge = state_surge.enemies[0].hp;
+    let hp_before_ultra_norm = state_normal.enemies[0].hp;
+    state_surge.enemies[0].hp = 1_000;
+    state_surge.enemies[0].max_hp = 1_000;
+    state_surge.enemies[0].ai.push_t = 0.65;
+    state_normal.enemies[0].hp = 1_000;
+    state_normal.enemies[0].max_hp = 1_000;
+    state_normal.enemies[0].ai.push_t = 0.0;
+    let _ = (hp_before_ultra_surge, hp_before_ultra_norm);
+    let mut u_input = SimInput::default();
+    u_input.aim_world = Vec2::new(140.0, 0.0);
+    u_input.ultra_pressed = true;
+    step(&mut state_surge, &u_input, DT);
+    step(&mut state_normal, &u_input, DT);
+    assert_eq!(
+        1_000 - state_surge.enemies[0].hp,
+        1_000 - state_normal.enemies[0].hp,
+        "Ultra must bypass Tank Armored Surge reduction"
+    );
 
     // Part B: Killing Tank via Ultra triggers tank_death_blast (Shockwave 70u + player damage within 70u).
     let mut kill_state = new_active_state("circle", "normal", vec![]);
@@ -106,7 +151,10 @@ fn tank_armored_surge_reduces_damage_and_death_blast_triggers_on_ultra() {
     ultra_in.ultra_pressed = true;
     let kill_events = step(&mut kill_state, &ultra_in, DT);
 
-    assert!(kill_state.enemies.is_empty(), "tank should be killed by Ultra");
+    assert!(
+        kill_state.enemies.is_empty(),
+        "tank should be killed by Ultra"
+    );
     assert!(
         kill_events.iter().any(|ev| matches!(
             ev,
@@ -123,7 +171,13 @@ fn tank_armored_surge_reduces_damage_and_death_blast_triggers_on_ultra() {
     // Part C: Tank windup telegraph beam matches TANK_RANGE (518.0).
     let mut beam_state = new_active_state("circle", "normal", vec![]);
     beam_state.player.pos = Vec2::ZERO;
-    let mut t_enemy = Enemy::new(beam_state.alloc_id(), Vec2::new(110.0, 0.0), 100, 50.0, "tank");
+    let mut t_enemy = Enemy::new(
+        beam_state.alloc_id(),
+        Vec2::new(110.0, 0.0),
+        100,
+        50.0,
+        "tank",
+    );
     t_enemy.attack_cd = 0.0;
     t_enemy.ai.brace_t = Some(2.0);
     beam_state.enemies.push(t_enemy);
@@ -133,7 +187,10 @@ fn tank_armored_surge_reduces_damage_and_death_blast_triggers_on_ultra() {
             break;
         }
     }
-    assert_eq!(beam_state.enemies[0].ai.sub_state, EnemySubState::TankWindup);
+    assert_eq!(
+        beam_state.enemies[0].ai.sub_state,
+        EnemySubState::TankWindup
+    );
     let beam = beam_state
         .lasers
         .iter()
@@ -246,7 +303,13 @@ fn engineer_mines_stay_outside_donut_hole_and_spaced_70_units() {
             "mine",
         ));
     }
-    let mut e_cap = Enemy::new(capped.alloc_id(), Vec2::new(150.0, 0.0), 100, 55.0, "engineer");
+    let mut e_cap = Enemy::new(
+        capped.alloc_id(),
+        Vec2::new(150.0, 0.0),
+        100,
+        55.0,
+        "engineer",
+    );
     e_cap.attack_cd = 0.0;
     capped.enemies.push(e_cap);
     step(&mut capped, &SimInput::default(), DT);
@@ -301,7 +364,10 @@ fn engineer_support_pulses_shield_and_hides_idle_aura() {
     // Stunned engineer must NOT tick support_cd.
     state.enemies[0].stun_until = state.time + 1.0;
     step(&mut state, &SimInput::default(), DT);
-    assert_eq!(state.enemies[1].shield, 0, "stunned engineer must not pulse shield");
+    assert_eq!(
+        state.enemies[1].shield, 0,
+        "stunned engineer must not pulse shield"
+    );
     state.enemies[0].stun_until = -1.0;
 
     // Advance until support pulse fires.
@@ -313,12 +379,21 @@ fn engineer_support_pulses_shield_and_hides_idle_aura() {
             break;
         }
     }
-    assert_eq!(state.enemies[1].shield, 8, "engineer support pulse must grant +8 shield");
-    assert!(state.enemies[0].ai.support_pulse > 0.0, "support_pulse must activate after pulsing");
+    assert_eq!(
+        state.enemies[1].shield, 8,
+        "engineer support pulse must grant +8 shield"
+    );
+    assert!(
+        state.enemies[0].ai.support_pulse > 0.0,
+        "support_pulse must activate after pulsing"
+    );
     assert!(
         pulse_events.iter().any(|ev| matches!(
             ev,
-            SimEvent::TetherBeam { color: [95, 245, 195], .. }
+            SimEvent::TetherBeam {
+                color: [95, 245, 195],
+                ..
+            }
         )),
         "engineer pulse must emit green TetherBeam"
     );
@@ -435,8 +510,13 @@ fn mender_heals_scaled_amount_and_emits_tether() {
 
     let expected_heal = ELITE_MENDER_HEAL + (200.0_f32 * 0.12).round() as i32;
     assert_eq!(state.enemies[1].hp, 100 + expected_heal);
-    assert_eq!(state.enemies[2].hp, 100, "ally outside 165u must not be healed");
-    assert!(events.iter().any(|ev| matches!(ev, SimEvent::TetherBeam { .. })));
+    assert_eq!(
+        state.enemies[2].hp, 100,
+        "ally outside 165u must not be healed"
+    );
+    assert!(events
+        .iter()
+        .any(|ev| matches!(ev, SimEvent::TetherBeam { .. })));
     assert!(events.iter().any(|ev| matches!(
         ev,
         SimEvent::Popup { text, .. } if text == &format!("+{expected_heal}")
@@ -446,7 +526,14 @@ fn mender_heals_scaled_amount_and_emits_tether() {
     let mut ps = ParticleSystem::new();
     ps.handle_sim_events(&events, false);
     let mut batch_ps = SdfBatch::with_capacity(64);
-    ps.draw_world(&mut batch_ps, state.time, Vec2::ZERO, 980.0, 620.0, Vec2::ZERO);
+    ps.draw_world(
+        &mut batch_ps,
+        state.time,
+        Vec2::ZERO,
+        980.0,
+        620.0,
+        Vec2::ZERO,
+    );
     assert!(
         batch_ps.instances.iter().any(|inst| inst.kind == 1),
         "ParticleSystem must draw TetherBeam line"
@@ -509,7 +596,10 @@ fn reflector_ignores_shards_caps_damage_and_respects_cooldown() {
         }
     }
     assert!(state.enemies[0].hp < 200, "shards must bypass reflector");
-    assert!(state.pending_reflects.is_empty(), "shards must not trigger PendingReflect");
+    assert!(
+        state.pending_reflects.is_empty(),
+        "shards must not trigger PendingReflect"
+    );
     assert!((state.enemies[0].ai.reflect_cd_left).abs() < 1e-5);
 
     // Reset HP for projectile reflection check.
@@ -529,7 +619,10 @@ fn reflector_ignores_shards_caps_damage_and_respects_cooldown() {
     state.projectiles.push(big_shot);
 
     step(&mut state, &SimInput::default(), DT);
-    assert_eq!(state.enemies[0].hp, 200, "reflected shot must deal 0 damage to reflector");
+    assert_eq!(
+        state.enemies[0].hp, 200,
+        "reflected shot must deal 0 damage to reflector"
+    );
     assert!(state.enemies[0].ai.reflect_cd_left > ELITE_REFLECT_COOLDOWN - 0.1);
     assert_eq!(state.pending_reflects.len(), 1);
     assert_eq!(state.pending_reflects[0].damage, 18 + state.wave / 2);
@@ -560,7 +653,10 @@ fn reflector_ignores_shards_caps_damage_and_respects_cooldown() {
     follow_up.prev_pos = Some(Vec2::new(130.0, 0.0));
     state.projectiles.push(follow_up);
     step(&mut state, &SimInput::default(), DT);
-    assert_eq!(state.enemies[0].hp, 165, "cooldown shot must hit reflector normally");
+    assert_eq!(
+        state.enemies[0].hp, 165,
+        "cooldown shot must hit reflector normally"
+    );
     assert_eq!(state.pending_reflects.len(), 1);
 
     // 4. Even if Reflector is killed during the 0.16s delay (and under Time Slow!),
@@ -572,7 +668,11 @@ fn reflector_ignores_shards_caps_damage_and_respects_cooldown() {
     for _ in 0..6 {
         step(&mut state, &SimInput::default(), DT);
     }
-    assert_eq!(state.pending_reflects.len(), 1, "PendingReflect must obey enemy_dt (Time Slow)");
+    assert_eq!(
+        state.pending_reflects.len(),
+        1,
+        "PendingReflect must obey enemy_dt (Time Slow)"
+    );
     assert!(
         state.lasers.iter().any(|l| l.owner == TELEGRAPH_OWNER),
         "bounce beam must remain active under Time Slow before 0.16s enemy_dt"
@@ -642,13 +742,25 @@ fn shielded_elite_hides_shield_overlay_when_broken() {
     };
 
     let (hex_with_shield, nodes_with_shield) = count_shield_markers(&mut renderer, &state);
-    assert!(hex_with_shield > 0, "shielded elite with shield > 0 must render hex barrier");
-    assert!(nodes_with_shield >= 4, "shielded elite with shield > 0 must render 4 orbital nodes");
+    assert!(
+        hex_with_shield > 0,
+        "shielded elite with shield > 0 must render hex barrier"
+    );
+    assert!(
+        nodes_with_shield >= 4,
+        "shielded elite with shield > 0 must render 4 orbital nodes"
+    );
 
     state.enemies[0].shield = 0;
     let (hex_broken, nodes_broken) = count_shield_markers(&mut renderer, &state);
-    assert_eq!(hex_broken, 0, "broken shield (e.shield <= 0) must hide hex barrier");
-    assert_eq!(nodes_broken, 0, "broken shield (e.shield <= 0) must hide shielded elite overlay");
+    assert_eq!(
+        hex_broken, 0,
+        "broken shield (e.shield <= 0) must hide hex barrier"
+    );
+    assert_eq!(
+        nodes_broken, 0,
+        "broken shield (e.shield <= 0) must hide shielded elite overlay"
+    );
 }
 
 #[test]
@@ -662,7 +774,8 @@ fn bomber_ring_renders_immediately_and_bomb_flies_over_player_to_target() {
     state.player.shield = 0;
 
     let vel = (target - start) / BOMBER_FUSE_SECONDS;
-    let bomb = Projectile::new(start, vel, 18, BOMBER_FUSE_SECONDS, "enemy", "bomb").with_source("bomber");
+    let bomb =
+        Projectile::new(start, vel, 18, BOMBER_FUSE_SECONDS, "enemy", "bomb").with_source("bomber");
     state.projectiles.push(bomb);
     // Keep wave active so wave-clear doesn't interrupt flight.
     let mut anchor = Enemy::new(state.alloc_id(), Vec2::new(0.0, 500.0), 500, 0.0, "egg_sac");
@@ -693,7 +806,9 @@ fn bomber_ring_renders_immediately_and_bomb_flies_over_player_to_target() {
         wadd.instances
             .iter()
             .filter(|inst| {
-                inst.kind == 0 && inst.params[1] > 0.0 && (inst.p1[0] - expected_blast_rx).abs() < 1.0
+                inst.kind == 0
+                    && inst.params[1] > 0.0
+                    && (inst.p1[0] - expected_blast_rx).abs() < 1.0
             })
             .count()
     };
@@ -756,7 +871,10 @@ fn bomber_ring_renders_immediately_and_bomb_flies_over_player_to_target() {
         }
     }
 
-    assert!(saw_late_ring, "bomber blast ring must also render during p.ttl <= 0.52");
+    assert!(
+        saw_late_ring,
+        "bomber blast ring must also render during p.ttl <= 0.52"
+    );
     let exp = explosion_pos.expect("bomb must detonate via ttl_expired");
     assert!(
         dist(exp, target) < 1.0,
@@ -764,14 +882,23 @@ fn bomber_ring_renders_immediately_and_bomb_flies_over_player_to_target() {
         target,
         exp
     );
-    assert_eq!(state.player.hp, 100, "bomb must fly over player at (0,0) without mid-air hit");
+    assert_eq!(
+        state.player.hp, 100,
+        "bomb must fly over player at (0,0) without mid-air hit"
+    );
 
     // Verify player inside 72u of landing spot DOES take damage on ttl_expired.
     let mut hit_state = new_active_state("circle", "normal", vec![]);
     hit_state.player.pos = target + Vec2::new(40.0, 0.0);
     hit_state.player.hp = 100;
     hit_state.player.shield = 0;
-    let mut anchor2 = Enemy::new(hit_state.alloc_id(), Vec2::new(0.0, 500.0), 500, 0.0, "egg_sac");
+    let mut anchor2 = Enemy::new(
+        hit_state.alloc_id(),
+        Vec2::new(0.0, 500.0),
+        500,
+        0.0,
+        "egg_sac",
+    );
     anchor2.ai.hatch_timer = 999.0;
     hit_state.enemies.push(anchor2);
     hit_state.projectiles.push(
@@ -783,7 +910,10 @@ fn bomber_ring_renders_immediately_and_bomb_flies_over_player_to_target() {
             break;
         }
     }
-    assert_eq!(hit_state.player.hp, 82, "bomb detonation must damage player within 72u");
+    assert_eq!(
+        hit_state.player.hp, 82,
+        "bomb detonation must damage player within 72u"
+    );
 }
 
 #[test]
@@ -792,7 +922,13 @@ fn charger_updates_charge_dir_during_windup_and_clamps_inside_arena() {
     let mut blocked = new_active_state("circle", "normal", vec![]);
     let edge_x = blocked.room_radius - 60.0;
     blocked.player.pos = Vec2::new(edge_x + 30.0, 0.0);
-    let mut c_blocked = Enemy::new(blocked.alloc_id(), Vec2::new(edge_x - 30.0, 0.0), 80, 70.0, "charger");
+    let mut c_blocked = Enemy::new(
+        blocked.alloc_id(),
+        Vec2::new(edge_x - 30.0, 0.0),
+        80,
+        70.0,
+        "charger",
+    );
     c_blocked.attack_cd = 0.0;
     blocked.enemies.push(c_blocked);
     for _ in 0..10 {
@@ -840,7 +976,11 @@ fn charger_updates_charge_dir_during_windup_and_clamps_inside_arena() {
         "charge_dir must update during ChargerWindup (initial={initial_dir:?}, updated={updated_dir:?})"
     );
     assert!(
-        arena_inside(state.enemies[0].ai.charge_target, state.room_radius, MAP_DIAMOND),
+        arena_inside(
+            state.enemies[0].ai.charge_target,
+            state.room_radius,
+            MAP_DIAMOND
+        ),
         "charge_target {:?} must be clamped inside Diamond arena",
         state.enemies[0].ai.charge_target
     );
@@ -874,7 +1014,10 @@ fn ranged_second_burst_shot_uses_windup_telegraph() {
         }
     }
     assert_eq!(state.projectiles.len(), 1, "shot #1 should fire");
-    assert_eq!(state.enemies[0].ai.burst_left, 1, "one burst shot must remain");
+    assert_eq!(
+        state.enemies[0].ai.burst_left, 1,
+        "one burst shot must remain"
+    );
     assert_eq!(
         state.enemies[0].ai.sub_state,
         EnemySubState::RangedWindup,
@@ -931,7 +1074,13 @@ fn swarm_surge_dives_inward_and_separates_across_subgroups() {
 
     // Place subgroup 0 and subgroup 1 within < 52u (and > 26.6u contact overlap) to verify
     // inter-subgroup separation pushes them apart rather than letting them merge.
-    let mut s0 = Enemy::new(state.alloc_id(), Vec2::new(220.0, -15.0), 40, 120.0, "swarm");
+    let mut s0 = Enemy::new(
+        state.alloc_id(),
+        Vec2::new(220.0, -15.0),
+        40,
+        120.0,
+        "swarm",
+    );
     s0.spawn_index = idx0;
     s0.ai.heading = Vec2::new(0.0, -1.0);
     let mut s1 = Enemy::new(state.alloc_id(), Vec2::new(220.0, 15.0), 40, 120.0, "swarm");
@@ -964,7 +1113,10 @@ fn swarm_surge_dives_inward_and_separates_across_subgroups() {
             }
             if brain.mode == "surge" {
                 saw_surge = true;
-                assert!((brain.ring_r - 14.0).abs() < 1e-4, "Surge ring_r must be 14.0");
+                assert!(
+                    (brain.ring_r - 14.0).abs() < 1e-4,
+                    "Surge ring_r must be 14.0"
+                );
                 break;
             }
         }
@@ -1008,7 +1160,11 @@ fn egg_sac_hatched_swarmers_scale_with_difficulty_and_frenzy() {
     let hard_w10_frenzy = run_hatch("hard", 10, vec!["frenzy".to_string()]);
 
     assert_eq!(easy_w1.len(), 3, "egg_sac should hatch 3 swarmers");
-    assert_eq!(hard_w10_frenzy.len(), 3, "egg_sac should hatch 3 swarmers on hard+frenzy");
+    assert_eq!(
+        hard_w10_frenzy.len(),
+        3,
+        "egg_sac should hatch 3 swarmers on hard+frenzy"
+    );
 
     let (expected_hp, expected_base_speed, expected_atk) = enemy_stats("swarm", 10, "hard");
     let expected_speed = expected_base_speed * 1.20; // frenzy enemy_speed_mult = 1.20
@@ -1035,7 +1191,13 @@ fn elites_and_remaining_regulars_edge_cases() {
     let inner = state.room_radius * DONUT_INNER_RATIO;
     state.player.pos = Vec2::new(-500.0, 0.0);
 
-    let mut warden = Enemy::new(state.alloc_id(), Vec2::new(inner + 40.0, 0.0), 200, 50.0, "tank");
+    let mut warden = Enemy::new(
+        state.alloc_id(),
+        Vec2::new(inner + 40.0, 0.0),
+        200,
+        50.0,
+        "tank",
+    );
     warden.is_elite = true;
     warden.elite_affix = "warden".to_string();
     warden.attack_cd = 10.0;
@@ -1064,14 +1226,25 @@ fn elites_and_remaining_regulars_edge_cases() {
     let evs = step(&mut state, &SimInput::default(), DT);
     let expected_warded_dmg = (40.0_f32 * ELITE_WARD_DAMAGE_MULT).round() as i32;
     assert_eq!(state.enemies[1].hp, 200 - expected_warded_dmg);
-    assert!(evs.iter().any(|ev| matches!(ev, SimEvent::WardAbsorb { .. })));
+    assert!(evs
+        .iter()
+        .any(|ev| matches!(ev, SimEvent::WardAbsorb { .. })));
 
     let mut ps = ParticleSystem::new();
     ps.handle_sim_events(&evs, false);
-    assert!(!ps.particles.is_empty(), "WardAbsorb must emit spark particles");
+    assert!(
+        !ps.particles.is_empty(),
+        "WardAbsorb must emit spark particles"
+    );
 
     // Splitter right on the Donut inner wall spawns ELITE_SPLIT_COUNT clamped children.
-    let mut splitter = Enemy::new(state.alloc_id(), Vec2::new(inner + 20.0, 0.0), 10, 50.0, "chaser");
+    let mut splitter = Enemy::new(
+        state.alloc_id(),
+        Vec2::new(inner + 20.0, 0.0),
+        10,
+        50.0,
+        "chaser",
+    );
     splitter.is_elite = true;
     splitter.elite_affix = "splitter".to_string();
     splitter.max_hp = 80;
@@ -1087,6 +1260,25 @@ fn elites_and_remaining_regulars_edge_cases() {
     kill_shot.prev_pos = Some(Vec2::new(inner + 5.0, 0.0));
     state.projectiles.push(kill_shot);
     step(&mut state, &SimInput::default(), DT);
+    // Splitter now uses a 0.35s PendingSplit mitosis fracture delay to prevent frame-0 contact damage.
+    assert_eq!(
+        state.pending_splits.len(),
+        1,
+        "splitter kill must queue a delayed PendingSplit mitosis fracture"
+    );
+    assert_eq!(
+        state
+            .enemies
+            .iter()
+            .filter(|e| !e.is_elite && e.behavior == "chaser" && e.max_hp == 40)
+            .count(),
+        0,
+        "splitlings must not materialize on frame 0"
+    );
+    state.hitstop = 0.0;
+    for _ in 0..24 {
+        step(&mut state, &SimInput::default(), DT);
+    }
     let split_children: Vec<&Enemy> = state
         .enemies
         .iter()
@@ -1105,7 +1297,13 @@ fn elites_and_remaining_regulars_edge_cases() {
     state.hitstop = 0.0;
 
     // Volatile death emits 130u Shockwave.
-    let mut vol = Enemy::new(state.alloc_id(), Vec2::new(0.0, inner + 80.0), 10, 50.0, "chaser");
+    let mut vol = Enemy::new(
+        state.alloc_id(),
+        Vec2::new(0.0, inner + 80.0),
+        10,
+        50.0,
+        "chaser",
+    );
     vol.is_elite = true;
     vol.elite_affix = "volatile".to_string();
     state.enemies.push(vol);

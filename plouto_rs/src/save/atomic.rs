@@ -31,10 +31,7 @@ pub fn atomic_write_json(path: &Path, data: &Map<String, Value>) -> bool {
         return false;
     }
 
-    let stem = abs
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("save");
+    let stem = abs.file_stem().and_then(|s| s.to_str()).unwrap_or("save");
     let prefix = format!(".{stem}-");
     let mut tmp = match Builder::new()
         .prefix(&prefix)
@@ -96,7 +93,12 @@ fn with_version(mut map: Map<String, Value>, version: i64) -> Map<String, Value>
 }
 
 /// Load a versioned JSON object file, running `migrate(map, version)` or quarantining corrupt bytes.
-pub fn load_versioned<M, D>(path: &Path, current: i64, migrate: M, default_map: D) -> Map<String, Value>
+pub fn load_versioned<M, D>(
+    path: &Path,
+    current: i64,
+    migrate: M,
+    default_map: D,
+) -> Map<String, Value>
 where
     M: FnOnce(Map<String, Value>, i64) -> Map<String, Value>,
     D: Fn() -> Map<String, Value>,
@@ -154,7 +156,11 @@ pub fn value_to_i64(v: &Value) -> Option<i64> {
             } else if let Some(u) = n.as_u64() {
                 i64::try_from(u).ok()
             } else if let Some(f) = n.as_f64() {
-                if f.is_finite() { Some(f as i64) } else { None }
+                if f.is_finite() {
+                    Some(f as i64)
+                } else {
+                    None
+                }
             } else {
                 None
             }

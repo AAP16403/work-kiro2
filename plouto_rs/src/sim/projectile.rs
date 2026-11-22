@@ -27,6 +27,11 @@ pub struct Projectile {
     pub homing_left: f32,
     pub homing_lock_id: Option<u64>,
     pub source: String,
+    /// Optional return phase state for boomerang lances (0 = outbound, 1 = apex pause, 2 = returning).
+    pub boomerang_stage: u8,
+    pub boomerang_timer: f32,
+    pub boomerang_owner_id: u64,
+    pub boomerang_speed: f32,
 }
 
 impl Projectile {
@@ -60,6 +65,10 @@ impl Projectile {
             homing_left: 0.0,
             homing_lock_id: None,
             source: String::new(),
+            boomerang_stage: 0,
+            boomerang_timer: 0.0,
+            boomerang_owner_id: 0,
+            boomerang_speed: 0.0,
         }
     }
 
@@ -215,8 +224,8 @@ pub fn spawn_player_projectiles(
             }
         }
         "mortar" => {
-            let ttl = crate::sim::config::PLAYER_MORTAR_MAX_RANGE
-                / weapon.projectile_speed.max(1.0);
+            let ttl =
+                crate::sim::config::PLAYER_MORTAR_MAX_RANGE / weapon.projectile_speed.max(1.0);
             let mut p = Projectile::new(
                 muzzle,
                 dir * weapon.projectile_speed,
@@ -230,14 +239,8 @@ pub fn spawn_player_projectiles(
             out.push(p);
         }
         "laser" => {
-            let mut p = Projectile::new(
-                muzzle,
-                dir * 2000.0,
-                final_damage,
-                0.05,
-                "player",
-                "laser",
-            );
+            let mut p =
+                Projectile::new(muzzle, dir * 2000.0, final_damage, 0.05, "player", "laser");
             p.is_crit = is_crit;
             p.weapon_name = weapon.name.clone();
             out.push(p);

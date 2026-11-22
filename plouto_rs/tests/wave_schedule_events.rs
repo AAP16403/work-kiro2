@@ -1,7 +1,6 @@
 use plouto_rs::sim::config::{
     BOSS_WAVE_EVERY, DIAMOND_EXTENT_RATIO, EVENT_FLARE_SECTOR_DEG, EVENT_FLARE_WARN,
-    EVENT_MIN_WAVE, EVENT_NEBULA_RADIUS, EVENT_NEBULA_SHIELD, EVENT_NEBULA_WARN,
-    EVENT_WAVE_CHANCE,
+    EVENT_MIN_WAVE, EVENT_NEBULA_RADIUS, EVENT_NEBULA_SHIELD, EVENT_NEBULA_WARN, EVENT_WAVE_CHANCE,
 };
 use plouto_rs::sim::enemy::Enemy;
 use plouto_rs::sim::events::{
@@ -17,9 +16,8 @@ use plouto_rs::sim::step::step;
 
 const DT: f32 = 1.0 / 60.0;
 const DIFFICULTIES: [&str; 3] = ["easy", "normal", "hard"];
-const REPRESENTATIVE_WAVES: [i32; 17] = [
-    1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 19, 20, 21, 30, 31, 39, 40,
-];
+const REPRESENTATIVE_WAVES: [i32; 17] =
+    [1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 19, 20, 21, 30, 31, 39, 40];
 
 fn role_unlock_wave(behavior: &str) -> i32 {
     match behavior {
@@ -67,19 +65,34 @@ fn representative_early_mid_and_late_waves_keep_composition_caps_and_five_wave_b
             let bosses: Vec<&Enemy> = enemies.iter().filter(|enemy| enemy.is_boss()).collect();
 
             if wave % BOSS_WAVE_EVERY == 0 {
-                assert_eq!(bosses.len(), 1, "wave {wave}/{difficulty} should have one boss");
-                assert_eq!(enemies.len(), 1, "wave {wave}/{difficulty} should contain only its boss");
+                assert_eq!(
+                    bosses.len(),
+                    1,
+                    "wave {wave}/{difficulty} should have one boss"
+                );
+                assert_eq!(
+                    enemies.len(),
+                    1,
+                    "wave {wave}/{difficulty} should contain only its boss"
+                );
                 assert!(bosses[0].behavior.starts_with("boss_"));
                 difficulty_counts.push(1);
                 continue;
             }
 
-            assert!(bosses.is_empty(), "wave {wave}/{difficulty} spawned a boss off schedule");
+            assert!(
+                bosses.is_empty(),
+                "wave {wave}/{difficulty} spawned a boss off schedule"
+            );
             let base_count = 4 + ((wave as f32) * 1.4) as usize;
             let expected_count = ((base_count as f32 * mods.spawn) as usize)
                 .max(1)
                 .min(wave_cap(wave, mods.max_enemies));
-            assert_eq!(enemies.len(), expected_count, "wrong body count at wave {wave}/{difficulty}");
+            assert_eq!(
+                enemies.len(),
+                expected_count,
+                "wrong body count at wave {wave}/{difficulty}"
+            );
             assert!(
                 enemies.len() <= wave_cap(wave, mods.max_enemies),
                 "wave {wave}/{difficulty} exceeded its rising wave cap"
@@ -105,7 +118,11 @@ fn representative_early_mid_and_late_waves_keep_composition_caps_and_five_wave_b
     for difficulty in DIFFICULTIES {
         for wave in (BOSS_WAVE_EVERY..=40).step_by(BOSS_WAVE_EVERY as usize) {
             let enemies = spawn_wave(wave, difficulty, 44_000 + wave as u64);
-            assert_eq!(enemies.len(), 1, "boss cadence broke at wave {wave}/{difficulty}");
+            assert_eq!(
+                enemies.len(),
+                1,
+                "boss cadence broke at wave {wave}/{difficulty}"
+            );
             assert!(enemies[0].is_boss());
         }
     }
@@ -210,19 +227,17 @@ fn nebula_warns_before_buffing_enemies_and_wave_clear_removes_its_shield() {
     let mut shield = 0;
 
     let mut enemies = [(9001, Vec2::ZERO, &mut shield)];
-    let warning = update_arena_event(
-        &mut event,
-        EVENT_NEBULA_WARN - DT,
-        Vec2::ZERO,
-        &mut enemies,
-    );
+    let warning = update_arena_event(&mut event, EVENT_NEBULA_WARN - DT, Vec2::ZERO, &mut enemies);
     assert_eq!(warning.damage_player_amount, 0);
     drop(enemies);
     assert_eq!(shield, 0, "nebula applied its shield during the warning");
 
     let mut enemies = [(9001, Vec2::ZERO, &mut shield)];
     let active = update_arena_event(&mut event, DT, Vec2::ZERO, &mut enemies);
-    assert_eq!(active.damage_player_amount, 0, "nebula should not damage the player");
+    assert_eq!(
+        active.damage_player_amount, 0,
+        "nebula should not damage the player"
+    );
     assert_eq!(active.enemy_hits.len(), 0);
     assert!(event.active());
     drop(enemies);
@@ -284,6 +299,9 @@ fn legacy_obstacle_settings_cannot_restore_cover_in_any_arena() {
             !state.runtime.enable_obstacles,
             "legacy obstacle flag survived run setup on {map_type}"
         );
-        assert!(state.obstacles.is_empty(), "{map_type} opened with obstacle geometry");
+        assert!(
+            state.obstacles.is_empty(),
+            "{map_type} opened with obstacle geometry"
+        );
     }
 }

@@ -240,7 +240,11 @@ fn every_category_has_achievements() {
 
 #[test]
 fn threshold_table_covers_every_achievement_with_matching_targets() {
-    assert_eq!(CASES.len(), ACHIEVEMENTS.len(), "a threshold case is missing or duplicated");
+    assert_eq!(
+        CASES.len(),
+        ACHIEVEMENTS.len(),
+        "a threshold case is missing or duplicated"
+    );
     let empty_run = RunStats::new();
     let empty_totals = AchTotals::default();
     for (id, target) in CASES {
@@ -261,14 +265,22 @@ fn each_condition_unlocks_at_threshold_and_not_below() {
             !check_condition(def.cond, &run, &totals),
             "{id} unlocked below its threshold"
         );
-        assert_eq!(progress_of(def, &run, &totals), (*target - 1, *target), "{id} progress below");
+        assert_eq!(
+            progress_of(def, &run, &totals),
+            (*target - 1, *target),
+            "{id} progress below"
+        );
 
         let (run, totals) = case(id, t);
         assert!(
             check_condition(def.cond, &run, &totals),
             "{id} did not unlock at its threshold"
         );
-        assert_eq!(progress_of(def, &run, &totals).0, *target, "{id} progress at threshold");
+        assert_eq!(
+            progress_of(def, &run, &totals).0,
+            *target,
+            "{id} progress at threshold"
+        );
     }
 }
 
@@ -334,7 +346,10 @@ fn health_hit_breaks_untouchable_streak_in_sim() {
         "bullet",
     ));
     step(&mut state, &SimInput::default(), 1.0 / 60.0);
-    assert_eq!(state.run_stats.hits_taken, 1, "a health hit must be recorded");
+    assert_eq!(
+        state.run_stats.hits_taken, 1,
+        "a health hit must be recorded"
+    );
     assert_eq!(state.run_stats.shield_blocks, 0);
 }
 
@@ -359,7 +374,10 @@ fn shield_only_block_keeps_untouchable_streak_in_sim() {
 
     assert_eq!(state.player.hp, 100, "shield absorbed the whole hit");
     assert_eq!(state.run_stats.shield_blocks, 1);
-    assert_eq!(state.run_stats.hits_taken, 0, "shield-only block is not a health hit");
+    assert_eq!(
+        state.run_stats.hits_taken, 0,
+        "shield-only block is not a health hit"
+    );
     assert_eq!(state.run_stats.damage_taken, 0);
 
     // With no health hit, a cleared wave is still perfect.
@@ -427,12 +445,19 @@ fn evaluate_live_is_read_only_and_skips_earned() {
     let live = evaluate_live(&stats, &ctx, &data);
     assert!(live.contains(&"first_blood"));
     assert!(live.contains(&"into_the_deep"));
-    assert_eq!(format!("{data:?}"), snapshot, "evaluate_live changed the data");
+    assert_eq!(
+        format!("{data:?}"),
+        snapshot,
+        "evaluate_live changed the data"
+    );
     assert!(!path.exists(), "evaluate_live must not write");
 
     data.achievements.push("first_blood".to_string());
     let live = evaluate_live(&stats, &ctx, &data);
-    assert!(!live.contains(&"first_blood"), "earned achievements are not announced again");
+    assert!(
+        !live.contains(&"first_blood"),
+        "earned achievements are not announced again"
+    );
 }
 
 #[test]
@@ -536,7 +561,11 @@ fn settlement_writes_once_and_leaves_run_stats_unchanged() {
     };
     let summary = end_run(&run, &ctx, &path);
     assert!(summary.saved);
-    assert_eq!(format!("{run:?}"), before, "settlement must not change the replayed RunStats");
+    assert_eq!(
+        format!("{run:?}"),
+        before,
+        "settlement must not change the replayed RunStats"
+    );
 
     let on_disk = load_progress(&path);
     assert_eq!(on_disk.runs_played, 1, "one settled run counts once");
@@ -577,10 +606,16 @@ fn daily_result_is_saved_in_the_same_write() {
         mutators: Vec::new(),
     };
     let summary = end_run(&run, &ctx, &path);
-    let daily = summary.daily.clone().expect("valid date gives a daily result");
+    let daily = summary
+        .daily
+        .clone()
+        .expect("valid date gives a daily result");
     assert!(daily.changed && daily.new_best);
     assert_eq!(daily.best_score, 1000);
-    assert_eq!(best_for_date(&load_progress(&path), "2026-05-01"), Some((1000, 3)));
+    assert_eq!(
+        best_for_date(&load_progress(&path), "2026-05-01"),
+        Some((1000, 3))
+    );
     assert_eq!(load_progress(&path).daily_runs, 1);
 
     // A lower score on the same date does not replace the record but still counts as a daily run.
@@ -588,7 +623,10 @@ fn daily_result_is_saved_in_the_same_write() {
     worse.finish(400, 1, 5.0, None);
     let again = end_run(&worse, &ctx, &path).daily.expect("daily result");
     assert!(!again.changed);
-    assert_eq!(best_for_date(&load_progress(&path), "2026-05-01"), Some((1000, 3)));
+    assert_eq!(
+        best_for_date(&load_progress(&path), "2026-05-01"),
+        Some((1000, 3))
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # Android Version — Layout and Implementation Plan
 
-**Status (2026-11-17):** Plan only. Nothing in this document is implemented. It turns the layout proposal in [`design/ANDROID_LAYOUT_HYPOTHESIS.md`](../design/ANDROID_LAYOUT_HYPOTHESIS.md) into build steps, and adds what that proposal leaves out: the menu screens, the DPI and safe-area layout system, and the Android port work the layout depends on.
+**Status (2026-11-21, Rules v18):** The Android build is implemented in `android/` with Gradle wrapper 9.6, Winit `NativeActivity`, density-aware combat/HUD rendering, twin-stick multitouch controls, and arm64-v8a / x86_64 native packaging. Combat logic, 12 squad tactics, Hold/Tap Charge-Tiered Ultra Overdrive (tap for Tier 1, hold for Tier 2–4), active elites, and reworked bosses run identically through the shared `plouto_rs` simulation. See [`../reports/ANDROID_PORT_REPORT.md`](../reports/ANDROID_PORT_REPORT.md) for full implementation details and device records.
 
 **Mockups:** [`design/android_ui/android_ui_mockups.html`](../design/android_ui/android_ui_mockups.html) shows every screen described below. The matching desktop redesign is in [`design/desktop_ui/desktop_ui_mockups.html`](../design/desktop_ui/desktop_ui_mockups.html).
 
@@ -8,7 +8,9 @@
 
 ---
 
-## 1. What the code does today (and what blocks Android)
+## 1. Pre-port audit (historical baseline)
+
+The table below records the source state before the Android port work. It is kept as context for the roadmap and must not be read as the current implementation status.
 
 | Area | Current behavior | Android consequence | Where |
 | --- | --- | --- | --- |
@@ -26,7 +28,7 @@
 | Gamepad | gilrs 0.11 | Android support is unverified. Gate it with `cfg` if it doesn't build; Android pads also arrive as key events through winit. | `input/gamepad.rs` |
 | Toolchain on this PC | Only `x86_64-pc-windows-msvc` installed; no Android SDK/NDK; Java 8 | Needs `aarch64-linux-android` (+ `x86_64-linux-android` for the emulator), NDK r26+, SDK 34, JDK 17 and `cargo-ndk`. | — |
 
-**Constraint that must not change:** combat, timers, cooldowns and replays stay inside the deterministic sim. Touch only produces `SimInput`. `SIMULATION_RULES_VERSION` (13) is **not** bumped for input-only touch work.
+**Constraint that must not change:** combat, timers, cooldowns and replays stay inside the deterministic sim. Touch only produces `SimInput`. `SIMULATION_RULES_VERSION` (14) is **not** bumped for input-only touch work.
 
 ---
 

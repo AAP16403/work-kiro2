@@ -26,8 +26,8 @@ const MATCHED_SEEDS: [u64; 5] = [71_009, 71_771, 90_001, 90_019, 91_771];
 const MATCHED_RUN_FRAMES: usize = 10_800; // 180 simulated seconds per seed and difficulty.
 const ROLE_WARNING_FRAMES: usize = 3_600; // 60 simulated seconds per isolated role and seed.
 const REGULAR_ROSTER: [&str; 11] = [
-    "chaser", "ranged", "sniper", "bomber", "tank", "charger", "spitter", "flyer",
-    "engineer", "swarm", "egg_sac",
+    "chaser", "ranged", "sniper", "bomber", "tank", "charger", "spitter", "flyer", "engineer",
+    "swarm", "egg_sac",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -136,7 +136,11 @@ fn bot_input(state: &SimState, frame: usize) -> SimInput {
             },
         )
     } else {
-        (state.player.pos + Vec2::new(180.0, 0.0), Vec2::ZERO, Vec2::ZERO)
+        (
+            state.player.pos + Vec2::new(180.0, 0.0),
+            Vec2::ZERO,
+            Vec2::ZERO,
+        )
     };
     SimInput {
         move_dir: (orbit * 0.78 + edge_steer + dodge + approach).normalized(),
@@ -183,7 +187,9 @@ fn count_new_shots_by_source(
 ) -> [usize; 4] {
     let mut counts = [0; 4];
     for (key, count) in after {
-        let Some(slot) = source_slot(&key.source) else { continue; };
+        let Some(slot) = source_slot(&key.source) else {
+            continue;
+        };
         counts[slot] += count.saturating_sub(*before.get(key).unwrap_or(&0));
     }
     counts
@@ -252,12 +258,8 @@ fn simulate_metrics(
         } else {
             (state.perception_mem.breathing_room_left - DT).max(0.0)
         };
-        let budget_for_tick = AttackDirector::new(
-            &state.enemies,
-            breathing_for_tick,
-            skill.coordination,
-        )
-        .budget;
+        let budget_for_tick =
+            AttackDirector::new(&state.enemies, breathing_for_tick, skill.coordination).budget;
         let before_active_ids: std::collections::BTreeSet<_> = state
             .enemies
             .iter()
@@ -296,11 +298,13 @@ fn simulate_metrics(
             }
         }
         let by_source = count_new_shots_by_source(&before_shots, &shot_counts(&state));
-        metrics.fired_by_source = std::array::from_fn(|slot| {
-            metrics.fired_by_source[slot] + by_source[slot]
-        });
+        metrics.fired_by_source =
+            std::array::from_fn(|slot| metrics.fired_by_source[slot] + by_source[slot]);
         metrics.fired += by_source.iter().sum::<usize>();
-        metrics.landed += events.iter().filter(|event| is_landed_enemy_projectile_hit(event)).count();
+        metrics.landed += events
+            .iter()
+            .filter(|event| is_landed_enemy_projectile_hit(event))
+            .count();
         metrics.accepted_damage_events += events
             .iter()
             .filter(|event| is_accepted_enemy_projectile_damage(event))
@@ -311,12 +315,12 @@ fn simulate_metrics(
             .iter()
             .map(|enemy| active_attack_weight(enemy))
             .fold(0_u8, u8::saturating_add);
-        if !newly_committed.is_empty() && before_weight.saturating_add(new_weight) > budget_for_tick {
+        if !newly_committed.is_empty() && before_weight.saturating_add(new_weight) > budget_for_tick
+        {
             let forced_active: Vec<_> = newly_committed
                 .iter()
                 .filter(|enemy| {
-                    (enemy.ai.last_forced_attack_started_at - enemy.ai.last_attack_started_at)
-                        .abs()
+                    (enemy.ai.last_forced_attack_started_at - enemy.ai.last_attack_started_at).abs()
                         < DT * 0.5
                 })
                 .collect();
@@ -377,11 +381,22 @@ fn is_physical_damage_hit_from_role(event: &SimEvent, role: &str) -> bool {
     )
 }
 
-fn simulate_role_warnings(role: &str, seed: u64, difficulty: &str, frames: usize) -> RoleWarningMetrics {
+fn simulate_role_warnings(
+    role: &str,
+    seed: u64,
+    difficulty: &str,
+    frames: usize,
+) -> RoleWarningMetrics {
     let mut state = new_state("circle", difficulty, seed);
     let (hp, speed, attack_mult) = enemy_stats(role, state.wave, &state.difficulty);
     let tracked_enemy_id = 12_000 + seed;
-    let mut enemy = Enemy::new(tracked_enemy_id, state.player.pos + Vec2::new(250.0, 0.0), hp, speed, role);
+    let mut enemy = Enemy::new(
+        tracked_enemy_id,
+        state.player.pos + Vec2::new(250.0, 0.0),
+        hp,
+        speed,
+        role,
+    );
     enemy.spawn_index = 0;
     enemy.seed = (seed % 10_000) as f32 * 0.000_071 + 0.23;
     enemy.attack_cd = 0.05;
@@ -392,7 +407,11 @@ fn simulate_role_warnings(role: &str, seed: u64, difficulty: &str, frames: usize
     let mut metrics = RoleWarningMetrics::default();
     let mut first_commit_at = None;
     'frames: for _ in 0..frames {
-        let Some(tracked_before) = state.enemies.iter().find(|enemy| enemy.id == tracked_enemy_id) else {
+        let Some(tracked_before) = state
+            .enemies
+            .iter()
+            .find(|enemy| enemy.id == tracked_enemy_id)
+        else {
             break;
         };
         if state.game_over || tracked_before.is_dead || tracked_before.hp <= 0 {
@@ -427,7 +446,9 @@ fn simulate_role_warnings(role: &str, seed: u64, difficulty: &str, frames: usize
         {
             metrics.physical_hits += 1;
             if let Some(started_at) = first_commit_at {
-                metrics.warning_to_damage.push((state.time - started_at).max(0.0));
+                metrics
+                    .warning_to_damage
+                    .push((state.time - started_at).max(0.0));
                 break 'frames;
             }
         }
@@ -442,7 +463,13 @@ fn simulate_role_warnings(role: &str, seed: u64, difficulty: &str, frames: usize
 fn ranged_damage_arrives_after_its_commit_warning() {
     let mut state = new_state("circle", "hard", 71_009);
     let (hp, speed, attack_mult) = enemy_stats("ranged", state.wave, &state.difficulty);
-    let mut enemy = Enemy::new(9_100, state.player.pos + Vec2::new(250.0, 0.0), hp, speed, "ranged");
+    let mut enemy = Enemy::new(
+        9_100,
+        state.player.pos + Vec2::new(250.0, 0.0),
+        hp,
+        speed,
+        "ranged",
+    );
     enemy.spawn_index = 0;
     enemy.seed = 0.41;
     enemy.attack_cd = 0.05;
@@ -475,7 +502,8 @@ fn ranged_damage_arrives_after_its_commit_warning() {
         }
     }
 
-    let elapsed = first_hit_after_commit.expect("stationary headless player should be hit by ranged fire");
+    let elapsed =
+        first_hit_after_commit.expect("stationary headless player should be hit by ranged fire");
     assert!(
         elapsed + DT >= RANGED_WARNING_SECONDS,
         "ranged hit arrived after only {elapsed:.3}s; authored warning is {RANGED_WARNING_SECONDS:.2}s"
@@ -498,8 +526,14 @@ fn fairness_measurements_cover_all_difficulties_and_arena_shapes() {
                     simulate_metrics(map, difficulty, seed, 1_800, false),
                 );
             }
-            assert!(metrics.commits > 0, "no attack commits observed on {map}/{difficulty}");
-            assert!(metrics.fired > 0, "no regular projectiles fired on {map}/{difficulty}");
+            assert!(
+                metrics.commits > 0,
+                "no attack commits observed on {map}/{difficulty}"
+            );
+            assert!(
+                metrics.fired > 0,
+                "no regular projectiles fired on {map}/{difficulty}"
+            );
             if difficulty == "normal" {
                 normal_commits += metrics.commits;
                 normal_iframe_commits += metrics.commits_during_iframes;
@@ -507,7 +541,10 @@ fn fairness_measurements_cover_all_difficulties_and_arena_shapes() {
         }
     }
 
-    assert!(normal_commits > 0, "normal-difficulty commit sample must be nonempty");
+    assert!(
+        normal_commits > 0,
+        "normal-difficulty commit sample must be nonempty"
+    );
     let iframe_share = normal_iframe_commits as f32 / normal_commits as f32;
     assert!(
         iframe_share < 0.10,
@@ -553,7 +590,10 @@ fn fairness_measurements_cover_all_difficulties_and_arena_shapes() {
         merge_metrics(&mut easy, easy_seed);
         merge_metrics(&mut hard, hard_seed);
     }
-    assert!(easy.fired > 0 && hard.fired > 0, "both matched samples must fire shots");
+    assert!(
+        easy.fired > 0 && hard.fired > 0,
+        "both matched samples must fire shots"
+    );
     let easy_rate = easy.landed as f32 / easy.fired as f32;
     let hard_rate = hard.landed as f32 / hard.fired as f32;
 

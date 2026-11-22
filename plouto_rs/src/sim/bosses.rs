@@ -1,26 +1,32 @@
 use std::f32::consts::{PI, TAU};
 
+use crate::sim::ai_skill::AiSkill;
 use crate::sim::behaviors::{
-    append_trap_capped, cancel_attack_for_interrupt, lead_dir, steer_clear_of_obstacles,
-    BehaviorContext,
+    append_trap_capped, cancel_attack_for_interrupt, predict_target, steer_clear_of_obstacles,
+    BehaviorContext, SwarmMode,
 };
 use crate::sim::config::{
-    BOSS_RAGE_COOLDOWN_MULT, BOSS_RAGE_EXTRA_PROJECTILES, BOSS_RAGE_HP_FRAC, DIAMOND_EXTENT_RATIO,
-    MAX_ACTIVE_CONSTRUCTIONS, RAGE_BANNER_COLOR, RAGE_BANNER_TITLE,
+    BOSS_LASER_SWEEP_BASE_DEG, BOSS_LASER_SWEEP_PER_PHASE_DEG, BOSS_RAGE_COOLDOWN_MULT,
+    BOSS_RAGE_EXTRA_PROJECTILES, BOSS_RAGE_HP_FRAC, DIAMOND_EXTENT_RATIO, DONUT_INNER_RATIO,
+    MAP_CROSS, MAP_DONUT, MAX_ACTIVE_CONSTRUCTIONS, RAGE_BANNER_COLOR, RAGE_BANNER_TITLE,
 };
 use crate::sim::enemy::{
-    boss_title, BossPersona, Enemy, EnemySubState, ABYSS_GAZE_TELEGRAPH,
-    SWARMQUEEN_TELEGRAPH, TRAPMASTER_TELEGRAPH, WOMB_PULSE_TELEGRAPH,
+    boss_title, BossPersona, Enemy, EnemySubState, ABYSS_GAZE_TELEGRAPH, SWARMQUEEN_TELEGRAPH,
+    TRAPMASTER_TELEGRAPH, WOMB_PULSE_TELEGRAPH,
 };
-use crate::sim::hazards::{LaserBeam, ThunderLine, Trap};
+use crate::sim::hazards::{
+    ArenaCage, BossMeteor, GravityField, LaserBeam, PhalanxSpear, RefractionNode, ThunderLine, Trap,
+};
 use crate::sim::level::{difficulty_mods, make_summoned_enemy};
+use crate::sim::locomotion::route_point;
 use crate::sim::math::{clamp_entity_to_map, perp, Vec2};
+use crate::sim::perception::Perception;
 use crate::sim::projectile::Projectile;
 use crate::sim::steer::safe_dir;
 
-pub const BRUTE_CHARGE_TIME: f32 = 1.2;
-pub const BRUTE_FOLLOWUP_CHARGE_TIME: f32 = 0.66;
-pub const BRUTE_FOLLOWUP_TELEGRAPH_TIME: f32 = 0.62;
+pub const BRUTE_CHARGE_TIME: f32 = 1.15;
+pub const BRUTE_FOLLOWUP_CHARGE_TIME: f32 = 0.68;
+pub const BRUTE_FOLLOWUP_TELEGRAPH_TIME: f32 = 0.56;
 pub const TRAPMASTER_SPIKE_RADIUS: f32 = 26.0;
 const TRAPMASTER_SPIKE_PADDING: f32 = 32.0;
 pub const ECLIPSE_GAP_HALF_WIDTH: f32 = 0.42;
@@ -32,7 +38,9 @@ pub fn eclipse_safe_step_rad(enemy: &Enemy) -> f32 {
         1 => 0.34,
         _ => 0.38,
     };
-    if enemy.ai.persona == BossPersona::Cautious {
+    if enemy.ai.volley_mode == 1
+        || (enemy.ai.volley_mode == 0 && enemy.ai.persona == BossPersona::Cautious)
+    {
         -step
     } else {
         step
@@ -40,9 +48,27 @@ pub fn eclipse_safe_step_rad(enemy: &Enemy) -> f32 {
 }
 
 /// World-space angle (radians) of Eclipse Archon's safe opening for the given burst volley index.
+/// Mode 2 (return sweep) advances on volley 1 and returns cleanly to the opening wedge on volley 2+.
 pub fn eclipse_safe_angle(enemy: &Enemy, volley: i32) -> f32 {
     let base_dir = safe_dir(enemy.ai.charge_dir, Vec2::new(1.0, 0.0));
-    base_dir.y.atan2(base_dir.x) + volley as f32 * eclipse_safe_step_rad(enemy)
+    let steps = if enemy.ai.volley_mode == 2 {
+        match volley.rem_euclid(3) {
+            1 => 1.0,
+            _ => 0.0,
+        }
+    } else {
+        volley as f32
+    };
+    base_dir.y.atan2(base_dir.x) + steps * eclipse_safe_step_rad(enemy)
+}
+
+pub fn abyss_fan_half_angle(enemy: &Enemy) -> f32 {
+    match enemy.ai.phase {
+        0 => 36.0,
+        1 => 42.0,
+        _ if enemy.ai.volley_mode == 1 => 35.0,
+        _ => 28.0,
+    }
 }
 
 /// Arena-safe spike position shared by the Forge Warden simulation and its warning marks.
@@ -57,6 +83,39 @@ pub fn trapmaster_spike_position(
 ) -> Vec2 {
     let count = count.max(1);
     let angle = base_angle + (index as f32 / count as f32) * TAU;
+    let raw = center + Vec2::new(angle.cos(), angle.sin()) * ring_radius;
+    clamp_entity_to_map(raw, room_radius, TRAPMASTER_SPIKE_PADDING, map_type)
+}
+
+/// Horseshoe or linear barricade spike position for Forge Warden's reworked arena sculpting.
+pub fn trapmaster_sculpted_spike_position(
+    center: Vec2,
+    base_angle: f32,
+    volley_mode: i32,
+    index: usize,
+    count: usize,
+    ring_radius: f32,
+    room_radius: f32,
+    map_type: &str,
+) -> Vec2 {
+    let count = count.max(1);
+    if volley_mode == 1 {
+        // Linear barricade perpendicular to player movement heading.
+        let dir = Vec2::new(base_angle.cos(), base_angle.sin());
+        let side = perp(dir);
+        let centered = index as f32 - (count - 1) as f32 * 0.5;
+        let raw = center + dir * 48.0 + side * (centered * 64.0);
+        return clamp_entity_to_map(raw, room_radius, TRAPMASTER_SPIKE_PADDING, map_type);
+    }
+    // Horseshoe cage: leaves a deliberate 110° open mouth along `base_angle` where the Forge Fan fires.
+    let open_half = 55.0_f32.to_radians();
+    let span = TAU - open_half * 2.0;
+    let frac = if count == 1 {
+        0.5
+    } else {
+        index as f32 / (count - 1) as f32
+    };
+    let angle = base_angle + open_half + frac * span;
     let raw = center + Vec2::new(angle.cos(), angle.sin()) * ring_radius;
     clamp_entity_to_map(raw, room_radius, TRAPMASTER_SPIKE_PADDING, map_type)
 }
@@ -121,30 +180,31 @@ pub fn rage_volley(enemy: &Enemy, count: i32) -> i32 {
 }
 
 pub fn brute_charge_speed(speed: f32, phase: i32) -> f32 {
-    let mut s = speed * 2.8;
+    let mut s = speed * 2.85;
     if phase >= 1 {
         s *= 1.08;
+    }
+    if phase >= 2 {
+        s *= 1.05;
     }
     s
 }
 
 pub fn brute_charge_time(enemy: &Enemy) -> f32 {
-    if enemy.ai.phase >= 2 {
-        if enemy.ai.volley_mode == 2 {
-            BRUTE_FOLLOWUP_CHARGE_TIME
-        } else {
-            BRUTE_CHARGE_TIME * 0.72
-        }
+    if enemy.ai.volley_mode >= 2 {
+        BRUTE_FOLLOWUP_CHARGE_TIME
+    } else if enemy.ai.phase >= 2 {
+        BRUTE_CHARGE_TIME * 0.80
     } else {
         BRUTE_CHARGE_TIME
     }
 }
 
 pub fn brute_charge_windup_time(enemy: &Enemy) -> f32 {
-    if enemy.ai.phase >= 2 && enemy.ai.volley_mode == 2 {
+    if enemy.ai.volley_mode >= 2 {
         BRUTE_FOLLOWUP_TELEGRAPH_TIME
     } else {
-        1.0
+        0.72
     }
 }
 
@@ -237,18 +297,18 @@ fn boss_damage(difficulty: &str, wave: i32, base: f32, wave_scale: f32, cap: i32
 fn boss_cd(difficulty: &str, base: f32, phase: i32, floor: f32, persona: BossPersona) -> f32 {
     let mut cd = base;
     if phase == 1 {
-        cd *= 0.96;
+        cd *= 0.94;
     } else if phase >= 2 {
-        cd *= 0.90;
+        cd *= 0.86;
     }
     match persona {
         BossPersona::Aggressive => cd *= 0.94,
-        BossPersona::Cautious => cd *= 1.06,
+        BossPersona::Cautious => cd *= 1.05,
         BossPersona::Trickster => {}
     }
     match difficulty.to_ascii_lowercase().as_str() {
         "easy" => cd *= 1.12,
-        "hard" => cd *= 0.96,
+        "hard" => cd *= 0.94,
         _ => {}
     }
     cd.max(floor)
@@ -256,12 +316,6 @@ fn boss_cd(difficulty: &str, base: f32, phase: i32, floor: f32, persona: BossPer
 
 fn boss_adds_cap(max_enemies: usize, bonus: usize) -> usize {
     (max_enemies + bonus).clamp(max_enemies + 1, max_enemies + 4)
-}
-
-fn cycle_gun<'a>(enemy: &mut Enemy, guns: &[&'a str]) -> &'a str {
-    let g = guns[enemy.ai.gun_idx % guns.len()];
-    enemy.ai.gun_idx += 1;
-    g
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -317,9 +371,84 @@ fn fire_ring(
     }
 }
 
+/// Arena-routed boss steering helper that navigates cleanly around Donut pits and Cross corners.
+pub(crate) fn boss_move_toward(
+    enemy: &mut Enemy,
+    target: Vec2,
+    speed_mult: f32,
+    ctx: &BehaviorContext<'_>,
+) {
+    let pad = enemy.radius + 6.0;
+    let wp = route_point(
+        enemy.pos,
+        target,
+        ctx.map_type,
+        ctx.room_radius,
+        pad,
+        enemy.spawn_index,
+    );
+    let desired = safe_dir(wp - enemy.pos, Vec2::new(1.0, 0.0));
+    let move_dir = steer_clear_of_obstacles(enemy, desired, ctx.obstacles);
+    enemy.vel = move_dir * (enemy.speed * speed_mult);
+    enemy.pos = clamp_entity_to_map(
+        enemy.pos + enemy.vel * ctx.dt,
+        ctx.room_radius,
+        pad,
+        ctx.map_type,
+    );
+}
+
+/// Skill-aware boss intercept predictor that ignores player dash spikes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn boss_predict_target(
+    enemy: &mut Enemy,
+    proj_speed: f32,
+    max_lead_s: f32,
+    jitter_scale: f32,
+    perception: &Perception,
+    skill: &AiSkill,
+    ctx: &mut BehaviorContext<'_>,
+) -> Vec2 {
+    let pred = predict_target(
+        enemy.pos,
+        proj_speed,
+        enemy,
+        perception,
+        skill,
+        ctx.dt,
+        ctx.room_radius,
+        ctx.map_type,
+        ctx.rng,
+        jitter_scale,
+    );
+    let lead_vec = pred - perception.player_pos;
+    let max_dist = (perception.smoothed_vel.length().max(120.0)) * max_lead_s.max(0.0);
+    let clamped_lead = if lead_vec.length() > max_dist && lead_vec.length() > 1e-4 {
+        perception.player_pos + lead_vec.normalized() * max_dist
+    } else {
+        pred
+    };
+    clamp_entity_to_map(clamped_lead, ctx.room_radius, 14.0, ctx.map_type)
+}
+
+/// Cancel unlaunched phase-bound boss hazards on phase shift while preserving
+/// already-committed projectiles and warning-paired ground pulses.
+pub fn cancel_boss_hazards_on_interrupt(enemy: &Enemy, ctx: &mut BehaviorContext<'_>) {
+    let oid = enemy.id;
+    ctx.arena_cages.retain(|c| c.owner_id != oid);
+    ctx.boss_meteors.retain(|m| m.owner_id != oid);
+    ctx.phalanx_spears
+        .retain(|s| s.owner_id != oid || s.launched);
+    ctx.refraction_nodes.retain(|n| n.owner_id != oid);
+    ctx.gravity_fields.retain(|g| g.owner_id != oid);
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn update_boss_enemy(
     enemy: &mut Enemy,
     ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    skill: &AiSkill,
     difficulty: &str,
     max_enemies: usize,
     total_live_enemies: usize,
@@ -334,6 +463,7 @@ pub fn update_boss_enemy(
     if phase_changed {
         enemy.ai.phase = new_phase;
         cancel_attack_for_interrupt(enemy, ctx.lasers, BOSS_PHASE_RECOVERY_SECONDS);
+        cancel_boss_hazards_on_interrupt(enemy, ctx);
     }
     let rage_banner = update_boss_rage(enemy);
     let transition = BossTransition {
@@ -345,7 +475,6 @@ pub fn update_boss_enemy(
 
     if phase_changed {
         enemy.ai.boss_phase_recovery_left = BOSS_PHASE_RECOVERY_SECONDS;
-        // Rage cooldown scaling must not shrink the phase reset window.
         enemy.attack_cd = enemy.attack_cd.max(BOSS_PHASE_RECOVERY_SECONDS);
         return transition;
     }
@@ -359,35 +488,153 @@ pub fn update_boss_enemy(
     }
 
     match enemy.behavior.as_str() {
-        "boss_thunder" => update_boss_thunder(enemy, ctx, difficulty, thunders),
-        "boss_laser" => update_boss_laser(enemy, ctx, difficulty),
-        "boss_trapmaster" => {
-            update_boss_trapmaster(enemy, ctx, difficulty, max_enemies, total_live_enemies)
-        }
+        "boss_thunder" => update_boss_thunder(enemy, ctx, perception, skill, difficulty, thunders),
+        "boss_laser" => update_boss_laser(enemy, ctx, perception, skill, difficulty),
+        "boss_trapmaster" => update_boss_trapmaster(
+            enemy,
+            ctx,
+            perception,
+            skill,
+            difficulty,
+            max_enemies,
+            total_live_enemies,
+        ),
         "boss_swarmqueen" => update_boss_swarmqueen(
             enemy,
             ctx,
+            perception,
+            skill,
             difficulty,
             max_enemies,
             non_boss_count,
             egg_sac_count,
         ),
-        "boss_brute" => update_boss_brute(enemy, ctx, difficulty),
-        "boss_abyss_gaze" => {
-            update_boss_abyss_gaze(enemy, ctx, difficulty, max_enemies, total_live_enemies)
+        "boss_brute" => update_boss_brute(enemy, ctx, perception, skill, difficulty, thunders),
+        "boss_abyss_gaze" => update_boss_abyss_gaze(enemy, ctx, perception, skill, difficulty),
+        "boss_womb_core" => update_boss_womb_core(enemy, ctx, perception, skill, difficulty),
+        "boss_eclipse_archon" => {
+            update_boss_eclipse_archon(enemy, ctx, perception, skill, difficulty)
         }
-        "boss_womb_core" => {
-            update_boss_womb_core(enemy, ctx, difficulty, max_enemies, total_live_enemies)
-        }
-        "boss_eclipse_archon" => update_boss_eclipse_archon(enemy, ctx, difficulty),
         _ => {}
     }
     transition
 }
 
+// ============================================================================
+// WAVE 5 — STORM SOVEREIGN (`boss_thunder`)
+// Rework: Multi-Blink Electric Tripwire + Converging Thunder Cross-Cage + P3 Spiral Storm Surge
+// ============================================================================
+pub const THUNDER_CAGE_WINDUP: f32 = 0.72;
+
+#[derive(Clone, Copy)]
+pub struct ThunderCageLane {
+    pub start: Vec2,
+    pub end: Vec2,
+    pub warn: f32,
+    pub crosscut: bool,
+}
+
+pub fn thunder_cage_lanes(
+    enemy: &Enemy,
+    room_radius: f32,
+) -> impl Iterator<Item = ThunderCageLane> + '_ {
+    let aim = safe_dir(enemy.ai.charge_dir, Vec2::new(1.0, 0.0));
+    let center = enemy.ai.move_target;
+    let dir = if enemy.ai.volley_mode == 1 {
+        aim.perp()
+    } else {
+        aim
+    };
+    let side = dir.perp();
+    let inward = if center.dot(side) > 0.0 { -1.0 } else { 1.0 };
+    let span = room_radius * 2.4 + center.length();
+    // Scale the cage width with the arena. Keep the first rail on the locked
+    // target and place the other rails inward when the player is at the rim.
+    let (parallel, cuts): (&[f32], &[f32]) = match enemy.ai.phase {
+        0 => (&[0.0, 0.56], &[0.0]),
+        1 => (&[0.0, 0.36, 0.76], &[0.0]),
+        _ => (&[0.0, 0.30, 0.60, 0.90], &[-0.19, 0.19]),
+    };
+    parallel
+        .iter()
+        .map(move |&offset| {
+            let anchor = center + side * (offset * room_radius * inward);
+            ThunderCageLane {
+                start: anchor - dir * span,
+                end: anchor + dir * span,
+                warn: 0.18,
+                crosscut: false,
+            }
+        })
+        .chain(cuts.iter().enumerate().map(move |(i, &offset)| {
+            let anchor = center + dir * (offset * room_radius);
+            ThunderCageLane {
+                start: anchor - side * span,
+                end: anchor + side * span,
+                warn: 0.46 + i as f32 * 0.42,
+                crosscut: true,
+            }
+        }))
+}
+
+pub fn thunder_cage_fan(enemy: &Enemy, room_radius: f32, wave: i32) -> (i32, f32, f32, f32) {
+    let spread = [72.0, 90.0, 108.0][enemy.ai.phase.clamp(0, 2) as usize];
+    let speed = 210.0 + wave as f32 * 1.5;
+    let reach = room_radius * 1.5 + enemy.pos.length() + 24.0;
+    (
+        rage_volley(enemy, 3 + enemy.ai.phase),
+        spread,
+        speed,
+        reach / speed,
+    )
+}
+
+pub fn thunder_tripwire_segments(enemy: &Enemy) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
+    let anchors = &enemy.ai.summon_targets[..(enemy.ai.summon_target_count as usize).min(3)];
+    anchors
+        .iter()
+        .copied()
+        .zip(
+            anchors
+                .iter()
+                .copied()
+                .skip(1)
+                .chain(std::iter::once(enemy.pos)),
+        )
+        .filter(|&(start, end)| (end - start).length_squared() > 36.0_f32.powi(2))
+}
+
+fn pick_thunder_blink_target(
+    enemy: &Enemy,
+    player_pos: Vec2,
+    ctx: &mut BehaviorContext<'_>,
+) -> Vec2 {
+    let pad = enemy.radius + 6.0;
+    let mut best = enemy.pos;
+    let mut best_score = f32::NEG_INFINITY;
+    for _ in 0..10 {
+        let ang = ctx.rng.range_f32(0.0, TAU);
+        let dist = ctx
+            .rng
+            .range_f32(215.0, (ctx.room_radius * 0.56).max(270.0));
+        let raw = player_pos + Vec2::new(ang.cos(), ang.sin()) * dist;
+        let cand = clamp_entity_to_map(raw, ctx.room_radius, pad, ctx.map_type);
+        let dp = (cand - player_pos).length();
+        let d_self = (cand - enemy.pos).length();
+        let score = d_self.min(280.0) - (dp - 270.0).abs() * 0.9;
+        if score > best_score {
+            best_score = score;
+            best = cand;
+        }
+    }
+    best
+}
+
 fn update_boss_thunder(
     enemy: &mut Enemy,
     ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    skill: &AiSkill,
     difficulty: &str,
     thunders: &mut Vec<ThunderLine>,
 ) {
@@ -396,50 +643,119 @@ fn update_boss_thunder(
 
     if enemy.ai.sub_state == EnemySubState::None {
         enemy.ai.sub_state = EnemySubState::ThunderStalk;
-        enemy.ai.sub_timer = 1.5;
+        enemy.ai.sub_timer = if phase == 0 { 0.8 } else { 0.48 };
     }
     enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
     let timer = enemy.ai.sub_timer;
 
     match enemy.ai.sub_state {
         EnemySubState::ThunderStalk => {
-            let dir_to = safe_dir(ctx.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
-            let drift = dir_to.rotated_deg(if enemy.seed > 3.14 { 90.0 } else { -90.0 });
-            let move_dir = steer_clear_of_obstacles(enemy, drift, ctx.obstacles);
-            enemy.vel = move_dir * (enemy.speed * 0.4);
-            enemy.pos += enemy.vel * ctx.dt;
+            let dir_to = safe_dir(perception.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
+            let side = if enemy.seed > PI { 1.0 } else { -1.0 };
+            let orbit_pt = perception.player_pos + perp(dir_to) * (side * 240.0);
+            boss_move_toward(enemy, orbit_pt, 0.65, ctx);
             if timer <= 0.0 {
                 enemy.vel = Vec2::ZERO;
-                enemy.ai.sub_state = EnemySubState::ThunderTeleportOut;
-                enemy.ai.sub_timer = 0.4;
+                let cycle_len = if phase >= 2 { 3 } else { 2 };
+                let move_roll = enemy.ai.gun_idx % cycle_len;
+                let rotation = (enemy.ai.gun_idx / cycle_len) % 2;
+                enemy.ai.gun_idx += 1;
+                if move_roll == 1 {
+                    // Move 1: Multi-Blink Electric Tripwire (2 blinks P1, 3 blinks P2/P3)
+                    enemy.ai.burst_left = if phase == 0 { 2 } else { 3 };
+                    enemy.ai.summon_target_count = 0;
+                    enemy.ai.volley_mode = 0;
+                    enemy.ai.sub_state = EnemySubState::ThunderTeleportOut;
+                    enemy.ai.sub_timer = 0.34;
+                } else if move_roll == 0 {
+                    // Move 2: Converging Thunder Cross-Cage
+                    let pred = if perception.smoothed_vel.length_squared() < 30.0_f32.powi(2) {
+                        perception.player_pos
+                    } else {
+                        boss_predict_target(enemy, 320.0, 0.38, 0.25, perception, skill, ctx)
+                    };
+                    enemy.ai.move_target = pred;
+                    enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
+                    enemy.ai.volley_mode = rotation as i32;
+                    enemy.ai.sub_state = EnemySubState::ThunderCageWindup;
+                    enemy.ai.sub_timer = THUNDER_CAGE_WINDUP;
+                } else {
+                    // Move 3 (P3): Spiral Storm Surge
+                    enemy.ai.burst_left = 1;
+                    enemy.ai.summon_target_count = 0;
+                    enemy.ai.volley_mode = 2;
+                    enemy.ai.sub_state = EnemySubState::ThunderTeleportOut;
+                    enemy.ai.sub_timer = 0.36;
+                }
             }
         }
         EnemySubState::ThunderTeleportOut => {
             enemy.vel = Vec2::ZERO;
             if timer <= 0.0 {
-                let ang = ctx.rng.range_f32(0.0, TAU);
-                let dist = ctx.rng.range_f32(220.0, (ctx.room_radius * 0.62).max(260.0));
-                let raw_target = ctx.player_pos + Vec2::new(ang.cos(), ang.sin()) * dist;
-                enemy.pos = clamp_entity_to_map(
-                    raw_target,
-                    ctx.room_radius,
-                    enemy.radius + 6.0,
-                    ctx.map_type,
-                );
+                // Record blink origin for Tripwire tether before jumping
+                if enemy.ai.volley_mode == 0 && (enemy.ai.summon_target_count as usize) < 3 {
+                    let slot = enemy.ai.summon_target_count as usize;
+                    enemy.ai.summon_targets[slot] = enemy.pos;
+                    enemy.ai.summon_target_count += 1;
+                }
+                let target = if enemy.ai.volley_mode == 2 {
+                    let mid = if ctx.map_type == MAP_DONUT {
+                        Vec2::new(0.0, -(ctx.room_radius * 0.64))
+                    } else {
+                        Vec2::ZERO
+                    };
+                    clamp_entity_to_map(mid, ctx.room_radius, enemy.radius + 6.0, ctx.map_type)
+                } else {
+                    pick_thunder_blink_target(enemy, perception.player_pos, ctx)
+                };
+                enemy.pos = target;
                 enemy.prev_pos = enemy.pos;
                 enemy.ai.sub_state = EnemySubState::ThunderTeleportIn;
-                enemy.ai.sub_timer = 0.25;
+                enemy.ai.sub_timer = 0.22;
             }
         }
         EnemySubState::ThunderTeleportIn => {
             enemy.vel = Vec2::ZERO;
             if timer <= 0.0 {
-                let count = rage_volley(enemy, if phase == 0 { 8 } else { 10 });
-                let angle = ctx.rng.range_f32(0.0, TAU);
-                enemy.ai.charge_dir = Vec2::new(angle.cos(), angle.sin());
-                enemy.ai.laser_tick = count as f32;
-                enemy.ai.sub_state = EnemySubState::ThunderWindup;
-                enemy.ai.sub_timer = 0.62;
+                enemy.ai.burst_left -= 1;
+                if enemy.ai.burst_left > 0 {
+                    enemy.ai.sub_state = EnemySubState::ThunderTeleportOut;
+                    enemy.ai.sub_timer = 0.28;
+                } else if enemy.ai.volley_mode == 2 {
+                    // Launch P3 Spiral Storm Surge
+                    let dir_to = safe_dir(perception.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
+                    enemy.ai.charge_dir = dir_to;
+                    enemy.ai.laser_tick = 0.0;
+                    enemy.ai.sub_state = EnemySubState::ThunderSpiralAttack;
+                    enemy.ai.sub_timer = 1.75;
+                    // Drop 2 outer framing ThunderLines to keep the player rotating
+                    let th_dmg = boss_damage(difficulty, ctx.wave, 12.0, 0.20, 26);
+                    let pv = perp(dir_to);
+                    let span = ctx.room_radius * 2.0;
+                    for side in [-1.0_f32, 1.0] {
+                        let anchor = perception.player_pos + pv * (side * 155.0);
+                        thunders.push(
+                            ThunderLine::new(
+                                anchor - dir_to * span,
+                                anchor + dir_to * span,
+                                th_dmg,
+                                13.0,
+                                0.18,
+                                0.95,
+                                [160, 230, 255],
+                                "enemy",
+                            )
+                            .with_source(&enemy.behavior),
+                        );
+                    }
+                } else {
+                    let count = rage_volley(enemy, if phase == 0 { 8 } else { 10 });
+                    let angle = ctx.rng.range_f32(0.0, TAU);
+                    enemy.ai.charge_dir = Vec2::new(angle.cos(), angle.sin());
+                    enemy.ai.laser_tick = count as f32;
+                    enemy.ai.sub_state = EnemySubState::ThunderWindup;
+                    enemy.ai.sub_timer = 0.60;
+                }
             }
         }
         EnemySubState::ThunderWindup => {
@@ -451,43 +767,27 @@ fn update_boss_thunder(
         }
         EnemySubState::ThunderAttack => {
             enemy.vel = Vec2::ZERO;
-            let atk_roll = ctx.rng.f32();
-            let proj_speed = 210.0 + (ctx.wave as f32) * 2.0;
-            let dmg = boss_damage(difficulty, ctx.wave, 5.0, 0.14, 16);
+            let proj_speed = 212.0 + (ctx.wave as f32) * 2.0;
+            let dmg = boss_damage(difficulty, ctx.wave, 5.5, 0.14, 16);
             let ring_count = enemy.ai.laser_tick.round().max(3.0) as i32;
-            let start_angle = enemy.ai.charge_dir.y.atan2(enemy.ai.charge_dir.x).to_degrees();
+            let start_angle = enemy
+                .ai
+                .charge_dir
+                .y
+                .atan2(enemy.ai.charge_dir.x)
+                .to_degrees();
+            let th_dmg = boss_damage(difficulty, ctx.wave, 12.0, 0.22, 26);
 
-            if atk_roll < 0.38 || (phase >= 1 && atk_roll < 0.7) {
-                let line_count = if phase == 0 {
-                    1
-                } else if phase >= 2 && persona == BossPersona::Aggressive {
-                    3
-                } else {
-                    2
-                };
-                let ang = ctx.rng.range_f32(0.0, TAU);
-                let dirv = Vec2::new(ang.cos(), ang.sin());
-                let pv = Vec2::new(-dirv.y, dirv.x);
-                let lock_center = ctx.player_pos + ctx.player_vel * 0.28;
-                for lane in 0..line_count {
-                    let centered_lane = lane as f32 - (line_count - 1) as f32 * 0.5;
-                    let anchor = lock_center + pv * (centered_lane * 116.0);
-                    let span = ctx.room_radius * 2.2;
-                    let th_dmg = boss_damage(difficulty, ctx.wave, 12.0, 0.22, 26);
-                    thunders.push(ThunderLine::new(
-                        anchor - dirv * span,
-                        anchor + dirv * span,
-                        th_dmg,
-                        14.0,
-                        0.16,
-                        1.0,
-                        [255, 235, 110],
-                        "enemy",
-                    ).with_source(&enemy.behavior));
-                }
+            // Connect consecutive blink anchors with live Tripwire ThunderLines!
+            for (a, b) in thunder_tripwire_segments(enemy) {
+                thunders.push(
+                    ThunderLine::new(a, b, th_dmg, 14.0, 0.20, 0.85, [255, 235, 110], "enemy")
+                        .with_source(&enemy.behavior),
+                );
             }
 
-            let gun = cycle_gun(enemy, &["plasma", "bullet"]).to_string();
+            let gun = ["plasma", "bullet"][enemy.ai.thunder_projectile_cycle % 2];
+            enemy.ai.thunder_projectile_cycle += 1;
             let src = enemy.behavior.clone();
             fire_ring(
                 ctx.projectiles,
@@ -497,37 +797,157 @@ fn update_boss_thunder(
                 dmg,
                 2.8,
                 start_angle,
-                &gun,
+                gun,
                 &src,
             );
             if phase >= 2 {
-                let second_count = (ring_count / 2).max(3);
+                let second_count = (ring_count / 2).max(4);
                 let interlace = 180.0 / ring_count as f32;
                 fire_ring(
                     ctx.projectiles,
                     enemy.pos,
                     second_count,
-                    proj_speed * 0.75,
+                    proj_speed * 0.74,
                     dmg,
                     2.8,
                     start_angle + interlace,
-                    &gun,
+                    gun,
                     &src,
                 );
             }
 
+            enemy.ai.summon_target_count = 0;
             enemy.ai.sub_state = EnemySubState::ThunderStalk;
-            let mut cd_base = 2.5 - (ctx.wave as f32) * 0.035 - (phase as f32) * 0.2;
-            if persona == BossPersona::Aggressive {
-                cd_base *= 0.8;
+            let cd_base = 1.95 - (ctx.wave as f32) * 0.025 - (phase as f32) * 0.16;
+            enemy.ai.sub_timer =
+                rage_cooldown(enemy, boss_cd(difficulty, cd_base, phase, 0.95, persona));
+        }
+        EnemySubState::ThunderCageWindup => {
+            enemy.vel = Vec2::ZERO;
+            if timer <= 0.0 {
+                let th_dmg = boss_damage(difficulty, ctx.wave, 12.5, 0.22, 26);
+                for lane in thunder_cage_lanes(enemy, ctx.room_radius) {
+                    thunders.push(
+                        ThunderLine::new(
+                            lane.start,
+                            lane.end,
+                            th_dmg,
+                            if lane.crosscut { 13.0 } else { 14.0 },
+                            if lane.crosscut { 0.24 } else { 0.22 },
+                            lane.warn,
+                            if lane.crosscut {
+                                [165, 225, 255]
+                            } else {
+                                [255, 235, 110]
+                            },
+                            "enemy",
+                        )
+                        .with_warning_start(if lane.crosscut { lane.warn - 0.46 } else { 0.0 })
+                        .with_source(&enemy.behavior),
+                    );
+                }
+                let aim = enemy.ai.charge_dir;
+                let (count, spread, speed, ttl) =
+                    thunder_cage_fan(enemy, ctx.room_radius, ctx.wave);
+                let dmg = boss_damage(difficulty, ctx.wave, 5.5, 0.13, 15);
+                fire_fan(
+                    ctx.projectiles,
+                    enemy.pos,
+                    aim,
+                    count,
+                    spread,
+                    speed,
+                    dmg,
+                    ttl,
+                    "plasma",
+                    &enemy.behavior,
+                );
+                enemy.ai.sub_state = EnemySubState::ThunderStalk;
+                let cd_base = 1.85 - (phase as f32) * 0.18;
+                enemy.ai.sub_timer =
+                    rage_cooldown(enemy, boss_cd(difficulty, cd_base, phase, 0.90, persona));
             }
-            enemy.ai.sub_timer = rage_cooldown(enemy, cd_base.max(1.1));
+        }
+        EnemySubState::ThunderSpiralAttack => {
+            enemy.vel = Vec2::ZERO;
+            enemy.ai.laser_tick -= ctx.dt;
+            if enemy.ai.laser_tick <= 0.0 {
+                enemy.ai.laser_tick = rage_cooldown(enemy, 0.20);
+                enemy.ai.charge_dir = enemy.ai.charge_dir.rotated_deg(24.0).normalized();
+                let dmg = boss_damage(difficulty, ctx.wave, 5.5, 0.13, 16);
+                let speed = 195.0 + ctx.wave as f32 * 1.8;
+                let base_deg = enemy
+                    .ai
+                    .charge_dir
+                    .y
+                    .atan2(enemy.ai.charge_dir.x)
+                    .to_degrees();
+                fire_ring(
+                    ctx.projectiles,
+                    enemy.pos,
+                    4,
+                    speed,
+                    dmg,
+                    2.6,
+                    base_deg,
+                    "plasma",
+                    &enemy.behavior,
+                );
+            }
+            if timer <= 0.0 {
+                enemy.ai.sub_state = EnemySubState::ThunderStalk;
+                enemy.ai.sub_timer = rage_cooldown(enemy, 1.25);
+            }
         }
         _ => {}
     }
 }
 
-fn update_boss_laser(enemy: &mut Enemy, ctx: &mut BehaviorContext<'_>, difficulty: &str) {
+// ============================================================================
+// WAVE 10 — PRISMA OVERLORD (`boss_laser`)
+// Rework: Smart Anchors + Refraction Crystal Nodes (3-way laser triangles) + Opposed Windmill Sweep + Led Wing Volley
+// ============================================================================
+fn pick_smart_laser_anchor(enemy: &Enemy, player_pos: Vec2, ctx: &BehaviorContext<'_>) -> Vec2 {
+    let c_diag = ctx.room_radius * 0.56;
+    let c_card = ctx.room_radius * 0.76;
+    let anchors = [
+        Vec2::new(c_diag, c_diag),
+        Vec2::new(-c_diag, c_diag),
+        Vec2::new(c_diag, -c_diag),
+        Vec2::new(-c_diag, -c_diag),
+        Vec2::new(c_card, 0.0),
+        Vec2::new(-c_card, 0.0),
+        Vec2::new(0.0, c_card),
+        Vec2::new(0.0, -c_card),
+    ];
+    let pad = enemy.radius + 6.0;
+    let mut best = clamp_entity_to_map(anchors[0], ctx.room_radius, pad, ctx.map_type);
+    let mut best_score = f32::NEG_INFINITY;
+    for (idx, &raw) in anchors.iter().enumerate() {
+        let cand = clamp_entity_to_map(raw, ctx.room_radius, pad, ctx.map_type);
+        let d_self = (cand - enemy.pos).length();
+        let d_player = (cand - player_pos).length();
+        if d_self < 130.0 || d_player < 160.0 {
+            continue;
+        }
+        let ideal_dist_penalty = (d_player - 330.0).abs();
+        let tie = ((idx as f32 + enemy.seed) * 1.7).sin() * 14.0;
+        let score = 400.0 - ideal_dist_penalty + tie;
+        if score > best_score {
+            best_score = score;
+            best = cand;
+        }
+    }
+    best
+}
+
+fn update_boss_laser(
+    enemy: &mut Enemy,
+    ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    skill: &AiSkill,
+    difficulty: &str,
+) {
     let phase = enemy.ai.phase;
     let persona = enemy.ai.persona;
 
@@ -542,81 +962,155 @@ fn update_boss_laser(enemy: &mut Enemy, ctx: &mut BehaviorContext<'_>, difficult
         EnemySubState::LaserReposition => {
             enemy.vel = Vec2::ZERO;
             if timer <= 0.0 {
-                let c_diag = ctx.room_radius * 0.56;
-                let c_card = ctx.room_radius * 0.78;
-                let anchors = [
-                    Vec2::new(c_diag, c_diag),
-                    Vec2::new(-c_diag, c_diag),
-                    Vec2::new(c_diag, -c_diag),
-                    Vec2::new(-c_diag, -c_diag),
-                    Vec2::new(c_card, 0.0),
-                    Vec2::new(-c_card, 0.0),
-                    Vec2::new(0.0, c_card),
-                    Vec2::new(0.0, -c_card),
-                ];
-                let idx = ctx.rng.index(anchors.len());
-                enemy.ai.move_target =
-                    clamp_entity_to_map(anchors[idx], ctx.room_radius, 28.0, ctx.map_type);
+                enemy.ai.move_target = pick_smart_laser_anchor(enemy, perception.player_pos, ctx);
                 enemy.ai.sub_state = EnemySubState::LaserMoving;
-                enemy.ai.sub_timer = 3.0;
+                enemy.ai.sub_timer = 2.6;
             }
         }
         EnemySubState::LaserMoving => {
             let dvec = enemy.ai.move_target - enemy.pos;
-            if dvec.length() < 20.0 || timer <= 0.0 {
+            if dvec.length() < 24.0 || timer <= 0.0 {
                 enemy.vel = Vec2::ZERO;
-                // Commit to the player's direction when the charge begins so the warning
-                // describes the whole upcoming sweep instead of following them invisibly.
-                enemy.ai.charge_dir = safe_dir(ctx.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
-                enemy.ai.sub_state = EnemySubState::LaserCharge;
-                enemy.ai.sub_timer = 0.75;
+                let pred = boss_predict_target(enemy, 420.0, 0.35, 0.15, perception, skill, ctx);
+                enemy.ai.charge_dir = safe_dir(pred - enemy.pos, Vec2::new(1.0, 0.0));
+                let mode = enemy.ai.gun_idx % 2;
+                enemy.ai.gun_idx += 1;
+                if mode == 1 {
+                    // Move 2: Deploy 2 (P1/P2) or 3 (P3) destructible Refraction Crystal Nodes!
+                    let node_count = if phase >= 2 { 3 } else { 2 };
+                    let node_hp = (65 + ctx.wave * 7).min(240);
+                    let base_ang = enemy.ai.charge_dir.y.atan2(enemy.ai.charge_dir.x);
+                    let spread_angles: &[f32] = if node_count == 3 {
+                        &[-0.95, 0.0, 0.95]
+                    } else {
+                        &[-0.78, 0.78]
+                    };
+                    ctx.refraction_nodes.retain(|n| n.owner_id != enemy.id);
+                    for (i, &off) in spread_angles.iter().enumerate() {
+                        let a = base_ang + off;
+                        let target_raw =
+                            perception.player_pos + Vec2::new(a.cos(), a.sin()) * 230.0;
+                        let target_pos =
+                            clamp_entity_to_map(target_raw, ctx.room_radius, 36.0, ctx.map_type);
+                        let to_p_deg =
+                            safe_dir(perception.player_pos - target_pos, Vec2::new(1.0, 0.0));
+                        let aim_deg = to_p_deg.y.atan2(to_p_deg.x).to_degrees();
+                        let nid = *ctx.next_id;
+                        *ctx.next_id += 1;
+                        ctx.refraction_nodes.push(RefractionNode {
+                            id: nid,
+                            owner_id: enemy.id,
+                            source: enemy.behavior.clone(),
+                            pos: enemy.pos,
+                            target_pos,
+                            hp: node_hp,
+                            max_hp: node_hp,
+                            radius: 18.0,
+                            ttl: 3.4,
+                            active_angles_deg: [
+                                aim_deg - 42.0,
+                                aim_deg + (i as f32 * 7.0 - 3.5),
+                                aim_deg + 42.0,
+                            ],
+                            fire_cd: 0.78,
+                            fired_beams: false,
+                        });
+                    }
+                    enemy.ai.sub_state = EnemySubState::LaserRefractDeploy;
+                    enemy.ai.sub_timer = 1.45;
+                } else {
+                    enemy.ai.sub_state = EnemySubState::LaserCharge;
+                    enemy.ai.sub_timer = 0.75;
+                }
             } else {
-                let move_dir = steer_clear_of_obstacles(
-                    enemy,
-                    safe_dir(dvec, Vec2::new(1.0, 0.0)),
-                    ctx.obstacles,
-                );
-                enemy.vel = move_dir * (enemy.speed * 1.5);
-                enemy.pos += enemy.vel * ctx.dt;
+                boss_move_toward(enemy, enemy.ai.move_target, 1.55, ctx);
+            }
+        }
+        EnemySubState::LaserRefractDeploy => {
+            enemy.vel = Vec2::ZERO;
+            if timer <= 0.0 {
+                let pred = boss_predict_target(enemy, 195.0, 0.45, 0.2, perception, skill, ctx);
+                enemy.ai.charge_dir = safe_dir(pred - enemy.pos, enemy.ai.charge_dir);
+                enemy.ai.sub_state = EnemySubState::LaserWingWindup;
+                enemy.ai.sub_timer = 0.46;
             }
         }
         EnemySubState::LaserCharge => {
             enemy.vel = Vec2::ZERO;
             if timer <= 0.0 {
                 enemy.ai.sub_state = EnemySubState::LaserAttack;
-                enemy.ai.sub_timer = 2.2;
+                enemy.ai.sub_timer = 2.05;
                 enemy.ai.laser_tick = 0.0;
             }
         }
         EnemySubState::LaserAttack => {
             enemy.vel = Vec2::ZERO;
             if timer <= 0.0 {
-                // Sustained sweep beams belong to this action, so they must stop
-                // before the wing warning or reposition recovery begins.
-                ctx.lasers.retain(|beam| {
-                    !(beam.owner == "enemy" && beam.source == enemy.behavior)
-                });
-                if phase >= 2 {
+                ctx.lasers
+                    .retain(|beam| !(beam.owner == "enemy" && beam.source == enemy.behavior));
+                if phase >= 1 {
+                    let pred = boss_predict_target(enemy, 195.0, 0.45, 0.2, perception, skill, ctx);
+                    enemy.ai.charge_dir = safe_dir(pred - enemy.pos, enemy.ai.charge_dir);
                     enemy.ai.sub_state = EnemySubState::LaserWingWindup;
                     enemy.ai.sub_timer = 0.46;
                 } else {
                     enemy.ai.sub_state = EnemySubState::LaserReposition;
-                    enemy.ai.sub_timer = rage_cooldown(enemy, 0.7);
+                    enemy.ai.sub_timer = rage_cooldown(enemy, 0.65);
                 }
                 return;
             }
-            let base_angle = enemy.ai.charge_dir.y.atan2(enemy.ai.charge_dir.x).to_degrees();
-            let sweep_extent = crate::sim::config::BOSS_LASER_SWEEP_BASE_DEG
-                + phase as f32 * crate::sim::config::BOSS_LASER_SWEEP_PER_PHASE_DEG;
-            let attack_progress = (1.0 - timer / 2.2).clamp(0.0, 1.0);
+            let base_angle = enemy
+                .ai
+                .charge_dir
+                .y
+                .atan2(enemy.ai.charge_dir.x)
+                .to_degrees();
+            let sweep_extent =
+                (BOSS_LASER_SWEEP_BASE_DEG + 18.0) + phase as f32 * BOSS_LASER_SWEEP_PER_PHASE_DEG;
+            let attack_progress = (1.0 - timer / 2.05).clamp(0.0, 1.0);
             let sweep_offset = (attack_progress * 2.0 - 1.0) * sweep_extent;
-            let base_beams = if persona == BossPersona::Aggressive && phase >= 2 {
-                2
+
+            // Opposed beams cover both front AND rear flanks so walking behind isn't free standing DPS!
+            let offsets: [f32; 4] = if phase >= 2 {
+                [
+                    sweep_offset,
+                    sweep_offset + 90.0,
+                    sweep_offset + 180.0,
+                    sweep_offset + 270.0,
+                ]
+            } else if phase == 1 {
+                [
+                    sweep_offset,
+                    -sweep_offset,
+                    sweep_offset + 180.0,
+                    -sweep_offset + 180.0,
+                ]
             } else {
-                1
+                [sweep_offset, sweep_offset + 180.0, -sweep_offset, 0.0]
             };
-            let beams = rage_volley(enemy, base_beams).clamp(1, 3) as usize;
-            let offsets = [sweep_offset, -sweep_offset, 0.0];
+            let beams: usize = match phase {
+                0 => {
+                    if is_raged(enemy) {
+                        3
+                    } else {
+                        2
+                    }
+                }
+                1 => {
+                    if is_raged(enemy) {
+                        4
+                    } else {
+                        3
+                    }
+                }
+                _ => {
+                    if persona == BossPersona::Aggressive || is_raged(enemy) {
+                        4
+                    } else {
+                        3
+                    }
+                }
+            };
             let dmg = boss_damage(difficulty, ctx.wave, 9.5, 0.18, 20);
 
             enemy.ai.laser_tick -= ctx.dt;
@@ -658,33 +1152,36 @@ fn update_boss_laser(enemy: &mut Enemy, ctx: &mut BehaviorContext<'_>, difficult
                         .with_source(&enemy.behavior),
                 );
             }
-
         }
         EnemySubState::LaserWingWindup => {
             enemy.vel = Vec2::ZERO;
             if timer <= 0.0 {
                 let aim = safe_dir(enemy.ai.charge_dir, Vec2::new(1.0, 0.0));
-                let damage = boss_damage(difficulty, ctx.wave, 5.5, 0.12, 15);
+                let damage = boss_damage(difficulty, ctx.wave, 5.5, 0.12, 16);
                 fire_fan(
                     ctx.projectiles,
                     enemy.pos,
                     aim,
-                    rage_volley(enemy, 5),
-                    48.0,
-                    178.0 + ctx.wave as f32,
+                    rage_volley(enemy, 5 + phase.min(2)),
+                    56.0,
+                    188.0 + ctx.wave as f32,
                     damage,
                     2.4,
                     "plasma",
                     &enemy.behavior,
                 );
                 enemy.ai.sub_state = EnemySubState::LaserReposition;
-                enemy.ai.sub_timer = rage_cooldown(enemy, 0.7);
+                enemy.ai.sub_timer = rage_cooldown(enemy, 0.65);
             }
         }
         _ => {}
     }
 }
 
+// ============================================================================
+// WAVE 15 — FORGE WARDEN (`boss_trapmaster`)
+// Rework: Horseshoe/Barricade Spikes + Molten Slag Bombs (2.5s pools) + Telegraphed Engineer Call-In
+// ============================================================================
 fn prune_traps_for_spikes(traps: &mut Vec<Trap>, incoming: usize) {
     while traps.len().saturating_add(incoming) > MAX_ACTIVE_CONSTRUCTIONS {
         let oldest_of_kind = |kind: &str| -> Option<usize> {
@@ -695,190 +1192,14 @@ fn prune_traps_for_spikes(traps: &mut Vec<Trap>, incoming: usize) {
                 .max_by(|(ia, a), (ib, b)| a.t.total_cmp(&b.t).then_with(|| ib.cmp(ia)))
                 .map(|(idx, _)| idx)
         };
-        if let Some(idx) = oldest_of_kind("spike").or_else(|| oldest_of_kind("mine")) {
+        if let Some(idx) = oldest_of_kind("spike")
+            .or_else(|| oldest_of_kind("molten_pool"))
+            .or_else(|| oldest_of_kind("mine"))
+        {
             traps.swap_remove(idx);
         } else {
             break;
         }
-    }
-}
-
-fn update_boss_trapmaster(
-    enemy: &mut Enemy,
-    ctx: &mut BehaviorContext<'_>,
-    difficulty: &str,
-    max_enemies: usize,
-    total_live_enemies: usize,
-) {
-    let dvec = ctx.player_pos - enemy.pos;
-    let d = dvec.length();
-    let dir_to = safe_dir(dvec, Vec2::new(1.0, 0.0));
-    let phase = enemy.ai.phase;
-    let persona = enemy.ai.persona;
-
-    let winding = enemy.ai.sub_state == EnemySubState::TrapmasterTelegraph;
-    let move_scale = if winding { 0.42 } else { 1.0 };
-    if d > 320.0 {
-        let move_dir = steer_clear_of_obstacles(enemy, dir_to, ctx.obstacles);
-        enemy.vel = move_dir * (enemy.speed * 0.85 * move_scale);
-        enemy.pos += enemy.vel * ctx.dt;
-    } else if d < 200.0 {
-        let move_dir = steer_clear_of_obstacles(enemy, -dir_to, ctx.obstacles);
-        enemy.vel = move_dir * (enemy.speed * 0.95 * move_scale);
-        enemy.pos += enemy.vel * ctx.dt;
-    } else {
-        let strafe = Vec2::new(-dir_to.y, dir_to.x);
-        let move_dir = steer_clear_of_obstacles(enemy, strafe, ctx.obstacles);
-        enemy.vel = move_dir * (enemy.speed * move_scale);
-        enemy.pos += enemy.vel * ctx.dt;
-    }
-
-    if !winding {
-        enemy.attack_cd -= ctx.dt;
-        if enemy.attack_cd > 0.0 {
-            return;
-        }
-        let proj_speed = 195.0 + (ctx.wave as f32) * 1.7;
-        let non_prunable = ctx
-            .traps
-            .iter()
-            .filter(|tr| tr.kind != "spike" && tr.kind != "mine" && tr.ttl > TRAPMASTER_TELEGRAPH)
-            .count();
-        let deployable_cap = MAX_ACTIVE_CONSTRUCTIONS.saturating_sub(non_prunable);
-        enemy.ai.sub_state = EnemySubState::TrapmasterTelegraph;
-        enemy.ai.sub_timer = TRAPMASTER_TELEGRAPH;
-        enemy.ai.summon_target_count = (if phase == 0 { 3 } else { 4 }).min(deployable_cap) as u8;
-        enemy.ai.move_target = clamp_entity_to_map(
-            ctx.player_pos + ctx.player_vel * 0.55,
-            ctx.room_radius,
-            32.0,
-            ctx.map_type,
-        );
-        let base_ang = ctx.rng.range_f32(0.0, TAU);
-        enemy.ai.sniper_aim = Vec2::new(base_ang.cos(), base_ang.sin());
-        enemy.ai.charge_dir = lead_dir(enemy.pos, ctx.player_pos, ctx.player_vel, proj_speed, 0.85);
-        return;
-    }
-
-    enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
-    if enemy.ai.sub_timer > 0.0 {
-        return;
-    }
-
-    {
-        let n = enemy.ai.summon_target_count as usize;
-        prune_traps_for_spikes(ctx.traps, n);
-        let r = if phase < 2 { 82.0 } else { 92.0 };
-        let base_ang = enemy.ai.sniper_aim.y.atan2(enemy.ai.sniper_aim.x);
-        let trap_dmg = boss_damage(difficulty, ctx.wave, 12.5, 0.2, 25);
-        let predicted_player_pos = enemy.ai.move_target;
-        for i in 0..n {
-            let pos = trapmaster_spike_position(
-                predicted_player_pos,
-                base_ang,
-                i,
-                n,
-                r,
-                ctx.room_radius,
-                ctx.map_type,
-            );
-            append_trap_capped(
-                ctx.traps,
-                Trap::new(pos, TRAPMASTER_SPIKE_RADIUS, trap_dmg, 7.6, 0.8, "spike")
-                    .with_source(&enemy.behavior),
-            );
-        }
-
-        let proj_speed = 195.0 + (ctx.wave as f32) * 1.7;
-        let dmg = boss_damage(difficulty, ctx.wave, 5.0, 0.14, 16);
-        let aim = safe_dir(enemy.ai.charge_dir, dir_to);
-        let src = enemy.behavior.clone();
-
-        if phase == 0 {
-            if persona != BossPersona::Cautious {
-                fire_fan(
-                    ctx.projectiles,
-                    enemy.pos,
-                    aim,
-                    rage_volley(enemy, 4),
-                    56.0,
-                    proj_speed,
-                    dmg,
-                    2.55,
-                    "spread",
-                    &src,
-                );
-            }
-        } else if phase == 1 {
-            fire_fan(
-                ctx.projectiles,
-                enemy.pos,
-                aim,
-                rage_volley(enemy, 6),
-                76.0,
-                proj_speed,
-                dmg + 1,
-                2.65,
-                "spread",
-                &src,
-            );
-        } else {
-            fire_fan(
-                ctx.projectiles,
-                enemy.pos,
-                aim,
-                rage_volley(enemy, 7),
-                88.0,
-                proj_speed,
-                dmg + 2,
-                2.55,
-                "spread",
-                &src,
-            );
-            if matches!(persona, BossPersona::Aggressive | BossPersona::Trickster) {
-                fire_fan(
-                    ctx.projectiles,
-                    enemy.pos,
-                    perp(aim),
-                    3,
-                    38.0,
-                    proj_speed * 0.9,
-                    dmg.max(1),
-                    2.3,
-                    "spread",
-                    &src,
-                );
-            }
-        }
-
-        let adds_cap = boss_adds_cap(max_enemies, 2);
-        if total_live_enemies + ctx.queued_spawns.len() < adds_cap && ctx.rng.f32() < 0.14 {
-            let pos = enemy.pos
-                + Vec2::new(
-                    ctx.rng.range_f32(-70.0, 70.0),
-                    ctx.rng.range_f32(-70.0, 70.0),
-                );
-            let id = *ctx.next_id;
-            *ctx.next_id += 1;
-            ctx.queued_spawns.push(make_summoned_enemy(
-                id,
-                pos,
-                "engineer",
-                ctx.wave,
-                difficulty,
-                ctx.rng,
-            ));
-        }
-
-        let base_cd = 2.35 - (ctx.wave as f32) * 0.012;
-        enemy.ai.summon_target_count = 0;
-        enemy.ai.sub_state = EnemySubState::None;
-        enemy.ai.sub_timer = 0.0;
-        enemy.attack_cd = (rage_cooldown(
-            enemy,
-            boss_cd(difficulty, base_cd, phase, 1.05, persona),
-        ) - TRAPMASTER_TELEGRAPH)
-            .max(0.12);
     }
 }
 
@@ -895,20 +1216,20 @@ fn boss_summon_points(
         let mut chosen = None;
         for attempt in 0..24 {
             let ring = base_radius + (attempt / 8) as f32 * 24.0;
-            let angle = enemy.seed + slot as f32 * TAU / count.max(1) as f32
+            let angle = enemy.seed
+                + slot as f32 * TAU / count.max(1) as f32
                 + attempt as f32 * (TAU / 24.0);
             let raw = enemy.pos + Vec2::new(angle.cos(), angle.sin()) * ring;
-            let candidate = clamp_entity_to_map(
-                raw,
-                ctx.room_radius,
-                child_radius + 8.0,
-                ctx.map_type,
-            );
-            let overlaps_live = ctx.spawn_snaps.iter().any(|&(other_id, other_pos, other_radius)| {
-                other_id != enemy.id
-                    && (candidate - other_pos).length_squared()
-                        < (child_radius + other_radius + 8.0).powi(2)
-            });
+            let candidate =
+                clamp_entity_to_map(raw, ctx.room_radius, child_radius + 8.0, ctx.map_type);
+            let overlaps_live =
+                ctx.spawn_snaps
+                    .iter()
+                    .any(|&(other_id, other_pos, other_radius)| {
+                        other_id != enemy.id
+                            && (candidate - other_pos).length_squared()
+                                < (child_radius + other_radius + 8.0).powi(2)
+                    });
             let overlaps_queued = ctx.queued_spawns.iter().any(|other| {
                 (candidate - other.pos).length_squared()
                     < (child_radius + other.radius + 8.0).powi(2)
@@ -924,20 +1245,248 @@ fn boss_summon_points(
         let angle = enemy.seed + slot as f32 * TAU / count.max(1) as f32;
         let fallback = enemy.pos + Vec2::new(angle.cos(), angle.sin()) * base_radius;
         points[slot] = chosen.unwrap_or_else(|| {
-            clamp_entity_to_map(
-                fallback,
-                ctx.room_radius,
-                child_radius + 8.0,
-                ctx.map_type,
-            )
+            clamp_entity_to_map(fallback, ctx.room_radius, child_radius + 8.0, ctx.map_type)
         });
     }
     points
 }
 
+#[allow(clippy::too_many_arguments)]
+fn update_boss_trapmaster(
+    enemy: &mut Enemy,
+    ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    skill: &AiSkill,
+    difficulty: &str,
+    max_enemies: usize,
+    total_live_enemies: usize,
+) {
+    let dvec = perception.player_pos - enemy.pos;
+    let d = dvec.length();
+    let dir_to = safe_dir(dvec, Vec2::new(1.0, 0.0));
+    let phase = enemy.ai.phase;
+    let persona = enemy.ai.persona;
+
+    let winding = matches!(
+        enemy.ai.sub_state,
+        EnemySubState::TrapmasterTelegraph
+            | EnemySubState::TrapmasterSlagWindup
+            | EnemySubState::TrapmasterSummonTelegraph
+    );
+    let move_scale = if winding { 0.40 } else { 1.0 };
+    let move_target = if d > 320.0 {
+        perception.player_pos
+    } else if d < 200.0 {
+        enemy.pos - dir_to * 140.0
+    } else {
+        enemy.pos + perp(dir_to) * 140.0
+    };
+    boss_move_toward(enemy, move_target, 0.92 * move_scale, ctx);
+
+    if !winding {
+        enemy.attack_cd -= ctx.dt;
+        if enemy.attack_cd > 0.0 {
+            return;
+        }
+        let adds_cap = boss_adds_cap(max_enemies, 2);
+        let can_summon = phase >= 1
+            && total_live_enemies + ctx.queued_spawns.len() < adds_cap
+            && enemy.ai.gun_idx % 3 == 2;
+        let mode = enemy.ai.gun_idx % 2;
+        enemy.ai.gun_idx += 1;
+
+        if can_summon {
+            // Move 3: Explicitly telegraphed Engineer call-in (zero silent spawns!)
+            let planned = (if phase >= 2 { 2 } else { 1 })
+                .min(adds_cap.saturating_sub(total_live_enemies + ctx.queued_spawns.len()));
+            enemy.ai.summon_targets = boss_summon_points(enemy, ctx, planned, "engineer");
+            enemy.ai.summon_target_count = planned as u8;
+            enemy.ai.sub_state = EnemySubState::TrapmasterSummonTelegraph;
+            enemy.ai.sub_timer = 0.75;
+            return;
+        }
+
+        if mode == 1 {
+            // Move 2: Molten Slag Bombs (3/4/5 parabolic shells -> 2.5s molten pools)
+            let pred = boss_predict_target(enemy, 240.0, 0.55, 0.25, perception, skill, ctx);
+            let lateral = perp(dir_to);
+            let count = (3 + phase).min(5) as u8;
+            enemy.ai.move_target = pred;
+            enemy.ai.summon_targets[0] = pred;
+            enemy.ai.summon_targets[1] =
+                clamp_entity_to_map(pred + lateral * 95.0, ctx.room_radius, 36.0, ctx.map_type);
+            enemy.ai.summon_targets[2] =
+                clamp_entity_to_map(pred - lateral * 95.0, ctx.room_radius, 36.0, ctx.map_type);
+            enemy.ai.summon_target_count = count;
+            enemy.ai.sub_state = EnemySubState::TrapmasterSlagWindup;
+            enemy.ai.sub_timer = 0.68;
+            return;
+        }
+
+        // Move 1: Horseshoe Spike Funnel / Linear Barricade + Forge Fan
+        let proj_speed = 200.0 + (ctx.wave as f32) * 1.7;
+        let non_prunable = ctx
+            .traps
+            .iter()
+            .filter(|tr| {
+                !matches!(tr.kind.as_str(), "spike" | "mine" | "molten_pool")
+                    && tr.ttl > TRAPMASTER_TELEGRAPH
+            })
+            .count();
+        let deployable_cap = MAX_ACTIVE_CONSTRUCTIONS.saturating_sub(non_prunable);
+        enemy.ai.volley_mode = (enemy.ai.gun_idx as i32 / 2) % 2;
+        enemy.ai.sub_state = EnemySubState::TrapmasterTelegraph;
+        enemy.ai.sub_timer = TRAPMASTER_TELEGRAPH;
+        enemy.ai.summon_target_count = (if phase == 0 { 4 } else { 5 }).min(deployable_cap) as u8;
+        let pred = boss_predict_target(enemy, proj_speed, 0.50, 0.20, perception, skill, ctx);
+        enemy.ai.move_target = clamp_entity_to_map(
+            pred,
+            ctx.room_radius,
+            TRAPMASTER_SPIKE_PADDING,
+            ctx.map_type,
+        );
+        // Horseshoe mouth faces toward boss (or barricade aligns perpendicular to player intent)
+        let mouth_dir =
+            if enemy.ai.volley_mode == 1 && perception.intent_vel.length_squared() > 25.0 {
+                perception.intent_vel.normalized()
+            } else {
+                -dir_to
+            };
+        enemy.ai.sniper_aim = mouth_dir;
+        enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
+        return;
+    }
+
+    enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
+    if enemy.ai.sub_timer > 0.0 {
+        return;
+    }
+
+    match enemy.ai.sub_state {
+        EnemySubState::TrapmasterTelegraph => {
+            let n = enemy.ai.summon_target_count as usize;
+            prune_traps_for_spikes(ctx.traps, n);
+            let r = if phase < 2 { 86.0 } else { 96.0 };
+            let base_ang = enemy.ai.sniper_aim.y.atan2(enemy.ai.sniper_aim.x);
+            let trap_dmg = boss_damage(difficulty, ctx.wave, 12.5, 0.2, 25);
+            let center = enemy.ai.move_target;
+            for i in 0..n {
+                let pos = trapmaster_sculpted_spike_position(
+                    center,
+                    base_ang,
+                    enemy.ai.volley_mode,
+                    i,
+                    n,
+                    r,
+                    ctx.room_radius,
+                    ctx.map_type,
+                );
+                append_trap_capped(
+                    ctx.traps,
+                    Trap::new(pos, TRAPMASTER_SPIKE_RADIUS, trap_dmg, 7.2, 0.72, "spike")
+                        .with_source(&enemy.behavior),
+                );
+            }
+
+            let proj_speed = 200.0 + (ctx.wave as f32) * 1.7;
+            let dmg = boss_damage(difficulty, ctx.wave, 5.5, 0.14, 17);
+            let aim = safe_dir(enemy.ai.charge_dir, dir_to);
+            let src = enemy.behavior.clone();
+            // All personas fire in Phase I now (fixing the old silent Cautious bug).
+            let fan_count = match phase {
+                0 => 4,
+                1 => 6,
+                _ => 7,
+            };
+            let spread = match phase {
+                0 => 56.0,
+                1 => 76.0,
+                _ => 88.0,
+            };
+            fire_fan(
+                ctx.projectiles,
+                enemy.pos,
+                aim,
+                rage_volley(enemy, fan_count),
+                spread,
+                proj_speed,
+                dmg + phase,
+                2.55,
+                "spread",
+                &src,
+            );
+            if phase >= 2 {
+                fire_fan(
+                    ctx.projectiles,
+                    enemy.pos,
+                    perp(aim),
+                    3,
+                    38.0,
+                    proj_speed * 0.9,
+                    dmg.max(1),
+                    2.3,
+                    "spread",
+                    &src,
+                );
+            }
+        }
+        EnemySubState::TrapmasterSlagWindup => {
+            let count = (enemy.ai.summon_target_count as usize).clamp(3, 5);
+            let fuse = 1.15;
+            let dmg = boss_damage(difficulty, ctx.wave, 12.0, 0.18, 24);
+            let center = enemy.ai.move_target;
+            let lateral = perp(dir_to);
+            let offsets = [
+                Vec2::ZERO,
+                lateral * 95.0,
+                -lateral * 95.0,
+                dir_to * 88.0 + lateral * 52.0,
+                dir_to * 88.0 - lateral * 52.0,
+            ];
+            for &off in offsets.iter().take(count) {
+                let landing =
+                    clamp_entity_to_map(center + off, ctx.room_radius, 38.0, ctx.map_type);
+                let vel = (landing - enemy.pos) / fuse;
+                ctx.projectiles.push(
+                    Projectile::new(enemy.pos, vel, dmg, fuse, "enemy", "bomb")
+                        .with_source(&enemy.behavior),
+                );
+            }
+        }
+        EnemySubState::TrapmasterSummonTelegraph => {
+            let adds_cap = boss_adds_cap(max_enemies, 2);
+            let count = (enemy.ai.summon_target_count as usize)
+                .min(adds_cap.saturating_sub(total_live_enemies + ctx.queued_spawns.len()));
+            for pos in enemy.ai.summon_targets.iter().take(count).copied() {
+                let id = *ctx.next_id;
+                *ctx.next_id += 1;
+                ctx.queued_spawns.push(make_summoned_enemy(
+                    id, pos, "engineer", ctx.wave, difficulty, ctx.rng,
+                ));
+            }
+        }
+        _ => {}
+    }
+
+    let base_cd = 2.15 - (ctx.wave as f32) * 0.01;
+    enemy.ai.summon_target_count = 0;
+    enemy.ai.sub_state = EnemySubState::None;
+    enemy.ai.sub_timer = 0.0;
+    enemy.attack_cd = (rage_cooldown(enemy, boss_cd(difficulty, base_cd, phase, 0.95, persona))
+        - TRAPMASTER_TELEGRAPH)
+        .max(0.18);
+}
+
+// ============================================================================
+// WAVE 20 — BROOD MATRIARCH (`boss_swarmqueen`)
+// Rework: Artillery Egg Launch to Flanks + Queen's Rally Synchronized Surge + P2/P3 Predator Wing-Swoop
+// ============================================================================
+#[allow(clippy::too_many_arguments)]
 fn update_boss_swarmqueen(
     enemy: &mut Enemy,
     ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    skill: &AiSkill,
     difficulty: &str,
     max_enemies: usize,
     non_boss_count: usize,
@@ -945,22 +1494,47 @@ fn update_boss_swarmqueen(
 ) {
     let phase = enemy.ai.phase;
     let persona = enemy.ai.persona;
+    let dvec = perception.player_pos - enemy.pos;
+    let dir_to = safe_dir(dvec, Vec2::new(1.0, 0.0));
 
-    let dvec = ctx.player_pos - enemy.pos;
-    if dvec.length() < 300.0 {
-        let move_dir = steer_clear_of_obstacles(
-            enemy,
-            -safe_dir(dvec, Vec2::new(1.0, 0.0)),
-            ctx.obstacles,
+    // Predator Wing-Swoop active dash drops trailing spore_pod traps along the wake!
+    if enemy.ai.sub_state == EnemySubState::QueenSwoopDash {
+        enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
+        let cd = safe_dir(enemy.ai.charge_dir, dir_to);
+        enemy.vel = cd * (enemy.speed * 2.55);
+        enemy.pos = clamp_entity_to_map(
+            enemy.pos + enemy.vel * ctx.dt,
+            ctx.room_radius,
+            enemy.radius + 6.0,
+            ctx.map_type,
         );
-        enemy.vel = move_dir * (enemy.speed * 0.8);
-        enemy.pos += enemy.vel * ctx.dt;
-    } else {
-        let drift = safe_dir(dvec, Vec2::new(1.0, 0.0)).rotated_deg(90.0);
-        let move_dir = steer_clear_of_obstacles(enemy, drift, ctx.obstacles);
-        enemy.vel = move_dir * (enemy.speed * 0.3);
-        enemy.pos += enemy.vel * ctx.dt;
+        enemy.ai.laser_tick -= ctx.dt;
+        if enemy.ai.laser_tick <= 0.0 {
+            enemy.ai.laser_tick = 0.24;
+            let pod_dmg = boss_damage(difficulty, ctx.wave, 10.0, 0.16, 22);
+            append_trap_capped(
+                ctx.traps,
+                Trap::new(enemy.pos, 58.0, pod_dmg, 0.9, 0.65, "spore_pod")
+                    .with_source(&enemy.behavior),
+            );
+        }
+        if enemy.ai.sub_timer <= 0.0
+            || (enemy.ai.dash_target - enemy.pos).length_squared() < 34.0_f32.powi(2)
+        {
+            enemy.vel = Vec2::ZERO;
+            enemy.ai.sub_state = EnemySubState::None;
+            let cycle = rage_cooldown(enemy, boss_cd(difficulty, 2.1, phase, 1.0, persona));
+            enemy.attack_cd = (cycle - 0.5).max(0.25);
+        }
+        return;
     }
+
+    let move_target = if dvec.length() < 280.0 {
+        enemy.pos - dir_to * 150.0 + perp(dir_to) * 90.0
+    } else {
+        enemy.pos + perp(dir_to) * 160.0
+    };
+    boss_move_toward(enemy, move_target, 0.78, ctx);
 
     if enemy.ai.sub_state == EnemySubState::None {
         enemy.attack_cd -= ctx.dt;
@@ -978,34 +1552,55 @@ fn update_boss_swarmqueen(
             .filter(|spawn| spawn.behavior == "egg_sac")
             .count();
         let sac_slots = max_sacs.saturating_sub(egg_sac_count.saturating_add(queued_sacs));
-        let roll = ctx.rng.f32();
+        let live_swarms = non_boss_count.saturating_sub(egg_sac_count);
+        let step_slot = enemy.ai.gun_idx % 3;
+        enemy.ai.gun_idx += 1;
 
-        enemy.ai.sub_state = if roll < 0.5 && add_slots > 0 && sac_slots > 0 {
-            EnemySubState::QueenBroodTelegraph
-        } else if roll < 0.85 || add_slots < 2 {
-            EnemySubState::QueenVolleyTelegraph
-        } else {
-            EnemySubState::QueenSwarmTelegraph
-        };
-        enemy.ai.sub_timer = SWARMQUEEN_TELEGRAPH;
         enemy.ai.summon_target_count = 0;
-        match enemy.ai.sub_state {
-            EnemySubState::QueenBroodTelegraph => {
-                let planned = (if phase >= 1 { 2 } else { 1 })
-                    .min(add_slots)
-                    .min(sac_slots);
-                enemy.ai.summon_targets = boss_summon_points(enemy, ctx, planned, "egg_sac");
-                enemy.ai.summon_target_count = planned as u8;
+        if step_slot == 0 && add_slots > 0 && sac_slots > 0 {
+            // Move 1: Artillery Egg Launch to opposite arena flanks!
+            let planned = (if phase >= 1 { 2 } else { 1 })
+                .min(add_slots)
+                .min(sac_slots);
+            let flank = perp(dir_to);
+            for i in 0..planned {
+                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let raw = perception.player_pos + flank * (side * 310.0) - dir_to * 80.0;
+                enemy.ai.summon_targets[i] =
+                    clamp_entity_to_map(raw, ctx.room_radius, 34.0, ctx.map_type);
             }
-            EnemySubState::QueenSwarmTelegraph => {
+            enemy.ai.summon_target_count = planned as u8;
+            enemy.ai.sub_state = EnemySubState::QueenEggArtilleryWindup;
+            enemy.ai.sub_timer = 0.72;
+        } else if step_slot == 1 && (live_swarms > 0 || add_slots >= 2) {
+            if live_swarms > 0 {
+                // Move 2: Queen's Rally — pheromone pulse triggering synchronized Swarm surge + led Acid Fan!
+                let pred = boss_predict_target(enemy, 200.0, 0.45, 0.2, perception, skill, ctx);
+                enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
+                enemy.ai.sub_state = EnemySubState::QueenRallyWindup;
+                enemy.ai.sub_timer = 0.65;
+            } else {
                 let planned = 2.min(add_slots);
                 enemy.ai.summon_targets = boss_summon_points(enemy, ctx, planned, "swarm");
                 enemy.ai.summon_target_count = planned as u8;
+                enemy.ai.sub_state = EnemySubState::QueenSwarmTelegraph;
+                enemy.ai.sub_timer = SWARMQUEEN_TELEGRAPH;
             }
-            EnemySubState::QueenVolleyTelegraph => {
-                enemy.ai.charge_dir = safe_dir(ctx.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
-            }
-            _ => {}
+        } else if step_slot == 2 && phase >= 1 {
+            // Move 3 (P2/P3): Predator Wing-Swoop across player's flank dropping spore pods
+            let side = if enemy.ai.gun_idx % 2 == 0 { 1.0 } else { -1.0 };
+            let raw_dest = perception.player_pos + dir_to * 165.0 + perp(dir_to) * (side * 120.0);
+            let dest =
+                clamp_entity_to_map(raw_dest, ctx.room_radius, enemy.radius + 10.0, ctx.map_type);
+            enemy.ai.dash_target = dest;
+            enemy.ai.charge_dir = safe_dir(dest - enemy.pos, dir_to);
+            enemy.ai.sub_state = EnemySubState::QueenSwoopWindup;
+            enemy.ai.sub_timer = 0.60;
+        } else {
+            let pred = boss_predict_target(enemy, 200.0, 0.45, 0.2, perception, skill, ctx);
+            enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
+            enemy.ai.sub_state = EnemySubState::QueenVolleyTelegraph;
+            enemy.ai.sub_timer = SWARMQUEEN_TELEGRAPH;
         }
         return;
     }
@@ -1016,6 +1611,54 @@ fn update_boss_swarmqueen(
     }
 
     match enemy.ai.sub_state {
+        EnemySubState::QueenEggArtilleryWindup => {
+            let adds_cap = boss_adds_cap(max_enemies, 4);
+            let cur_adds = non_boss_count.saturating_add(ctx.queued_spawns.len());
+            let add_slots = adds_cap.saturating_sub(cur_adds);
+            let max_sacs: usize = if phase < 2 { 2 } else { 3 };
+            let queued_sacs = ctx
+                .queued_spawns
+                .iter()
+                .filter(|spawn| spawn.behavior == "egg_sac")
+                .count();
+            let sac_slots = max_sacs.saturating_sub(egg_sac_count.saturating_add(queued_sacs));
+            let count = (enemy.ai.summon_target_count as usize)
+                .min(2)
+                .min(add_slots)
+                .min(sac_slots);
+            if count == 0 {
+                enemy.ai.sub_state = EnemySubState::QueenVolleyTelegraph;
+                enemy.ai.sub_timer = SWARMQUEEN_TELEGRAPH;
+                enemy.ai.summon_target_count = 0;
+                enemy.ai.charge_dir = dir_to;
+                return;
+            }
+            let fuse = 0.95;
+            for pos in enemy.ai.summon_targets.iter().take(count).copied() {
+                let vel = (pos - enemy.pos) / fuse;
+                ctx.projectiles.push(
+                    Projectile::new(enemy.pos, vel, 0, fuse, "enemy", "egg_pod")
+                        .with_source(&enemy.behavior),
+                );
+            }
+        }
+        EnemySubState::QueenRallyWindup => {
+            // Command all Swarm subgroups into an immediate staggered surge!
+            if let Some(brain) = ctx.swarm_brain.as_mut() {
+                for g in 0..3 {
+                    if brain.subgroup_modes[g] == SwarmMode::Encircle {
+                        brain.subgroup_timers[g] = 0.05 + g as f32 * 0.35;
+                    }
+                }
+            }
+            fire_swarmqueen_volley(enemy, ctx, difficulty, phase);
+        }
+        EnemySubState::QueenSwoopWindup => {
+            enemy.ai.sub_state = EnemySubState::QueenSwoopDash;
+            enemy.ai.sub_timer = 0.85;
+            enemy.ai.laser_tick = 0.14;
+            return;
+        }
         EnemySubState::QueenBroodTelegraph => {
             let adds_cap = boss_adds_cap(max_enemies, 4);
             let cur_adds = non_boss_count.saturating_add(ctx.queued_spawns.len());
@@ -1035,13 +1678,14 @@ fn update_boss_swarmqueen(
                 enemy.ai.sub_state = EnemySubState::QueenVolleyTelegraph;
                 enemy.ai.sub_timer = SWARMQUEEN_TELEGRAPH;
                 enemy.ai.summon_target_count = 0;
-                enemy.ai.charge_dir = safe_dir(ctx.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
+                enemy.ai.charge_dir = dir_to;
                 return;
             }
             for pos in enemy.ai.summon_targets.iter().take(count).copied() {
                 let id = *ctx.next_id;
                 *ctx.next_id += 1;
-                let mut sac = make_summoned_enemy(id, pos, "egg_sac", ctx.wave, difficulty, ctx.rng);
+                let mut sac =
+                    make_summoned_enemy(id, pos, "egg_sac", ctx.wave, difficulty, ctx.rng);
                 sac.ai.hatch_timer = if phase == 0 { 4.0 } else { 3.0 };
                 sac.ai.max_hatch_timer = sac.ai.hatch_timer;
                 ctx.queued_spawns.push(sac);
@@ -1057,19 +1701,14 @@ fn update_boss_swarmqueen(
                 enemy.ai.sub_state = EnemySubState::QueenVolleyTelegraph;
                 enemy.ai.sub_timer = SWARMQUEEN_TELEGRAPH;
                 enemy.ai.summon_target_count = 0;
-                enemy.ai.charge_dir = safe_dir(ctx.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
+                enemy.ai.charge_dir = dir_to;
                 return;
             }
             for pos in enemy.ai.summon_targets.iter().take(count).copied() {
                 let id = *ctx.next_id;
                 *ctx.next_id += 1;
                 ctx.queued_spawns.push(make_summoned_enemy(
-                    id,
-                    pos,
-                    "swarm",
-                    ctx.wave,
-                    difficulty,
-                    ctx.rng,
+                    id, pos, "swarm", ctx.wave, difficulty, ctx.rng,
                 ));
             }
         }
@@ -1081,8 +1720,8 @@ fn update_boss_swarmqueen(
 
     enemy.ai.summon_target_count = 0;
     enemy.ai.sub_state = EnemySubState::None;
-    let cycle = rage_cooldown(enemy, boss_cd(difficulty, 2.5, phase, 1.2, persona));
-    enemy.attack_cd = (cycle - SWARMQUEEN_TELEGRAPH).max(0.12);
+    let cycle = rage_cooldown(enemy, boss_cd(difficulty, 2.25, phase, 1.05, persona));
+    enemy.attack_cd = (cycle - SWARMQUEEN_TELEGRAPH).max(0.18);
 }
 
 fn fire_swarmqueen_volley(
@@ -1092,14 +1731,17 @@ fn fire_swarmqueen_volley(
     phase: i32,
 ) {
     let dmg = boss_damage(difficulty, ctx.wave, 6.0, 0.15, 18);
-    let aim = safe_dir(enemy.ai.charge_dir, safe_dir(ctx.player_pos - enemy.pos, Vec2::new(1.0, 0.0)));
+    let aim = safe_dir(
+        enemy.ai.charge_dir,
+        safe_dir(ctx.player_pos - enemy.pos, Vec2::new(1.0, 0.0)),
+    );
     fire_fan(
         ctx.projectiles,
         enemy.pos,
         aim,
-        rage_volley(enemy, 5 + phase.min(1)),
-        56.0,
-        190.0,
+        rage_volley(enemy, 5 + phase.min(2)),
+        60.0,
+        202.0,
         dmg,
         2.6,
         "plasma",
@@ -1107,7 +1749,18 @@ fn fire_swarmqueen_volley(
     );
 }
 
-fn update_boss_brute(enemy: &mut Enemy, ctx: &mut BehaviorContext<'_>, difficulty: &str) {
+// ============================================================================
+// WAVE 25 — GORGON JUGGERNAUT (`boss_brute`)
+// Rework: Donut/Cross Routing + Tighter Chain Bull-Rush (P2 2x / P3 3x) + Open-Arena Seismic Fissures + Slag Boulder Heave
+// ============================================================================
+fn update_boss_brute(
+    enemy: &mut Enemy,
+    ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    skill: &AiSkill,
+    difficulty: &str,
+    thunders: &mut Vec<ThunderLine>,
+) {
     let phase = enemy.ai.phase;
     let persona = enemy.ai.persona;
 
@@ -1117,24 +1770,52 @@ fn update_boss_brute(enemy: &mut Enemy, ctx: &mut BehaviorContext<'_>, difficult
     }
     enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
     let timer = enemy.ai.sub_timer;
+    let dvec = perception.player_pos - enemy.pos;
+    let dist = dvec.length();
+    let dir_to = safe_dir(dvec, Vec2::new(1.0, 0.0));
 
     match enemy.ai.sub_state {
         EnemySubState::BruteChase => {
-            let dir_to = safe_dir(ctx.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
             let speed_mod = if persona == BossPersona::Aggressive {
-                0.85
+                0.92
             } else {
-                0.75
+                0.82
             };
-            let move_dir = steer_clear_of_obstacles(enemy, dir_to, ctx.obstacles);
-            enemy.vel = move_dir * (enemy.speed * speed_mod);
-            enemy.pos += enemy.vel * ctx.dt;
+            boss_move_toward(enemy, perception.player_pos, speed_mod, ctx);
             if timer <= 0.0 {
                 enemy.vel = Vec2::ZERO;
-                enemy.ai.sub_state = EnemySubState::BruteTelegraph;
-                enemy.ai.volley_mode = 0;
-                enemy.ai.sub_timer = 1.0;
-                enemy.ai.charge_dir = dir_to;
+                let pick = enemy.ai.gun_idx;
+                enemy.ai.gun_idx += 1;
+                if dist < 165.0 {
+                    // Anti-kite close-range Seismic Stomp + 3-Lane Fissures
+                    enemy.ai.charge_dir = dir_to;
+                    enemy.ai.sub_state = EnemySubState::BruteSeismicWindup;
+                    enemy.ai.sub_timer = 0.60;
+                } else if phase >= 1 && dist > 285.0 && pick % 2 == 1 {
+                    // Long-range Slag Boulder Heave
+                    let pred =
+                        boss_predict_target(enemy, 250.0, 0.50, 0.20, perception, skill, ctx);
+                    enemy.ai.move_target = pred;
+                    enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
+                    enemy.ai.sub_state = EnemySubState::BruteBoulderWindup;
+                    enemy.ai.sub_timer = 0.62;
+                } else {
+                    // Chain Bull-Rush (P1: 1 rush, P2: 2-rush chain, P3: 3-rush chain)
+                    let pred = boss_predict_target(
+                        enemy,
+                        brute_charge_speed(enemy.speed, phase),
+                        0.22,
+                        0.15,
+                        perception,
+                        skill,
+                        ctx,
+                    );
+                    enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
+                    enemy.ai.volley_mode = 0;
+                    enemy.ai.burst_left = phase; // extra follow-up charges after wall impact
+                    enemy.ai.sub_state = EnemySubState::BruteTelegraph;
+                    enemy.ai.sub_timer = brute_charge_windup_time(enemy);
+                }
             }
         }
         EnemySubState::BruteTelegraph => {
@@ -1145,26 +1826,15 @@ fn update_boss_brute(enemy: &mut Enemy, ctx: &mut BehaviorContext<'_>, difficult
             }
         }
         EnemySubState::BruteCharge => {
-            let charge_dir = enemy.ai.charge_dir;
+            let charge_dir = safe_dir(enemy.ai.charge_dir, dir_to);
             let charge_speed = brute_charge_speed(enemy.speed, phase);
             enemy.vel = charge_dir * charge_speed;
             enemy.pos += enemy.vel * ctx.dt;
-            let clamped = clamp_entity_to_map(
-                enemy.pos,
-                ctx.room_radius,
-                enemy.radius + 6.0,
-                ctx.map_type,
-            );
+            let clamped =
+                clamp_entity_to_map(enemy.pos, ctx.room_radius, enemy.radius + 6.0, ctx.map_type);
             if (clamped - enemy.pos).length_squared() > 1e-4 {
                 enemy.pos = clamped;
                 enemy.vel = Vec2::ZERO;
-                enemy.ai.sub_state = EnemySubState::BruteStun;
-                enemy.ai.sub_timer = if phase >= 2 && enemy.ai.volley_mode == 0 {
-                    enemy.ai.volley_mode = 1;
-                    0.68
-                } else {
-                    2.0
-                };
                 let sw_dmg = boss_damage(difficulty, ctx.wave, 7.0, 0.13, 18);
                 fire_ring(
                     ctx.projectiles,
@@ -1177,62 +1847,141 @@ fn update_boss_brute(enemy: &mut Enemy, ctx: &mut BehaviorContext<'_>, difficult
                     "plasma",
                     &enemy.behavior,
                 );
-                if phase >= 2 && enemy.ai.volley_mode == 2 {
-                    // The final-phase impact adds two delayed cross-lanes. Their inner offsets
-                    // leave a clear band to read and cross while the warning beams are active.
-                    let cross_dir = charge_dir.perp();
-                    let span = ctx.room_radius * 1.15;
-                    let shock_dmg = boss_damage(difficulty, ctx.wave, 8.0, 0.15, 18);
-                    for offset in [105.0_f32, 245.0] {
-                        let anchor = clamp_entity_to_map(
-                            enemy.pos - charge_dir * offset,
-                            ctx.room_radius,
-                            12.0,
-                            ctx.map_type,
+                let has_followup = enemy.ai.burst_left > 0;
+                if has_followup {
+                    enemy.ai.burst_left -= 1;
+                    enemy.ai.volley_mode = 1;
+                    enemy.ai.sub_state = EnemySubState::BruteStun;
+                    enemy.ai.sub_timer = 0.55;
+                } else {
+                    if phase >= 2 {
+                        let cross_dir = charge_dir.perp();
+                        let span = ctx.room_radius * 1.15;
+                        let shock_dmg = boss_damage(difficulty, ctx.wave, 8.5, 0.15, 19);
+                        for offset in [105.0_f32, 245.0] {
+                            let anchor = clamp_entity_to_map(
+                                enemy.pos - charge_dir * offset,
+                                ctx.room_radius,
+                                12.0,
+                                ctx.map_type,
+                            );
+                            ctx.lasers.push(
+                                LaserBeam::new(
+                                    anchor - cross_dir * span,
+                                    anchor + cross_dir * span,
+                                    shock_dmg,
+                                    10.0,
+                                    0.14,
+                                    0.72,
+                                    [105, 190, 255],
+                                    "enemy",
+                                )
+                                .with_source(&enemy.behavior),
+                            );
+                        }
+                    } else if phase == 1 {
+                        let pulse_damage = boss_damage(difficulty, ctx.wave, 10.0, 0.18, 22);
+                        append_trap_pair_capped(
+                            ctx.traps,
+                            Trap::new(enemy.pos, 78.0, 0, 0.62, 0.62, "slam_warn")
+                                .with_source(&enemy.behavior),
+                            Trap::new(enemy.pos, 78.0, pulse_damage, 1.1, 0.62, "slam")
+                                .with_source(&enemy.behavior),
                         );
-                        ctx.lasers.push(LaserBeam::new(
-                            anchor - cross_dir * span,
-                            anchor + cross_dir * span,
-                            shock_dmg,
-                            10.0,
-                            0.14,
-                            0.72,
-                            [105, 190, 255],
-                            "enemy",
-                        ).with_source(&enemy.behavior));
                     }
-                } else if phase == 1 && enemy.ai.volley_mode == 0 {
-                    let pulse_damage = boss_damage(difficulty, ctx.wave, 10.0, 0.18, 22);
-                    append_trap_pair_capped(
-                        ctx.traps,
-                        Trap::new(enemy.pos, 78.0, 0, 0.62, 0.62, "slam_warn")
-                            .with_source(&enemy.behavior),
-                        Trap::new(enemy.pos, 78.0, pulse_damage, 1.1, 0.62, "slam")
+                    enemy.ai.volley_mode = 0;
+                    enemy.ai.sub_state = EnemySubState::BruteStun;
+                    enemy.ai.sub_timer = 1.10;
+                }
+            } else if timer <= 0.0 {
+                // Open-arena charge expiry: instead of whiffing, transition straight into Seismic Stomp!
+                enemy.vel = Vec2::ZERO;
+                enemy.ai.volley_mode = 0;
+                enemy.ai.burst_left = 0;
+                enemy.ai.charge_dir = dir_to;
+                enemy.ai.sub_state = EnemySubState::BruteSeismicWindup;
+                enemy.ai.sub_timer = 0.55;
+            }
+        }
+        EnemySubState::BruteSeismicWindup => {
+            enemy.vel = Vec2::ZERO;
+            if timer <= 0.0 {
+                let aim = safe_dir(enemy.ai.charge_dir, dir_to);
+                let quake_dmg = boss_damage(difficulty, ctx.wave, 11.0, 0.18, 24);
+                append_trap_pair_capped(
+                    ctx.traps,
+                    Trap::new(enemy.pos, 115.0, 0, 0.45, 0.45, "slam_warn")
+                        .with_source(&enemy.behavior),
+                    Trap::new(enemy.pos, 115.0, quake_dmg, 0.85, 0.45, "slam")
+                        .with_source(&enemy.behavior),
+                );
+                let fissure_dmg = boss_damage(difficulty, ctx.wave, 10.0, 0.17, 22);
+                let reach = (ctx.room_radius * 0.95).min(460.0);
+                for deg in [-26.0_f32, 0.0, 26.0] {
+                    let fdir = aim.rotated_deg(deg);
+                    thunders.push(
+                        ThunderLine::new(
+                            enemy.pos,
+                            enemy.pos + fdir * reach,
+                            fissure_dmg,
+                            14.0,
+                            0.18,
+                            0.68,
+                            [255, 130, 80],
+                            "enemy",
+                        )
+                        .with_source(&enemy.behavior),
+                    );
+                }
+                enemy.ai.sub_state = EnemySubState::BruteRecover;
+                enemy.ai.sub_timer = 0.65;
+            }
+        }
+        EnemySubState::BruteBoulderWindup => {
+            enemy.vel = Vec2::ZERO;
+            if timer <= 0.0 {
+                let fuse = 1.05;
+                let dmg = boss_damage(difficulty, ctx.wave, 12.0, 0.18, 24);
+                let center = enemy.ai.move_target;
+                let lat = perp(safe_dir(enemy.ai.charge_dir, dir_to));
+                for off in [-85.0_f32, 0.0, 85.0] {
+                    let landing = clamp_entity_to_map(
+                        center + lat * off,
+                        ctx.room_radius,
+                        34.0,
+                        ctx.map_type,
+                    );
+                    let vel = (landing - enemy.pos) / fuse;
+                    ctx.projectiles.push(
+                        Projectile::new(enemy.pos, vel, dmg, fuse, "enemy", "slag_boulder")
                             .with_source(&enemy.behavior),
                     );
                 }
-            } else if timer <= 0.0 {
-                enemy.vel = Vec2::ZERO;
                 enemy.ai.sub_state = EnemySubState::BruteRecover;
-                enemy.ai.sub_timer = 0.8;
-                enemy.ai.volley_mode = 0;
+                enemy.ai.sub_timer = 0.55;
             }
         }
         EnemySubState::BruteStun => {
             enemy.vel = Vec2::ZERO;
             if timer <= 0.0 {
-                if phase >= 2 && enemy.ai.volley_mode == 1 {
+                if enemy.ai.volley_mode == 1 {
+                    let pred = boss_predict_target(
+                        enemy,
+                        brute_charge_speed(enemy.speed, phase),
+                        0.20,
+                        0.15,
+                        perception,
+                        skill,
+                        ctx,
+                    );
                     enemy.ai.volley_mode = 2;
                     enemy.ai.sub_state = EnemySubState::BruteTelegraph;
                     enemy.ai.sub_timer = BRUTE_FOLLOWUP_TELEGRAPH_TIME;
-                    enemy.ai.charge_dir = safe_dir(
-                        ctx.player_pos - enemy.pos,
-                        enemy.ai.charge_dir,
-                    );
+                    enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
                 } else {
                     enemy.ai.volley_mode = 0;
                     enemy.ai.sub_state = EnemySubState::BruteChase;
-                    enemy.ai.sub_timer = rage_cooldown(enemy, if phase == 0 { 3.0 } else { 2.2 });
+                    enemy.ai.sub_timer = rage_cooldown(enemy, if phase == 0 { 2.2 } else { 1.7 });
                 }
             }
         }
@@ -1241,449 +1990,625 @@ fn update_boss_brute(enemy: &mut Enemy, ctx: &mut BehaviorContext<'_>, difficult
             if timer <= 0.0 {
                 enemy.ai.volley_mode = 0;
                 enemy.ai.sub_state = EnemySubState::BruteChase;
-                enemy.ai.sub_timer = rage_cooldown(enemy, 2.5);
+                enemy.ai.sub_timer = rage_cooldown(enemy, 1.85);
             }
         }
         _ => {}
     }
 }
 
+// ============================================================================
+// WAVE 30 — OCULAR ABYSS (`boss_abyss_gaze`) — COMPLETE REDESIGN
+// Gimmick: Abyssal Containment Cage (tightens player movement boundary while player
+// shots pass freely through!) + Choreographed Void Meteor Rain + 6-Tendril Salvo & Iris Scissor Sweep
+// ============================================================================
+fn safe_abyss_cage_center(
+    player_pos: Vec2,
+    target_r: f32,
+    room_radius: f32,
+    map_type: &str,
+) -> Vec2 {
+    if map_type == MAP_DONUT {
+        let pit_r = room_radius * DONUT_INNER_RATIO;
+        let mid_r = (pit_r + room_radius) * 0.5;
+        let dir = safe_dir(player_pos, Vec2::new(0.0, -1.0));
+        return dir * mid_r;
+    }
+    if map_type == MAP_CROSS {
+        let cap = (room_radius * 0.25).max(40.0);
+        return Vec2::new(player_pos.x.clamp(-cap, cap), player_pos.y.clamp(-cap, cap));
+    }
+    let max_center = (room_radius - target_r - 28.0).max(20.0);
+    if player_pos.length() > max_center {
+        player_pos.normalized() * max_center
+    } else {
+        player_pos
+    }
+}
+
 fn update_boss_abyss_gaze(
     enemy: &mut Enemy,
     ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    skill: &AiSkill,
     difficulty: &str,
-    max_enemies: usize,
-    total_live_enemies: usize,
 ) {
-    let dvec = ctx.player_pos - enemy.pos;
-    let d = dvec.length();
-    let dir_to = safe_dir(dvec, Vec2::new(1.0, 0.0));
     let phase = enemy.ai.phase;
     let persona = enemy.ai.persona;
-    let strafe = Vec2::new(-dir_to.y, dir_to.x);
+    let dvec = perception.player_pos - enemy.pos;
+    let dir_to = safe_dir(dvec, Vec2::new(1.0, 0.0));
+    let active_cage = ctx
+        .arena_cages
+        .iter()
+        .find(|c| c.owner_id == enemy.id)
+        .map(|c| (c.center, c.current_radius));
 
-    let base_desired = match phase {
-        0 => 240.0,
-        1 => 220.0,
-        _ => 205.0,
-    };
-    let desired = base_desired
-        + match persona {
-            BossPersona::Aggressive => -28.0,
-            BossPersona::Cautious => 38.0,
-            BossPersona::Trickster => 0.0,
+    // Rim orbit around the active Abyssal Cage (or player orbit when cage is open)
+    let hold_still = matches!(
+        enemy.ai.sub_state,
+        EnemySubState::AbyssTelegraph
+            | EnemySubState::AbyssCageWindup
+            | EnemySubState::AbyssScissorWindup
+    );
+    if !hold_still {
+        let orbit_sign = match persona {
+            BossPersona::Cautious => -1.0,
+            BossPersona::Trickster => {
+                if (enemy.t / 3.8).floor() as i32 % 2 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            }
+            BossPersona::Aggressive => 1.0,
         };
-    let orbit_sign = match persona {
-        BossPersona::Aggressive => 1.0,
-        BossPersona::Cautious => -1.0,
-        BossPersona::Trickster => {
-            if (enemy.t / 3.8).floor() as i32 % 2 == 0 { 1.0 } else { -1.0 }
-        }
-    };
-    let strafe = strafe * orbit_sign;
-    let mv = if d > desired + 20.0 {
-        (dir_to * 0.88 + strafe * 0.36).normalized()
-    } else if d < desired - 20.0 {
-        ((-dir_to) * 0.7 + strafe * 0.62).normalized()
+        let (anchor, orbit_r) = if let Some((c_center, c_r)) = active_cage {
+            (c_center, c_r + 48.0)
+        } else {
+            (perception.player_pos, 240.0)
+        };
+        let from_anchor = safe_dir(enemy.pos - anchor, -dir_to);
+        let tangent = perp(from_anchor) * orbit_sign;
+        let orbit_pt = anchor + safe_dir(from_anchor + tangent * 0.55, tangent) * orbit_r;
+        boss_move_toward(enemy, orbit_pt, 0.98, ctx);
     } else {
-        (strafe * 0.92 + dir_to * 0.2).normalized()
-    };
-    let move_dir = steer_clear_of_obstacles(enemy, mv, ctx.obstacles);
-    let move_scale = if enemy.ai.sub_state == EnemySubState::AbyssTelegraph {
-        0.55
-    } else {
-        1.0
-    };
-    let speed_val = enemy.speed * (0.9 + 0.12 * (enemy.t * 2.2).sin()) * move_scale;
-    enemy.vel = move_dir * speed_val;
-    enemy.pos += enemy.vel * ctx.dt;
+        enemy.vel = Vec2::ZERO;
+    }
 
-    if enemy.ai.sub_state != EnemySubState::AbyssTelegraph {
+    if enemy.ai.sub_state == EnemySubState::None {
         enemy.attack_cd -= ctx.dt;
         if enemy.attack_cd > 0.0 {
             return;
         }
-        let proj_speed = 218.0 + (ctx.wave as f32) * 1.6;
-        enemy.ai.charge_dir = lead_dir(enemy.pos, ctx.player_pos, ctx.player_vel, proj_speed, 0.72);
-        let ring_rate = if phase >= 2 { 34.0 } else { 30.0 };
-        let start_rad = ((enemy.t + ABYSS_GAZE_TELEGRAPH) * ring_rate).to_radians();
-        enemy.ai.sniper_aim = Vec2::new(start_rad.cos(), start_rad.sin());
-        enemy.ai.sub_state = EnemySubState::AbyssTelegraph;
-        enemy.ai.sub_timer = ABYSS_GAZE_TELEGRAPH;
-        return;
-    }
-    enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
-    if enemy.ai.sub_timer > 0.0 {
-        return;
-    }
+        let step_slot = enemy.ai.gun_idx % 3;
+        enemy.ai.gun_idx += 1;
 
-    {
-        let proj_speed = 218.0 + (ctx.wave as f32) * 1.6;
-        let dmg = boss_damage(difficulty, ctx.wave, 6.0, 0.13, 16);
-        let aim = safe_dir(enemy.ai.charge_dir, dir_to);
-        let ring_start_deg = enemy.ai.sniper_aim.y.atan2(enemy.ai.sniper_aim.x).to_degrees();
-        let src = enemy.behavior.clone();
-
-        if phase == 0 {
-            fire_fan(
-                ctx.projectiles,
-                enemy.pos,
-                aim,
-                rage_volley(enemy, 6),
-                72.0,
-                proj_speed,
-                dmg,
-                2.6,
-                "plasma",
-                &src,
+        if step_slot == 0 && active_cage.is_none() {
+            // Move 1: Cast Abyssal Containment Cage + follow directly into 6-Tendril Salvo
+            let cage_r = (match phase {
+                0 => 275.0_f32,
+                1 => 245.0,
+                _ => 220.0,
+            })
+            .min(ctx.room_radius * 0.62);
+            let center = safe_abyss_cage_center(
+                perception.player_pos,
+                cage_r,
+                ctx.room_radius,
+                ctx.map_type,
             );
-        } else if phase == 1 {
-            fire_fan(
-                ctx.projectiles,
-                enemy.pos,
-                aim,
-                rage_volley(enemy, 7),
-                82.0,
-                proj_speed,
-                dmg + 1,
-                2.65,
-                "plasma",
-                &src,
-            );
-            fire_ring(
-                ctx.projectiles,
-                enemy.pos,
-                8,
-                proj_speed * 0.8,
-                (dmg - 1).max(1),
-                2.45,
-                ring_start_deg,
-                "bullet",
-                &src,
-            );
+            enemy.ai.move_target = center;
+            enemy.ai.laser_tick = cage_r;
+            enemy.ai.sub_state = EnemySubState::AbyssCageWindup;
+            enemy.ai.sub_timer = 0.68;
+        } else if step_slot == 1 {
+            // Move 2: Choreographed Void Meteor Rain spectacle inside the cage/zone!
+            let total_meteors = match phase {
+                0 => 5,
+                1 => 8,
+                _ => 11,
+            };
+            enemy.ai.burst_left = total_meteors;
+            enemy.ai.laser_tick = 0.05;
+            enemy.ai.sniper_aim = dir_to; // tracks safe corridor angle across waves
+            enemy.ai.sub_state = EnemySubState::AbyssMeteorRain;
+            enemy.ai.sub_timer = (total_meteors as f32 * 0.28 + 0.55).min(3.4);
+        } else if step_slot == 2 {
+            // Move 3: Converging Iris Scissor Beams across the caged space -> then drop cage!
+            let pred = boss_predict_target(enemy, 320.0, 0.35, 0.15, perception, skill, ctx);
+            enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
+            enemy.ai.sub_state = EnemySubState::AbyssScissorWindup;
+            enemy.ai.sub_timer = 0.72;
         } else {
-            for off in [-14.0_f32, 0.0, 14.0] {
-                let a = aim.rotated_deg(off);
-                let n_fan = if off == 0.0 {
-                    rage_volley(enemy, 3)
-                } else {
-                    3
+            // 6-Tendril Whip Salvo
+            let proj_speed = 224.0 + (ctx.wave as f32) * 1.5;
+            let pred = boss_predict_target(enemy, proj_speed, 0.45, 0.18, perception, skill, ctx);
+            enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
+            enemy.ai.volley_mode =
+                i32::from(phase >= 2 && perception.smoothed_vel.dot(dir_to.perp()).abs() > 68.0);
+            let start_rad = ((enemy.t + ABYSS_GAZE_TELEGRAPH) * 32.0).to_radians();
+            enemy.ai.sniper_aim = Vec2::new(start_rad.cos(), start_rad.sin());
+            enemy.ai.sub_state = EnemySubState::AbyssTelegraph;
+            enemy.ai.sub_timer = ABYSS_GAZE_TELEGRAPH;
+        }
+        return;
+    }
+
+    enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
+
+    match enemy.ai.sub_state {
+        EnemySubState::AbyssCageWindup => {
+            if enemy.ai.sub_timer <= 0.0 {
+                let cage_r = enemy.ai.laser_tick.max(180.0);
+                let contact_dmg = boss_damage(difficulty, ctx.wave, 8.0, 0.12, 16);
+                ctx.arena_cages.retain(|c| c.owner_id != enemy.id);
+                ctx.arena_cages.push(ArenaCage {
+                    owner_id: enemy.id,
+                    source: enemy.behavior.clone(),
+                    center: enemy.ai.move_target,
+                    start_radius: (cage_r + 125.0).min(ctx.room_radius * 0.92),
+                    target_radius: cage_r,
+                    current_radius: (cage_r + 125.0).min(ctx.room_radius * 0.92),
+                    warn_total: 0.85,
+                    warn_left: 0.85,
+                    ttl: 8.8,
+                    contact_damage: contact_dmg,
+                });
+                // Immediately follow cage setup with a crisp 6-Tendril Whip Salvo
+                let proj_speed = 224.0 + (ctx.wave as f32) * 1.5;
+                let pred =
+                    boss_predict_target(enemy, proj_speed, 0.42, 0.18, perception, skill, ctx);
+                enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
+                let start_rad = ((enemy.t + ABYSS_GAZE_TELEGRAPH) * 32.0).to_radians();
+                enemy.ai.sniper_aim = Vec2::new(start_rad.cos(), start_rad.sin());
+                enemy.ai.sub_state = EnemySubState::AbyssTelegraph;
+                enemy.ai.sub_timer = 0.56;
+            }
+        }
+        EnemySubState::AbyssTelegraph => {
+            if enemy.ai.sub_timer <= 0.0 {
+                let proj_speed = 224.0 + (ctx.wave as f32) * 1.5;
+                let dmg = boss_damage(difficulty, ctx.wave, 6.5, 0.13, 18);
+                let aim = safe_dir(enemy.ai.charge_dir, dir_to);
+                let ring_start_deg = enemy
+                    .ai
+                    .sniper_aim
+                    .y
+                    .atan2(enemy.ai.sniper_aim.x)
+                    .to_degrees();
+                // 6-Tendril staggered whip volley (3 tendrils left + 3 tendrils right with speed stagger)
+                for idx in 0..6 {
+                    let frac = (idx as f32 - 2.5) / 2.5;
+                    let deg = frac * abyss_fan_half_angle(enemy);
+                    let d_shot = aim.rotated_deg(deg);
+                    let spd = proj_speed * (0.86 + 0.12 * ((idx % 3) as f32));
+                    let socket = enemy.pos + d_shot * (enemy.radius * 0.85);
+                    ctx.projectiles.push(
+                        Projectile::new(socket, d_shot * spd, dmg, 2.5, "enemy", "plasma")
+                            .with_source(&enemy.behavior),
+                    );
+                }
+                if phase >= 1 {
+                    fire_ring(
+                        ctx.projectiles,
+                        enemy.pos,
+                        8,
+                        proj_speed * 0.78,
+                        (dmg - 1).max(1),
+                        2.35,
+                        ring_start_deg,
+                        "bullet",
+                        &enemy.behavior,
+                    );
+                }
+                enemy.ai.sub_state = EnemySubState::None;
+                enemy.attack_cd =
+                    rage_cooldown(enemy, boss_cd(difficulty, 1.35, phase, 0.72, persona));
+            }
+        }
+        EnemySubState::AbyssMeteorRain => {
+            enemy.ai.laser_tick -= ctx.dt;
+            if enemy.ai.burst_left > 0 && enemy.ai.laser_tick <= 0.0 {
+                enemy.ai.burst_left -= 1;
+                enemy.ai.laser_tick = match phase {
+                    0 => 0.34,
+                    1 => 0.28,
+                    _ => 0.23,
                 };
-                fire_fan(
-                    ctx.projectiles,
-                    enemy.pos,
-                    a,
-                    n_fan,
-                    24.0,
-                    proj_speed,
-                    dmg + 1,
-                    2.35,
-                    "plasma",
-                    &src,
-                );
+                let (center, rad_bound) = active_cage.unwrap_or((perception.player_pos, 260.0));
+                let m_dmg = boss_damage(difficulty, ctx.wave, 13.0, 0.20, 26);
+                let m_rad = 54.0;
+                // Keep a continuous safe dodge arc around `safe_ang` so every meteor shower is fair!
+                let safe_ang = enemy.ai.sniper_aim.y.atan2(enemy.ai.sniper_aim.x);
+                let idx = enemy.ai.burst_left as f32;
+                let candidate_ang = safe_ang + 0.85 + idx * (TAU / 5.4);
+                let dist_r = if enemy.ai.burst_left % 3 == 0 {
+                    // Pressure player's current spot occasionally to force movement!
+                    (perception.player_pos - center)
+                        .length()
+                        .min(rad_bound - 46.0)
+                } else {
+                    ctx.rng.range_f32(55.0, (rad_bound - 46.0).max(75.0))
+                };
+                let raw_pt = if enemy.ai.burst_left % 3 == 0 {
+                    perception.player_pos + perception.smoothed_vel * 0.22
+                } else {
+                    center + Vec2::new(candidate_ang.cos(), candidate_ang.sin()) * dist_r
+                };
+                let clamped =
+                    clamp_entity_to_map(raw_pt, ctx.room_radius, m_rad * 0.65, ctx.map_type);
+                ctx.boss_meteors.push(BossMeteor {
+                    owner_id: enemy.id,
+                    source: enemy.behavior.clone(),
+                    pos: clamped,
+                    radius: m_rad,
+                    damage: m_dmg,
+                    warn_total: 0.85,
+                    warn_left: 0.85,
+                    color: [175, 130, 255],
+                });
             }
-            fire_ring(
-                ctx.projectiles,
-                enemy.pos,
-                8,
-                proj_speed * 0.78,
-                (dmg - 1).max(1),
-                2.4,
-                ring_start_deg,
-                "bullet",
-                &src,
-            );
-        }
-
-        let beam_len = ctx.room_radius * (DIAMOND_EXTENT_RATIO * 1.5);
-        if phase >= 1 {
-            let lane_half_angle = match (phase, persona) {
-                (1, BossPersona::Aggressive) => 16.0,
-                (1, BossPersona::Cautious) => 24.0,
-                (1, BossPersona::Trickster) => 20.0,
-                (_, BossPersona::Aggressive) => 20.0,
-                (_, BossPersona::Cautious) => 29.0,
-                (_, BossPersona::Trickster) => 24.0,
-            };
-            let lane_shift = if persona == BossPersona::Trickster {
-                if (enemy.t / 3.0).floor() as i32 % 2 == 0 { -7.0 } else { 7.0 }
-            } else {
-                0.0
-            };
-            let offsets = [-lane_half_angle + lane_shift, lane_half_angle + lane_shift];
-            let ldmg = boss_damage(difficulty, ctx.wave, 10.0, 0.2, 24);
-            let thick = if phase == 1 { 7.2 } else { 7.8 };
-            let warn = if phase == 1 { 0.62 } else { 0.58 };
-            for off in offsets {
-                let d2 = aim.rotated_deg(off);
-                ctx.lasers.push(LaserBeam::new(
-                    enemy.pos,
-                    enemy.pos + d2 * beam_len,
-                    ldmg,
-                    thick,
-                    0.12,
-                    warn,
-                    [190, 210, 255],
-                    "enemy",
-                ).with_source(&enemy.behavior));
+            if enemy.ai.sub_timer <= 0.0 {
+                enemy.ai.sub_state = EnemySubState::None;
+                enemy.attack_cd = rage_cooldown(enemy, 0.95);
             }
         }
-
-        let adds_cap = boss_adds_cap(max_enemies, 4);
-        let spawn_chance = if phase == 2 { 0.09 } else { 0.06 };
-        if total_live_enemies + ctx.queued_spawns.len() < adds_cap && ctx.rng.f32() < spawn_chance {
-            let pos = enemy.pos
-                + Vec2::new(
-                    ctx.rng.range_f32(-85.0, 85.0),
-                    ctx.rng.range_f32(-85.0, 85.0),
-                );
-            let add_behavior = if ctx.rng.f32() < 0.6 { "flyer" } else { "ranged" };
-            let id = *ctx.next_id;
-            *ctx.next_id += 1;
-            ctx.queued_spawns.push(make_summoned_enemy(
-                id,
-                pos,
-                add_behavior,
-                ctx.wave,
-                difficulty,
-                ctx.rng,
-            ));
+        EnemySubState::AbyssScissorWindup => {
+            if enemy.ai.sub_timer <= 0.0 {
+                let aim = safe_dir(enemy.ai.charge_dir, dir_to);
+                let beam_len = ctx.room_radius * (DIAMOND_EXTENT_RATIO * 1.55);
+                let ldmg = boss_damage(difficulty, ctx.wave, 11.5, 0.20, 25);
+                let offsets: &[f32] = if phase >= 2 {
+                    &[-26.0, 0.0, 26.0]
+                } else {
+                    &[-20.0, 20.0]
+                };
+                for &off in offsets {
+                    let bdir = aim.rotated_deg(off);
+                    ctx.lasers.push(
+                        LaserBeam::new(
+                            enemy.pos,
+                            enemy.pos + bdir * beam_len,
+                            ldmg,
+                            9.0,
+                            0.16,
+                            0.62,
+                            [190, 215, 255],
+                            "enemy",
+                        )
+                        .with_source(&enemy.behavior),
+                    );
+                }
+                // Drop the Containment Cage after Iris Scissor Sweep for an open-arena punish window!
+                ctx.arena_cages.retain(|c| c.owner_id != enemy.id);
+                enemy.ai.sub_state = EnemySubState::None;
+                enemy.attack_cd =
+                    rage_cooldown(enemy, boss_cd(difficulty, 1.65, phase, 0.95, persona));
+            }
         }
+        _ => {
+            enemy.ai.sub_state = EnemySubState::None;
+        }
+    }
+}
 
-        let base_cd = 1.8 - (ctx.wave as f32) * 0.006;
-        enemy.ai.sub_state = EnemySubState::None;
-        enemy.ai.sub_timer = 0.0;
-        enemy.attack_cd = (rage_cooldown(
-            enemy,
-            boss_cd(difficulty, base_cd, phase, 1.0, persona),
-        ) - ABYSS_GAZE_TELEGRAPH)
-            .max(0.12);
+// ============================================================================
+// WAVE 35 — ORIGIN NEXUS (`boss_womb_core`) — COMPLETE REDESIGN
+// Gimmick: Elden Ring-Style Gimbal Spear Phalanx (hovering crescent arc of 6/9/12
+// crystal spears launched in tight rapid succession!) + Impaling Pulse Stakes + Heartbeat Nova
+// ============================================================================
+fn spawn_nexus_phalanx_arc(
+    enemy: &Enemy,
+    ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    difficulty: &str,
+) {
+    let phase = enemy.ai.phase;
+    let count: usize = match phase {
+        0 => 6,
+        1 => 9,
+        _ => 12,
+    };
+    let cadence = match phase {
+        0 => 0.18,
+        1 => 0.15,
+        _ => 0.13,
+    };
+    let speed = 435.0 + (phase as f32) * 28.0 + (ctx.wave as f32) * 1.4;
+    let dmg = boss_damage(difficulty, ctx.wave, 9.5, 0.16, 22);
+    let to_p = safe_dir(perception.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
+    let base_ang = to_p.y.atan2(to_p.x);
+    let arc_r = enemy.radius + 46.0;
+
+    for i in 0..count {
+        let (ang, order_idx) = if phase >= 2 {
+            // Phase III: Twin Mirrored Dual-Arcs (left 6 + right 6) alternating fire!
+            let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let local = i / 2;
+            let frac = local as f32 / 5.0; // 0..1
+            let a = base_ang + side * (0.35 + frac * 1.45);
+            (a, i)
+        } else if phase == 1 {
+            // Phase II: Outer-to-inner pincer cascade
+            let frac = (i as f32 / (count - 1) as f32) - 0.5;
+            let a = base_ang + frac * 2.15;
+            let dist_from_edge = i.min(count - 1 - i);
+            let ord = dist_from_edge * 2 + usize::from(i >= count / 2);
+            (a, ord)
+        } else {
+            // Phase I: Clean left-to-right crescent sweep
+            let frac = (i as f32 / (count - 1) as f32) - 0.5;
+            let a = base_ang + frac * 1.85;
+            (a, i)
+        };
+        let offset = Vec2::new(ang.cos(), ang.sin()) * arc_r;
+        let sid = *ctx.next_id;
+        *ctx.next_id += 1;
+        ctx.phalanx_spears.push(PhalanxSpear {
+            id: sid,
+            owner_id: enemy.id,
+            source: enemy.behavior.clone(),
+            pos: enemy.pos + offset,
+            dir: to_p,
+            orbit_offset: offset,
+            stage_delay: 0.28 + (order_idx as f32) * cadence,
+            lock_total: 0.24,
+            lock_left: 0.24,
+            speed,
+            damage: dmg,
+            embed_as_stake: false,
+            stake_target: Vec2::ZERO,
+            launched: false,
+            ttl: 2.2,
+        });
     }
 }
 
 fn update_boss_womb_core(
     enemy: &mut Enemy,
     ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    skill: &AiSkill,
     difficulty: &str,
-    max_enemies: usize,
-    total_live_enemies: usize,
 ) {
-    let dvec = ctx.player_pos - enemy.pos;
-    let d = dvec.length();
-    let dir_to = safe_dir(dvec, Vec2::new(1.0, 0.0));
     let phase = enemy.ai.phase;
     let persona = enemy.ai.persona;
+    let dvec = perception.player_pos - enemy.pos;
+    let d = dvec.length();
+    let dir_to = safe_dir(dvec, Vec2::new(1.0, 0.0));
 
-    let base_desired = match phase {
-        0 => 235.0,
-        1 => 218.0,
-        _ => 200.0,
+    let desired = match phase {
+        0 => 245.0,
+        1 => 230.0,
+        _ => 215.0,
     };
-    let desired = base_desired
-        + match persona {
-            BossPersona::Aggressive => -32.0,
-            BossPersona::Cautious => 42.0,
-            BossPersona::Trickster => 0.0,
-        };
-    let wobble = Vec2::new((enemy.t * 1.5).sin(), (enemy.t * 1.9).cos()) * 0.3;
-    let mv = if d > desired + 15.0 {
-        (dir_to * 0.82 + wobble).normalized()
-    } else if d < desired - 15.0 {
-        ((-dir_to) * 0.72 + wobble).normalized()
+    let orbit_pt = if d > desired + 25.0 {
+        perception.player_pos
+    } else if d < desired - 25.0 {
+        enemy.pos - dir_to * 140.0 + perp(dir_to) * 90.0
     } else {
-        (Vec2::new(-dir_to.y, dir_to.x) * 0.82 + wobble).normalized()
+        enemy.pos + perp(dir_to) * 150.0
     };
-    let move_dir = steer_clear_of_obstacles(enemy, mv, ctx.obstacles);
-    enemy.vel = move_dir * (enemy.speed * 0.88);
-    enemy.pos += enemy.vel * ctx.dt;
+    let move_mult = if enemy.ai.sub_state == EnemySubState::NexusPhalanxWindup {
+        0.35
+    } else {
+        0.86
+    };
+    boss_move_toward(enemy, orbit_pt, move_mult, ctx);
 
-    if enemy.ai.sub_state != EnemySubState::WombPulseTelegraph {
+    if enemy.ai.sub_state == EnemySubState::None {
         enemy.attack_cd -= ctx.dt;
         if enemy.attack_cd > 0.0 {
             return;
         }
-        let pulse_r = if phase < 2 { 86.0 } else { 94.0 };
-        let pulse_dmg = boss_damage(difficulty, ctx.wave, 11.5, 0.2, 24);
-        let pulse_pos = match persona {
-            BossPersona::Aggressive => ctx.player_pos,
-            BossPersona::Cautious => enemy.pos + dir_to * 150.0,
-            BossPersona::Trickster => ctx.player_pos + ctx.player_vel * 0.48,
-        };
-        let pulse_pos = clamp_entity_to_map(
-            pulse_pos,
-            ctx.room_radius,
-            pulse_r + 32.0,
-            ctx.map_type,
-        );
-        append_trap_pair_capped(
-            ctx.traps,
-            Trap::new(
-                pulse_pos,
-                pulse_r + 16.0,
-                0,
-                WOMB_PULSE_TELEGRAPH,
-                WOMB_PULSE_TELEGRAPH,
-                "womb_warn",
-            )
-            .with_source(&enemy.behavior),
-            Trap::new(
-                pulse_pos,
-                pulse_r,
-                pulse_dmg,
-                0.9,
-                WOMB_PULSE_TELEGRAPH,
-                "womb_pulse",
-            )
-            .with_source(&enemy.behavior),
-        );
-        let proj_speed = 212.0 + (ctx.wave as f32) * 1.9;
-        enemy.ai.charge_dir = lead_dir(enemy.pos, ctx.player_pos, ctx.player_vel, proj_speed, 0.78);
-        let ring_rate = if phase >= 2 { 30.0 } else { 24.0 };
-        let ring_rad = ((enemy.t + WOMB_PULSE_TELEGRAPH) * ring_rate).to_radians();
-        enemy.ai.sniper_aim = Vec2::new(ring_rad.cos(), ring_rad.sin());
-        enemy.ai.sub_state = EnemySubState::WombPulseTelegraph;
-        enemy.ai.sub_timer = WOMB_PULSE_TELEGRAPH;
+        let step_slot = enemy.ai.gun_idx % 3;
+        enemy.ai.gun_idx += 1;
+
+        if step_slot == 0 {
+            // Move 1: Gimbal Spear Phalanx (Elden Ring-style floating crescent spear cascade!)
+            enemy.ai.charge_dir = dir_to;
+            enemy.ai.sub_state = EnemySubState::NexusPhalanxWindup;
+            enemy.ai.sub_timer = 0.55;
+        } else if step_slot == 1 {
+            // Move 2: Impaling Pulse Stakes (fan of spears embedding as chain-detonating stakes!)
+            let pred = boss_predict_target(enemy, 380.0, 0.45, 0.15, perception, skill, ctx);
+            enemy.ai.move_target = pred;
+            enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
+            enemy.ai.sub_state = EnemySubState::NexusStakesWindup;
+            enemy.ai.sub_timer = 0.62;
+        } else {
+            // Move 3: Heartbeat Nova (paired womb_warn/womb_pulse floor zones + star orbs)
+            let crosswise_speed = perception.smoothed_vel.dot(dir_to.perp());
+            let split = phase >= 2 && crosswise_speed.abs() > 60.0;
+            let pulse_r = if split {
+                62.0
+            } else if phase < 2 {
+                88.0
+            } else {
+                98.0
+            };
+            let pulse_dmg = boss_damage(difficulty, ctx.wave, 12.0, 0.2, 26);
+            let pred = boss_predict_target(enemy, 230.0, 0.45, 0.15, perception, skill, ctx);
+            let pulse_pos = match persona {
+                BossPersona::Aggressive => perception.player_pos,
+                BossPersona::Cautious => enemy.pos + dir_to * 150.0,
+                BossPersona::Trickster => pred,
+            };
+            let lateral = dir_to.perp();
+            let (offsets, count) = if split {
+                ([-78.0, 78.0], 2)
+            } else {
+                ([0.0, 0.0], 1)
+            };
+            let mut last_center: Option<Vec2> = None;
+            for offset in offsets.into_iter().take(count) {
+                let center = clamp_entity_to_map(
+                    pulse_pos + lateral * offset,
+                    ctx.room_radius,
+                    pulse_r + 28.0,
+                    ctx.map_type,
+                );
+                if last_center.is_some_and(|first| (center - first).length() < pulse_r * 2.1) {
+                    continue;
+                }
+                if !append_trap_pair_capped(
+                    ctx.traps,
+                    Trap::new(
+                        center,
+                        pulse_r + 16.0,
+                        0,
+                        WOMB_PULSE_TELEGRAPH,
+                        WOMB_PULSE_TELEGRAPH,
+                        "womb_warn",
+                    )
+                    .with_source(&enemy.behavior),
+                    Trap::new(
+                        center,
+                        pulse_r,
+                        pulse_dmg,
+                        0.9,
+                        WOMB_PULSE_TELEGRAPH,
+                        "womb_pulse",
+                    )
+                    .with_source(&enemy.behavior),
+                ) {
+                    break;
+                }
+                last_center = Some(center);
+            }
+            enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
+            let ring_rad = ((enemy.t + WOMB_PULSE_TELEGRAPH) * 28.0).to_radians();
+            enemy.ai.sniper_aim = Vec2::new(ring_rad.cos(), ring_rad.sin());
+            enemy.ai.sub_state = EnemySubState::WombPulseTelegraph;
+            enemy.ai.sub_timer = WOMB_PULSE_TELEGRAPH;
+        }
         return;
     }
 
     enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
-    if enemy.ai.sub_timer > 0.0 {
-        return;
-    }
 
-    {
-        let proj_speed = 212.0 + (ctx.wave as f32) * 1.9;
-        let dmg = boss_damage(difficulty, ctx.wave, 6.0, 0.15, 18);
-        let aim = safe_dir(enemy.ai.charge_dir, dir_to);
-        let ring_start_deg = enemy.ai.sniper_aim.y.atan2(enemy.ai.sniper_aim.x).to_degrees();
-        let gun = cycle_gun(enemy, &["spread", "bullet", "plasma"]).to_string();
-        let src = enemy.behavior.clone();
-
-        if phase == 0 {
-            fire_fan(
-                ctx.projectiles,
-                enemy.pos,
-                aim,
-                rage_volley(enemy, 5),
-                68.0,
-                proj_speed,
-                dmg,
-                2.6,
-                &gun,
-                &src,
-            );
-        } else if phase == 1 {
-            fire_fan(
-                ctx.projectiles,
-                enemy.pos,
-                aim,
-                rage_volley(enemy, 7),
-                82.0,
-                proj_speed,
-                dmg + 1,
-                2.65,
-                &gun,
-                &src,
-            );
-            fire_ring(
-                ctx.projectiles,
-                enemy.pos,
-                7,
-                proj_speed * 0.8,
-                (dmg - 1).max(1),
-                2.5,
-                ring_start_deg,
-                "bullet",
-                &src,
-            );
-        } else {
-            fire_fan(
-                ctx.projectiles,
-                enemy.pos,
-                aim,
-                rage_volley(enemy, 7),
-                86.0,
-                proj_speed,
-                dmg + 1,
-                2.5,
-                &gun,
-                &src,
-            );
-            fire_fan(
-                ctx.projectiles,
-                enemy.pos,
-                perp(aim),
-                4,
-                34.0,
-                proj_speed * 0.9,
-                dmg,
-                2.35,
-                "spread",
-                &src,
-            );
-            fire_ring(
-                ctx.projectiles,
-                enemy.pos,
-                6,
-                proj_speed * 0.78,
-                (dmg - 1).max(1),
-                2.35,
-                ring_start_deg,
-                "plasma",
-                &src,
-            );
-        }
-
-        let adds_cap = boss_adds_cap(max_enemies, 3);
-        let cur_len = total_live_enemies + ctx.queued_spawns.len();
-        if cur_len < adds_cap {
-            let summon_n = if phase <= 1 {
-                1
-            } else if ctx.rng.f32() < 0.5 {
-                2
-            } else {
-                1
-            };
-            for _ in 0..summon_n {
-                if total_live_enemies + ctx.queued_spawns.len() >= adds_cap {
-                    break;
-                }
-                let pos = enemy.pos
-                    + Vec2::new(
-                        ctx.rng.range_f32(-70.0, 70.0),
-                        ctx.rng.range_f32(-70.0, 70.0),
-                    );
-                let add_b = if ctx.rng.f32() < 0.7 { "swarm" } else { "charger" };
-                let id = *ctx.next_id;
-                *ctx.next_id += 1;
-                ctx.queued_spawns.push(make_summoned_enemy(
-                    id,
-                    pos,
-                    add_b,
-                    ctx.wave,
-                    difficulty,
-                    ctx.rng,
-                ));
+    match enemy.ai.sub_state {
+        EnemySubState::NexusPhalanxWindup => {
+            if enemy.ai.sub_timer <= 0.0 {
+                spawn_nexus_phalanx_arc(enemy, ctx, perception, difficulty);
+                enemy.ai.sub_state = EnemySubState::NexusPhalanxCascade;
+                enemy.ai.sub_timer = match phase {
+                    0 => 1.55,
+                    1 => 1.80,
+                    _ => 2.05,
+                };
             }
         }
-
-        enemy.ai.sub_state = EnemySubState::None;
-        enemy.ai.sub_timer = 0.0;
-        let base_cd = 2.25 - (ctx.wave as f32) * 0.007;
-        enemy.attack_cd = (rage_cooldown(
-            enemy,
-            boss_cd(difficulty, base_cd, phase, 1.15, persona),
-        ) - WOMB_PULSE_TELEGRAPH)
-            .max(0.12);
+        EnemySubState::NexusPhalanxCascade => {
+            let still_staged = ctx
+                .phalanx_spears
+                .iter()
+                .any(|s| s.owner_id == enemy.id && !s.launched);
+            if enemy.ai.sub_timer <= 0.0 && !still_staged {
+                enemy.ai.sub_state = EnemySubState::None;
+                enemy.attack_cd =
+                    rage_cooldown(enemy, boss_cd(difficulty, 1.35, phase, 0.85, persona));
+            }
+        }
+        EnemySubState::NexusStakesWindup => {
+            if enemy.ai.sub_timer <= 0.0 {
+                let count: usize = (3 + phase).min(5) as usize;
+                let aim = safe_dir(enemy.ai.charge_dir, dir_to);
+                let lat = perp(aim);
+                let base_target = enemy.ai.move_target;
+                let dmg = boss_damage(difficulty, ctx.wave, 11.5, 0.18, 25);
+                for i in 0..count {
+                    let centered = i as f32 - (count - 1) as f32 * 0.5;
+                    let stake_pt = clamp_entity_to_map(
+                        base_target + lat * (centered * 68.0),
+                        ctx.room_radius,
+                        32.0,
+                        ctx.map_type,
+                    );
+                    let sdir = safe_dir(stake_pt - enemy.pos, aim);
+                    let sid = *ctx.next_id;
+                    *ctx.next_id += 1;
+                    ctx.phalanx_spears.push(PhalanxSpear {
+                        id: sid,
+                        owner_id: enemy.id,
+                        source: enemy.behavior.clone(),
+                        pos: enemy.pos + sdir * (enemy.radius + 14.0),
+                        dir: sdir,
+                        orbit_offset: sdir * (enemy.radius + 14.0),
+                        stage_delay: (i as f32) * 0.10,
+                        lock_total: 0.22,
+                        lock_left: 0.22,
+                        speed: 410.0,
+                        damage: dmg,
+                        embed_as_stake: true,
+                        stake_target: stake_pt,
+                        launched: false,
+                        ttl: 1.8,
+                    });
+                }
+                enemy.ai.sub_state = EnemySubState::None;
+                enemy.attack_cd =
+                    rage_cooldown(enemy, boss_cd(difficulty, 1.55, phase, 0.90, persona));
+            }
+        }
+        EnemySubState::WombPulseTelegraph => {
+            if enemy.ai.sub_timer <= 0.0 {
+                let proj_speed = 216.0 + (ctx.wave as f32) * 1.8;
+                let dmg = boss_damage(difficulty, ctx.wave, 6.5, 0.15, 19);
+                let aim = safe_dir(enemy.ai.charge_dir, dir_to);
+                let ring_start_deg = enemy
+                    .ai
+                    .sniper_aim
+                    .y
+                    .atan2(enemy.ai.sniper_aim.x)
+                    .to_degrees();
+                let src = enemy.behavior.clone();
+                fire_fan(
+                    ctx.projectiles,
+                    enemy.pos,
+                    aim,
+                    rage_volley(enemy, 5 + phase),
+                    72.0,
+                    proj_speed,
+                    dmg,
+                    2.55,
+                    "plasma",
+                    &src,
+                );
+                fire_ring(
+                    ctx.projectiles,
+                    enemy.pos,
+                    6 + phase * 2,
+                    proj_speed * 0.80,
+                    (dmg - 1).max(1),
+                    2.45,
+                    ring_start_deg,
+                    "bullet",
+                    &src,
+                );
+                enemy.ai.sub_state = EnemySubState::None;
+                enemy.ai.sub_timer = 0.0;
+                // Brief rib-cage open punish window after Heartbeat Nova!
+                enemy.attack_cd =
+                    rage_cooldown(enemy, boss_cd(difficulty, 1.65, phase, 1.0, persona));
+            }
+        }
+        _ => {
+            enemy.ai.sub_state = EnemySubState::None;
+        }
     }
 }
 
-/// The Eclipse Archon changes its orbit before every cast, then fires radial volleys with a
-/// deliberate opening aimed at the player. The opening is wide enough to read and use, while
-/// later phases shift it between volleys so staying still is never the answer.
+// ============================================================================
+// WAVE 40 — ECLIPSE ARCHON (`boss_eclipse_archon`) — COMPLETE REDESIGN
+// Gimmick: Totality Eclipse (Solar Corona / Black-Hole Gravity Pull + Rotating Safe-Corona Arc)
+// + 8-Lance Boomerang Star + Fixed Shifting/Reversing Safe-Wedge Volleys + Corona Cross-Flares
+// ============================================================================
 fn update_boss_eclipse_archon(
     enemy: &mut Enemy,
     ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    skill: &AiSkill,
     difficulty: &str,
 ) {
     let phase = enemy.ai.phase;
@@ -1692,76 +2617,234 @@ fn update_boss_eclipse_archon(
         enemy.ai.sub_state = EnemySubState::EclipseOrbit;
     }
 
+    let to_player = perception.player_pos - enemy.pos;
+    let distance = to_player.length();
+    let toward = safe_dir(to_player, Vec2::new(1.0, 0.0));
+    let orbit_side = match persona {
+        BossPersona::Cautious => -1.0,
+        BossPersona::Trickster => {
+            if (enemy.t / 4.0).floor() as i32 % 2 == 0 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        BossPersona::Aggressive => 1.0,
+    };
+
     match enemy.ai.sub_state {
         EnemySubState::EclipseOrbit => {
-            let to_player = ctx.player_pos - enemy.pos;
-            let distance = to_player.length();
-            let toward = safe_dir(to_player, Vec2::new(1.0, 0.0));
             let desired = match phase {
-                0 => 315.0,
-                1 => 280.0,
+                0 => 305.0,
+                1 => 275.0,
                 _ => 245.0,
             };
-            let radial = if distance > desired + 28.0 {
-                toward * 0.85
+            let orbit_pt = if distance > desired + 28.0 {
+                perception.player_pos
             } else if distance < desired - 28.0 {
-                toward * -0.75
+                enemy.pos - toward * 140.0 + perp(toward) * (orbit_side * 100.0)
             } else {
-                Vec2::ZERO
+                enemy.pos + perp(toward) * (orbit_side * 165.0)
             };
-            let side = match persona {
-                BossPersona::Aggressive => 1.0,
-                BossPersona::Cautious => -1.0,
-                BossPersona::Trickster => {
-                    if (enemy.t / 4.0).floor() as i32 % 2 == 0 { 1.0 } else { -1.0 }
-                }
-            };
-            let orbit = toward.perp() * side;
-            let move_dir = steer_clear_of_obstacles(
-                enemy,
-                safe_dir(radial + orbit * 0.72, orbit),
-                ctx.obstacles,
-            );
-            enemy.vel = move_dir * (enemy.speed * 0.95);
-            enemy.pos += enemy.vel * ctx.dt;
-            enemy.pos = clamp_entity_to_map(enemy.pos, ctx.room_radius, 34.0, ctx.map_type);
+            boss_move_toward(enemy, orbit_pt, 0.96, ctx);
 
             enemy.attack_cd -= ctx.dt;
             if enemy.attack_cd <= 0.0 {
                 enemy.vel = Vec2::ZERO;
+                let move_slot = enemy.ai.gun_idx % 3;
+                enemy.ai.gun_idx += 1;
+
+                if move_slot == 0 {
+                    // Move 1: 8-Lance Boomerang Star (Corona Form)
+                    enemy.ai.charge_dir = toward;
+                    enemy.ai.sub_state = EnemySubState::EclipseLanceWindup;
+                    enemy.ai.sub_timer = 0.58;
+                } else if move_slot == 1 {
+                    // Move 2: Totality Eclipse (Black-Hole Gravity Pull + Rotating Safe-Corona Arc + Cross-Flares)
+                    enemy.ai.charge_dir = toward;
+                    enemy.ai.sub_state = EnemySubState::EclipseTotalityWindup;
+                    enemy.ai.sub_timer = 0.72;
+                } else {
+                    // Move 3: Shifting / Reversing Safe-Wedge Eclipse Volleys
+                    enemy.ai.sub_state = EnemySubState::EclipseCharge;
+                    enemy.ai.sub_timer = if enemy.ai.rage { 0.65 } else { 0.88 };
+                    enemy.ai.charge_dir = toward;
+                    let lateral_speed = perception.smoothed_vel.dot(toward.perp());
+                    enemy.ai.volley_mode = if phase >= 2 && lateral_speed.abs() < 52.0 {
+                        2
+                    } else if phase >= 1 && lateral_speed < -52.0 {
+                        1
+                    } else if phase >= 1 && lateral_speed > 52.0 {
+                        3
+                    } else {
+                        0
+                    };
+                    enemy.ai.burst_left = 0;
+                }
+            }
+        }
+        EnemySubState::EclipseLanceWindup => {
+            enemy.vel = Vec2::ZERO;
+            enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
+            if enemy.ai.sub_timer <= 0.0 {
+                // Launch all 8 crown lances outward -> apex pause -> return slice through Event Horizon!
+                let base_ang = enemy.ai.charge_dir.y.atan2(enemy.ai.charge_dir.x);
+                let lance_speed = 340.0 + phase as f32 * 26.0;
+                let dmg = boss_damage(difficulty, ctx.wave, 10.0, 0.16, 22);
+                for i in 0..8 {
+                    let ang = base_ang + (i as f32) * (TAU / 8.0);
+                    let dir = Vec2::new(ang.cos(), ang.sin());
+                    let mut lance = Projectile::new(
+                        enemy.pos + dir * (enemy.radius + 10.0),
+                        dir * lance_speed,
+                        dmg,
+                        2.55,
+                        "enemy",
+                        "boomerang_lance",
+                    )
+                    .with_source(&enemy.behavior);
+                    lance.boomerang_stage = 0;
+                    lance.boomerang_timer = 0.72;
+                    lance.boomerang_owner_id = enemy.id;
+                    lance.boomerang_speed = lance_speed;
+                    ctx.projectiles.push(lance);
+                }
+                // Follow with a tight led Corona plasma burst while lances fly out
+                let pred = boss_predict_target(enemy, 225.0, 0.42, 0.15, perception, skill, ctx);
+                let aim = safe_dir(pred - enemy.pos, toward);
+                fire_fan(
+                    ctx.projectiles,
+                    enemy.pos,
+                    aim,
+                    rage_volley(enemy, 3 + phase),
+                    40.0,
+                    225.0,
+                    boss_damage(difficulty, ctx.wave, 6.0, 0.12, 16),
+                    2.2,
+                    "plasma",
+                    &enemy.behavior,
+                );
+                // Sideways drift so the returning lance convergence shifts dynamically!
+                let drift_pt = clamp_entity_to_map(
+                    enemy.pos + perp(toward) * (orbit_side * 165.0),
+                    ctx.room_radius,
+                    36.0,
+                    ctx.map_type,
+                );
+                enemy.ai.move_target = drift_pt;
+                enemy.ai.sub_state = EnemySubState::EclipseEscape;
+                enemy.ai.sub_timer = 0.95;
+            }
+        }
+        EnemySubState::EclipseTotalityWindup => {
+            enemy.vel = Vec2::ZERO;
+            enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
+            if enemy.ai.sub_timer <= 0.0 {
+                let start_ang = toward.y.atan2(toward.x);
+                let pull = match phase {
+                    0 => 68.0,
+                    1 => 76.0,
+                    _ => 84.0,
+                };
+                let ang_vel = orbit_side * (0.52 + phase as f32 * 0.10);
+                let duration = 3.6 + phase as f32 * 0.55;
+                ctx.gravity_fields.retain(|g| g.owner_id != enemy.id);
+                ctx.gravity_fields.push(GravityField {
+                    owner_id: enemy.id,
+                    source: enemy.behavior.clone(),
+                    center: enemy.pos,
+                    pull_strength: pull,
+                    safe_angle_rad: start_ang,
+                    safe_half_arc_rad: 0.64,
+                    angular_vel_rad_s: ang_vel,
+                    warn_total: 0.95,
+                    warn_left: 0.95,
+                    ttl: duration,
+                    outer_damage: boss_damage(difficulty, ctx.wave, 9.0, 0.14, 19),
+                    pulse_cd: 0.45,
+                });
+                enemy.ai.sub_state = EnemySubState::EclipseTotalityActive;
+                enemy.ai.sub_timer = duration;
+                enemy.ai.laser_tick = 0.85;
+            }
+        }
+        EnemySubState::EclipseTotalityActive => {
+            enemy.vel = Vec2::ZERO;
+            enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
+            enemy.ai.laser_tick -= ctx.dt;
+            if enemy.ai.laser_tick <= 0.0 {
+                enemy.ai.laser_tick = rage_cooldown(enemy, 1.35);
+                // Fire twin opposite-side Corona Cross-Flares orthogonal to the safe wedge!
+                let safe_ang = ctx
+                    .gravity_fields
+                    .iter()
+                    .find(|g| g.owner_id == enemy.id)
+                    .map(|g| g.safe_angle_rad)
+                    .unwrap_or_else(|| toward.y.atan2(toward.x));
+                let flare_ang = safe_ang + PI * 0.5;
+                let fdir = Vec2::new(flare_ang.cos(), flare_ang.sin());
+                let span = ctx.room_radius * 2.0;
+                let ldmg = boss_damage(difficulty, ctx.wave, 11.0, 0.18, 24);
+                ctx.lasers.push(
+                    LaserBeam::new(
+                        enemy.pos - fdir * span,
+                        enemy.pos + fdir * span,
+                        ldmg,
+                        9.5,
+                        0.16,
+                        0.72,
+                        [115, 245, 225],
+                        "enemy",
+                    )
+                    .with_source(&enemy.behavior),
+                );
+            }
+            if enemy.ai.sub_timer <= 0.0 {
+                // Close Totality with an Event Horizon Nova ring + transition into Safe-Wedge Volleys!
+                let nova_dmg = boss_damage(difficulty, ctx.wave, 12.0, 0.18, 25);
+                append_trap_pair_capped(
+                    ctx.traps,
+                    Trap::new(enemy.pos, 145.0, 0, 0.72, 0.72, "slam_warn")
+                        .with_source(&enemy.behavior),
+                    Trap::new(enemy.pos, 145.0, nova_dmg, 1.05, 0.72, "slam")
+                        .with_source(&enemy.behavior),
+                );
+                ctx.gravity_fields.retain(|g| g.owner_id != enemy.id);
                 enemy.ai.sub_state = EnemySubState::EclipseCharge;
-                enemy.ai.sub_timer = if enemy.ai.rage { 0.68 } else { 0.92 };
+                enemy.ai.sub_timer = 0.72;
                 enemy.ai.charge_dir = toward;
-                enemy.ai.gun_idx = 0;
+                enemy.ai.volley_mode = if phase >= 2 { 2 } else { 1 };
+                enemy.ai.burst_left = 0;
             }
         }
         EnemySubState::EclipseCharge => {
-            let to_player = ctx.player_pos - enemy.pos;
-            // The charge heading is frozen on entry; only the model and its
-            // floor cue move during preparation, so walking away can escape it.
-            let toward = safe_dir(enemy.ai.charge_dir, safe_dir(to_player, Vec2::new(1.0, 0.0)));
-            let drift = toward.perp() * if enemy.ai.persona == BossPersona::Cautious { -1.0 } else { 1.0 };
+            let locked = safe_dir(enemy.ai.charge_dir, toward);
+            let drift = locked.perp() * orbit_side;
             let move_dir = steer_clear_of_obstacles(enemy, drift, ctx.obstacles);
             enemy.vel = move_dir * (enemy.speed * 0.2);
-            enemy.pos += enemy.vel * ctx.dt;
-            enemy.pos = clamp_entity_to_map(enemy.pos, ctx.room_radius, 34.0, ctx.map_type);
+            enemy.pos = clamp_entity_to_map(
+                enemy.pos + enemy.vel * ctx.dt,
+                ctx.room_radius,
+                34.0,
+                ctx.map_type,
+            );
             enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
             if enemy.ai.sub_timer <= 0.0 {
                 enemy.vel = Vec2::ZERO;
                 enemy.ai.sub_state = EnemySubState::EclipseBurst;
                 enemy.ai.sub_timer = 0.0;
-                enemy.ai.gun_idx = 0;
+                enemy.ai.burst_left = 0;
             }
         }
         EnemySubState::EclipseBurst => {
             enemy.vel = Vec2::ZERO;
             enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
-            let volley_count = 1 + phase;
-            if enemy.ai.gun_idx < volley_count as usize && enemy.ai.sub_timer <= 0.0 {
-                let volley = enemy.ai.gun_idx as i32;
+            let volley_count = 2 + phase; // 2 (P1) / 3 (P2) / 4 (P3)
+            if enemy.ai.burst_left < volley_count && enemy.ai.sub_timer <= 0.0 {
+                let volley = enemy.ai.burst_left;
                 let count = rage_volley(enemy, 10 + phase * 2).max(3);
-                let speed = 164.0 + (ctx.wave as f32) * 1.15 + (phase as f32) * 16.0;
-                let damage = boss_damage(difficulty, ctx.wave, 5.0, 0.11, 15);
+                let speed = 172.0 + (ctx.wave as f32) * 1.15 + (phase as f32) * 16.0;
+                let damage = boss_damage(difficulty, ctx.wave, 5.5, 0.11, 16);
                 let safe_angle = eclipse_safe_angle(enemy, volley);
                 let gap_half_width = ECLIPSE_GAP_HALF_WIDTH;
                 let start_angle = enemy.seed + volley as f32 * (TAU / (count as f32 * 2.0));
@@ -1786,34 +2869,40 @@ fn update_boss_eclipse_archon(
                     );
                 }
 
-                enemy.ai.gun_idx += 1;
-                enemy.ai.sub_timer = if enemy.ai.rage { 0.27 } else { 0.36 };
-            } else if enemy.ai.gun_idx >= volley_count as usize && enemy.ai.sub_timer <= 0.0 {
-                let to_player = safe_dir(ctx.player_pos - enemy.pos, enemy.ai.charge_dir);
-                let side = to_player.perp()
-                    * if enemy.ai.persona == BossPersona::Cautious { -1.0 } else { 1.0 };
-                let escape = enemy.pos - to_player * 150.0 + side * 120.0;
-                enemy.ai.move_target = clamp_entity_to_map(escape, ctx.room_radius, 36.0, ctx.map_type);
+                enemy.ai.burst_left += 1;
+                enemy.ai.sub_timer = if enemy.ai.volley_mode == 2 {
+                    if volley == 0 {
+                        0.46
+                    } else {
+                        0.34
+                    }
+                } else if enemy.ai.rage {
+                    0.28
+                } else {
+                    0.36
+                };
+            } else if enemy.ai.burst_left >= volley_count && enemy.ai.sub_timer <= 0.0 {
+                let side = toward.perp() * orbit_side;
+                let escape = enemy.pos - toward * 150.0 + side * 120.0;
+                enemy.ai.move_target =
+                    clamp_entity_to_map(escape, ctx.room_radius, 36.0, ctx.map_type);
                 enemy.ai.sub_state = EnemySubState::EclipseEscape;
                 enemy.ai.sub_timer = 0.58;
             }
         }
         EnemySubState::EclipseEscape => {
-            let toward = safe_dir(enemy.ai.move_target - enemy.pos, enemy.ai.charge_dir * -1.0);
-            let move_dir = steer_clear_of_obstacles(enemy, toward, ctx.obstacles);
-            enemy.vel = move_dir * (enemy.speed * 1.75);
-            enemy.pos += enemy.vel * ctx.dt;
-            enemy.pos = clamp_entity_to_map(enemy.pos, ctx.room_radius, 34.0, ctx.map_type);
+            boss_move_toward(enemy, enemy.ai.move_target, 1.75, ctx);
             enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
-            if (enemy.ai.move_target - enemy.pos).length() < 22.0 || enemy.ai.sub_timer <= 0.0 {
+            if (enemy.ai.move_target - enemy.pos).length() < 24.0 || enemy.ai.sub_timer <= 0.0 {
                 enemy.vel = Vec2::ZERO;
                 enemy.ai.sub_state = EnemySubState::EclipseOrbit;
                 let base_cd = match phase {
-                    0 => 2.85,
-                    1 => 2.5,
-                    _ => 2.2,
+                    0 => 2.15,
+                    1 => 1.85,
+                    _ => 1.55,
                 };
-                enemy.attack_cd = rage_cooldown(enemy, boss_cd(difficulty, base_cd, phase, 1.45, persona));
+                enemy.attack_cd =
+                    rage_cooldown(enemy, boss_cd(difficulty, base_cd, phase, 1.05, persona));
             }
         }
         _ => {}

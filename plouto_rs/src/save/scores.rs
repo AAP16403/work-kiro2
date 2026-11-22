@@ -178,8 +178,7 @@ pub fn submit_score(
 
     // Tag the newly inserted entry via an index wrapper so equal scores sort strictly after older ones
     // (preserving Python's list.sort reverse=True tie-breaking semantics) while locating it accurately.
-    let mut tagged: Vec<(bool, HighScoreEntry)> =
-        entries.drain(..).map(|e| (false, e)).collect();
+    let mut tagged: Vec<(bool, HighScoreEntry)> = entries.drain(..).map(|e| (false, e)).collect();
     tagged.push((
         true,
         HighScoreEntry {

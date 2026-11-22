@@ -27,13 +27,28 @@ const WING_HALF_DEPTH: f32 = 3.6;
 const WING_HINGE: (f32, f32, f32) = (-1.5, 12.0, 20.0);
 const WING_SPREAD_SCALE: f32 = 1.20;
 const WING_OUTLINE: [(f32, f32); 17] = [
-    (12.0, 20.0), (20.0, 37.0), (39.0, 50.0), (56.0, 52.0), (67.0, 44.0), (56.0, 38.0), (63.0, 30.0),
-    (57.0, 19.0), (56.0, 7.0), (50.0, -8.0), (44.0, -23.0), (39.0, -38.0), (36.0, -53.0), (32.0, -40.0),
-    (30.0, -18.0), (24.0, -2.0), (17.0, 10.0),
+    (12.0, 20.0),
+    (20.0, 37.0),
+    (39.0, 50.0),
+    (56.0, 52.0),
+    (67.0, 44.0),
+    (56.0, 38.0),
+    (63.0, 30.0),
+    (57.0, 19.0),
+    (56.0, 7.0),
+    (50.0, -8.0),
+    (44.0, -23.0),
+    (39.0, -38.0),
+    (36.0, -53.0),
+    (32.0, -40.0),
+    (30.0, -18.0),
+    (24.0, -2.0),
+    (17.0, 10.0),
 ];
 
 // Legs: (root x, root z, foot span). Feet reach ~0.65 of the wing-tip half-span.
-const LEG_PAIRS: [(f32, f32, f32); 3] = [(-2.0, 5.0, 36.0), (-7.0, -9.0, 46.0), (-13.0, -22.0, 40.0)];
+const LEG_PAIRS: [(f32, f32, f32); 3] =
+    [(-2.0, 5.0, 36.0), (-7.0, -9.0, 46.0), (-13.0, -22.0, 40.0)];
 
 // Heart core, eyes and socket scale, shared by the static sculpt and the telegraph swell.
 const CORE_CENTER: V3 = V3::new(18.4, 0.0, 12.3);
@@ -44,13 +59,37 @@ const EYE_Z: f32 = 31.0;
 const EYE_RADII: V3 = V3::new(1.1, 1.5, 1.7);
 
 const HEART: [(f32, f32); 12] = [
-    (0.0, 18.0), (5.5, 22.0), (10.0, 20.0), (13.0, 15.0), (12.0, 10.0), (8.0, 5.0),
-    (0.0, -3.5), (-8.0, 5.0), (-12.0, 10.0), (-13.0, 15.0), (-10.0, 20.0), (-5.5, 22.0),
+    (0.0, 18.0),
+    (5.5, 22.0),
+    (10.0, 20.0),
+    (13.0, 15.0),
+    (12.0, 10.0),
+    (8.0, 5.0),
+    (0.0, -3.5),
+    (-8.0, 5.0),
+    (-12.0, 10.0),
+    (-13.0, 15.0),
+    (-10.0, 20.0),
+    (-5.5, 22.0),
 ];
 const MASK: [(f32, f32); 8] = [
-    (0.0, 38.5), (5.6, 35.5), (7.0, 30.0), (4.4, 25.0), (0.0, 21.8), (-4.4, 25.0), (-7.0, 30.0), (-5.6, 35.5),
+    (0.0, 38.5),
+    (5.6, 35.5),
+    (7.0, 30.0),
+    (4.4, 25.0),
+    (0.0, 21.8),
+    (-4.4, 25.0),
+    (-7.0, 30.0),
+    (-5.6, 35.5),
 ];
-const JAW: [(f32, f32); 6] = [(0.0, 28.0), (4.3, 26.0), (4.0, 22.0), (0.0, 17.5), (-4.0, 22.0), (-4.3, 26.0)];
+const JAW: [(f32, f32); 6] = [
+    (0.0, 28.0),
+    (4.3, 26.0),
+    (4.0, 22.0),
+    (0.0, 17.5),
+    (-4.0, 22.0),
+    (-4.3, 26.0),
+];
 
 /// Belly plates as forward domes: (z, half width, half height, rim x, tip x, rib x).
 const BELLY: [(f32, f32, f32, f32, f32, f32); 4] = [
@@ -62,26 +101,90 @@ const BELLY: [(f32, f32, f32, f32, f32, f32); 4] = [
 
 pub(crate) fn build_mesh() -> Mesh {
     let mut mesh = Mesh::default();
-    mesh.ellipsoid(V3::new(-2.0, 0.0, -10.0), V3::new(18.5, 15.0, 27.0), 20, 14, Material::Shell);
-    mesh.ellipsoid(V3::new(-4.5, 0.0, -25.0), V3::new(13.5, 14.5, 16.0), 18, 12, Material::Dark);
-    mesh.ellipsoid(V3::new(1.5, 0.0, 11.0), V3::new(12.5, 11.0, 17.0), 18, 12, Material::ShellLight);
-    mesh.ellipsoid(V3::new(2.0, 0.0, 19.5), V3::new(12.5, 10.5, 6.2), 16, 10, Material::Shell);
-    mesh.ellipsoid(V3::new(7.0, 0.0, 29.0), V3::new(9.5, 7.4, 10.0), 16, 11, Material::Dark);
+    mesh.ellipsoid(
+        V3::new(-2.0, 0.0, -10.0),
+        V3::new(18.5, 15.0, 27.0),
+        20,
+        14,
+        Material::Shell,
+    );
+    mesh.ellipsoid(
+        V3::new(-4.5, 0.0, -25.0),
+        V3::new(13.5, 14.5, 16.0),
+        18,
+        12,
+        Material::Dark,
+    );
+    mesh.ellipsoid(
+        V3::new(1.5, 0.0, 11.0),
+        V3::new(12.5, 11.0, 17.0),
+        18,
+        12,
+        Material::ShellLight,
+    );
+    mesh.ellipsoid(
+        V3::new(2.0, 0.0, 19.5),
+        V3::new(12.5, 10.5, 6.2),
+        16,
+        10,
+        Material::Shell,
+    );
+    mesh.ellipsoid(
+        V3::new(7.0, 0.0, 29.0),
+        V3::new(9.5, 7.4, 10.0),
+        16,
+        11,
+        Material::Dark,
+    );
 
     // Belly plates: domes that stand proud of the abdomen, each with a gold rib.
     for (i, &(z, hw, hh, rim_x, tip_x, rib_x)) in BELLY.iter().enumerate() {
-        let material = if i % 2 == 0 { Material::ShellLight } else { Material::Shell };
-        append_ellipsoid_cap_x(&mut mesh, V3::new(rim_x, 0.0, z), V3::new(tip_x - rim_x, hw, hh), 14, 6, material);
+        let material = if i % 2 == 0 {
+            Material::ShellLight
+        } else {
+            Material::Shell
+        };
+        append_ellipsoid_cap_x(
+            &mut mesh,
+            V3::new(rim_x, 0.0, z),
+            V3::new(tip_x - rim_x, hw, hh),
+            14,
+            6,
+            material,
+        );
         for side in [-1.0_f32, 1.0] {
             let rib_top = V3::new(rib_x, side * hw * 0.72, z + hh * 0.35);
-            tapered_rod(&mut mesh, rib_top, V3::new(rib_x, 0.0, z - hh * 0.62), 1.15, 0.35, 7, Material::Accent);
+            tapered_rod(
+                &mut mesh,
+                rib_top,
+                V3::new(rib_x, 0.0, z - hh * 0.62),
+                1.15,
+                0.35,
+                7,
+                Material::Accent,
+            );
         }
     }
 
     // Heart cuirass and glowing core.
-    mesh.torus(V3::new(13.0, 0.0, 10.0), 8.6, 1.4, 16, 6, 0, Material::Accent);
+    mesh.torus(
+        V3::new(13.0, 0.0, 10.0),
+        8.6,
+        1.4,
+        16,
+        6,
+        0,
+        Material::Accent,
+    );
     let heart_start = mesh.faces.len();
-    extruded_yz_plate(&mut mesh, &HEART, 14.0, 17.6, Material::Glow, Material::Accent);
+    extruded_yz_plate(
+        &mut mesh,
+        &HEART,
+        14.0,
+        17.6,
+        Material::Glow,
+        Material::Accent,
+    );
     mesh.ellipsoid(CORE_CENTER, CORE_RADII, 12, 8, Material::Core);
     mesh.with_bias(heart_start, -3.5);
 
@@ -89,37 +192,149 @@ pub(crate) fn build_mesh() -> Mesh {
     for side in [-1.0_f32, 1.0] {
         for (y, z, root_z) in [(side * 15.5, 18.0, 15.0), (side * 19.0, 1.0, 8.0)] {
             let socket = V3::new(7.0, y * 0.82, z);
-            tapered_rod(&mut mesh, V3::new(5.0, side * 10.5, root_z), socket, 2.4, 1.4, 8, Material::ShellLight);
+            tapered_rod(
+                &mut mesh,
+                V3::new(5.0, side * 10.5, root_z),
+                socket,
+                2.4,
+                1.4,
+                8,
+                Material::ShellLight,
+            );
             mesh.ellipsoid(socket, V3::new(3.4, 3.4, 4.3), 8, 5, Material::Dark);
-            mesh.ellipsoid(socket + V3::new(1.2, 0.0, 0.0), V3::new(2.6, 2.6, 3.5), 8, 5, Material::Glow);
+            mesh.ellipsoid(
+                socket + V3::new(1.2, 0.0, 0.0),
+                V3::new(2.6, 2.6, 3.5),
+                8,
+                5,
+                Material::Glow,
+            );
         }
         let shoulder = V3::new(1.0, side * 11.0, 19.0);
         mesh.ellipsoid(shoulder, V3::new(8.0, 7.3, 7.2), 12, 8, Material::Dark);
-        mesh.torus_x(shoulder + V3::new(0.0, side, 0.0), 5.5, 1.15, Material::Accent);
-        mesh.ellipsoid(arm_root(side), V3::new(5.0, 4.6, 4.8), 10, 7, Material::Dark);
+        mesh.torus_x(
+            shoulder + V3::new(0.0, side, 0.0),
+            5.5,
+            1.15,
+            Material::Accent,
+        );
+        mesh.ellipsoid(
+            arm_root(side),
+            V3::new(5.0, 4.6, 4.8),
+            10,
+            7,
+            Material::Dark,
+        );
         for (x, z, _) in LEG_PAIRS {
-            mesh.ellipsoid(leg_root(x, z, side), V3::new(4.0, 4.0, 3.5), 10, 7, Material::Dark);
+            mesh.ellipsoid(
+                leg_root(x, z, side),
+                V3::new(4.0, 4.0, 3.5),
+                10,
+                7,
+                Material::Dark,
+            );
         }
     }
 
     // Neck, narrow face, paired eyes, jaw, and the crown.
-    mesh.ellipsoid(V3::new(8.0, 0.0, 28.0), V3::new(7.5, 6.0, 11.0), 14, 10, Material::Shell);
+    mesh.ellipsoid(
+        V3::new(8.0, 0.0, 28.0),
+        V3::new(7.5, 6.0, 11.0),
+        14,
+        10,
+        Material::Shell,
+    );
     let face_start = mesh.faces.len();
-    extruded_yz_plate(&mut mesh, &MASK, 15.0, 18.8, Material::ShellLight, Material::Dark);
+    extruded_yz_plate(
+        &mut mesh,
+        &MASK,
+        15.0,
+        18.8,
+        Material::ShellLight,
+        Material::Dark,
+    );
     for side in [-1.0_f32, 1.0] {
-        mesh.ellipsoid(V3::new(19.8, side * EYE_Y, EYE_Z), V3::new(2.0, 2.6, 2.8), 8, 6, Material::Glow);
-        mesh.ellipsoid(V3::new(EYE_X, side * EYE_Y, EYE_Z), EYE_RADII, 6, 4, Material::Eye);
-        tapered_rod(&mut mesh, V3::new(18.5, side * 6.5, 34.0), V3::new(20.8, side * 3.0, 32.7), 2.2, 1.0, 8, Material::Accent);
+        mesh.ellipsoid(
+            V3::new(19.8, side * EYE_Y, EYE_Z),
+            V3::new(2.0, 2.6, 2.8),
+            8,
+            6,
+            Material::Glow,
+        );
+        mesh.ellipsoid(
+            V3::new(EYE_X, side * EYE_Y, EYE_Z),
+            EYE_RADII,
+            6,
+            4,
+            Material::Eye,
+        );
+        tapered_rod(
+            &mut mesh,
+            V3::new(18.5, side * 6.5, 34.0),
+            V3::new(20.8, side * 3.0, 32.7),
+            2.2,
+            1.0,
+            8,
+            Material::Accent,
+        );
     }
-    extruded_yz_plate(&mut mesh, &JAW, 13.5, 20.6, Material::Dark, Material::Accent);
+    extruded_yz_plate(
+        &mut mesh,
+        &JAW,
+        13.5,
+        20.6,
+        Material::Dark,
+        Material::Accent,
+    );
     mesh.with_bias(face_start, -4.0);
-    tapered_rod(&mut mesh, V3::new(13.4, 0.0, 34.5), V3::new(15.2, 0.0, 54.0), 2.6, 0.42, 9, Material::Accent);
-    tapered_rod(&mut mesh, V3::new(14.4, 0.0, 45.0), V3::new(20.0, 0.0, 49.0), 2.5, 0.35, 8, Material::ShellLight);
+    tapered_rod(
+        &mut mesh,
+        V3::new(13.4, 0.0, 34.5),
+        V3::new(15.2, 0.0, 54.0),
+        2.6,
+        0.42,
+        9,
+        Material::Accent,
+    );
+    tapered_rod(
+        &mut mesh,
+        V3::new(14.4, 0.0, 45.0),
+        V3::new(20.0, 0.0, 49.0),
+        2.5,
+        0.35,
+        8,
+        Material::ShellLight,
+    );
     for side in [-1.0_f32, 1.0] {
-        tapered_rod(&mut mesh, V3::new(12.4, side * 3.0, 35.0), V3::new(14.0, side * 8.0, 48.0), 2.8, 0.38, 8, Material::ShellLight);
-        tapered_rod(&mut mesh, V3::new(14.0, side * 8.0, 48.0), V3::new(17.0, side * 12.5, 57.0), 1.4, 0.25, 8, Material::Accent);
+        tapered_rod(
+            &mut mesh,
+            V3::new(12.4, side * 3.0, 35.0),
+            V3::new(14.0, side * 8.0, 48.0),
+            2.8,
+            0.38,
+            8,
+            Material::ShellLight,
+        );
+        tapered_rod(
+            &mut mesh,
+            V3::new(14.0, side * 8.0, 48.0),
+            V3::new(17.0, side * 12.5, 57.0),
+            1.4,
+            0.25,
+            8,
+            Material::Accent,
+        );
     }
-    crystal_yz(&mut mesh, V3::new(17.3, 0.0, 43.0), 4.4, 7.0, 3.2, 1.0, Material::Glow, Material::Eye);
+    crystal_yz(
+        &mut mesh,
+        V3::new(17.3, 0.0, 43.0),
+        4.4,
+        7.0,
+        3.2,
+        1.0,
+        Material::Glow,
+        Material::Eye,
+    );
     mesh
 }
 
@@ -143,9 +358,21 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
         1.0 - (1.0 - x) * (1.0 - x)
     };
     let (flap_tell, raise, spread, guard) = match e.ai.sub_state {
-        EnemySubState::QueenBroodTelegraph => (BROOD_FLAP.0 + tell * BROOD_FLAP.1, tell * BROOD_RAISE, 0.0, 0.0),
-        EnemySubState::QueenSwarmTelegraph => (SWARM_FLAP.0 - tell * SWARM_FLAP.1, 0.0, tell * SWARM_SPREAD, 0.0),
-        EnemySubState::QueenVolleyTelegraph => (tell * VOLLEY_FLAP_GAIN, 0.0, 0.0, tell * VOLLEY_GUARD),
+        EnemySubState::QueenBroodTelegraph | EnemySubState::QueenEggArtilleryWindup => (
+            BROOD_FLAP.0 + tell * BROOD_FLAP.1,
+            tell * BROOD_RAISE,
+            0.0,
+            0.0,
+        ),
+        EnemySubState::QueenSwarmTelegraph | EnemySubState::QueenRallyWindup => (
+            SWARM_FLAP.0 - tell * SWARM_FLAP.1,
+            0.0,
+            tell * SWARM_SPREAD,
+            0.0,
+        ),
+        EnemySubState::QueenVolleyTelegraph
+        | EnemySubState::QueenSwoopWindup
+        | EnemySubState::QueenSwoopDash => (tell * VOLLEY_FLAP_GAIN, 0.0, 0.0, tell * VOLLEY_GUARD),
         _ => (0.0, 0.0, 0.0, 0.0),
     };
     // Movement (sim velocity) drives the wing beat and the stride; both are zero when still.
@@ -165,7 +392,16 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
                 )
             })
             .collect();
-        append_flap_yz_plate(&mut mesh, &wing_outline, side, hinge, flap, WING_HALF_DEPTH, Material::Core, Material::Shell);
+        append_flap_yz_plate(
+            &mut mesh,
+            &wing_outline,
+            side,
+            hinge,
+            flap,
+            WING_HALF_DEPTH,
+            Material::Core,
+            Material::Shell,
+        );
         let (sa, ca) = (flap * side).sin_cos();
         for (y, z) in [(40.0_f32, 36.0_f32), (46.0, -4.0)] {
             let spot = flap_wing_point(hinge, side, sa, ca, 1.8, y, z);
@@ -174,9 +410,25 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
 
         // Plated forearms reach out to the attack lane, then draw back to guard the heart.
         let shoulder = arm_root(side);
-        let elbow = V3::new(10.0 + spread + guard * 0.35, side * (17.0 + spread + guard * 0.45), 8.0 + raise + guard + shake);
-        let claw = V3::new(16.0 + spread * 0.5 + guard, side * (22.0 + spread + guard), 6.0 + raise + guard + shake);
-        tapered_rod(&mut mesh, shoulder, elbow, 3.6, 2.6, 8, Material::ShellLight);
+        let elbow = V3::new(
+            10.0 + spread + guard * 0.35,
+            side * (17.0 + spread + guard * 0.45),
+            8.0 + raise + guard + shake,
+        );
+        let claw = V3::new(
+            16.0 + spread * 0.5 + guard,
+            side * (22.0 + spread + guard),
+            6.0 + raise + guard + shake,
+        );
+        tapered_rod(
+            &mut mesh,
+            shoulder,
+            elbow,
+            3.6,
+            2.6,
+            8,
+            Material::ShellLight,
+        );
         mesh.ellipsoid(elbow, V3::new(3.4, 3.3, 3.0), 7, 5, Material::Accent);
         tapered_rod(&mut mesh, elbow, claw, 2.8, 1.6, 8, Material::ShellLight);
         // Hooked blades; they open wider at the peak of the telegraph.
@@ -193,7 +445,11 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
             let phase = if pair % 2 == 0 { gait } else { -gait };
             let stride = phase * side;
             let root = leg_root(x, z, side);
-            let knee = V3::new(x - 3.5 + stride * 0.35, side * (span * 0.62), z - 7.0 + stride * 0.22);
+            let knee = V3::new(
+                x - 3.5 + stride * 0.35,
+                side * (span * 0.62),
+                z - 7.0 + stride * 0.22,
+            );
             let foot = V3::new(x - 8.0 + stride, side * span, z - 21.0 + stride * 0.2);
             tapered_rod(&mut mesh, root, knee, 4.3, 3.0, 8, Material::ShellLight);
             mesh.ellipsoid(knee, V3::new(3.4, 3.2, 3.2), 7, 5, Material::Accent);
@@ -203,9 +459,21 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
 
     // At the telegraph the heart swells and the eyes flare; the charge reads from the head.
     if tell > 0.0 {
-        mesh.ellipsoid(CORE_CENTER, CORE_RADII * (1.0 + 0.3 * tell), 6, 4, Material::Glow);
+        mesh.ellipsoid(
+            CORE_CENTER,
+            CORE_RADII * (1.0 + 0.3 * tell),
+            6,
+            4,
+            Material::Glow,
+        );
         for side in [-1.0_f32, 1.0] {
-            mesh.ellipsoid(V3::new(EYE_X, side * EYE_Y, EYE_Z), EYE_RADII * (1.0 + 0.6 * tell), 6, 4, Material::Eye);
+            mesh.ellipsoid(
+                V3::new(EYE_X, side * EYE_Y, EYE_Z),
+                EYE_RADII * (1.0 + 0.6 * tell),
+                6,
+                4,
+                Material::Eye,
+            );
         }
     }
     mesh

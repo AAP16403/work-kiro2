@@ -148,7 +148,11 @@ impl FrameRenderer {
         self.ui_text.clear();
     }
 
-    pub fn submit_frame(&mut self, gpu: &mut GpuContext, postfx: PostFxUniform) -> Result<(), String> {
+    pub fn submit_frame(
+        &mut self,
+        gpu: &mut GpuContext,
+        postfx: PostFxUniform,
+    ) -> Result<(), String> {
         let output = match gpu.surface.get_current_texture() {
             Ok(tex) => tex,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {

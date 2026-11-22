@@ -1,5 +1,7 @@
 use std::collections::HashSet;
+#[cfg(not(target_os = "android"))]
 use std::fs::File;
+#[cfg(not(target_os = "android"))]
 use std::io::BufReader;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,12 +9,19 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event::{
+    ElementState, KeyEvent, MouseButton, Touch as WinitTouch, TouchPhase as WinitTouchPhase,
+    WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Fullscreen, Icon, Window, WindowAttributes, WindowId};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+#[cfg(not(target_os = "android"))]
+use winit::window::Icon;
+use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
-use crate::assets::{resolve_asset, resolve_data_file};
+#[cfg(not(target_os = "android"))]
+use crate::assets::resolve_asset;
+use crate::assets::resolve_data_file;
 use crate::audio::AudioManager;
 use crate::input::gamepad::{GamepadManager, PadButton, PadEvent, PadSnapshot};
 use crate::input::glyphs::InputDevice;
@@ -21,6 +30,7 @@ use crate::input::mapping::{
     AIM_DISTANCE, AIM_FIRE_THRESHOLD, TRIGGER_THRESHOLD,
 };
 use crate::input::rumble::{rumble_for_events, RumbleRequest};
+use crate::input::touch::{TouchControls, TouchEvent, TouchLayout, TouchOwner, TouchPhase};
 use crate::render::bloom::PostFxUniform;
 use crate::render::text::{AlignX, AlignY, FontId};
 use crate::render::world::WorldRenderer;
@@ -74,6 +84,36 @@ pub fn run_desktop_game(config: AppConfig) -> Result<(), String> {
         .map_err(|e| format!("event loop error: {e}"))
 }
 
+#[cfg(target_os = "android")]
+pub fn run_android_game(
+    android_app: winit::platform::android::activity::AndroidApp,
+) -> Result<(), String> {
+    use winit::platform::android::EventLoopBuilderExtAndroid;
+
+    let private_root = android_app
+        .internal_data_path()
+        .ok_or_else(|| "Android did not provide app-private storage".to_string())?
+        .join("plouto");
+    let profile_root = private_root.join("profile");
+    std::fs::create_dir_all(&profile_root)
+        .map_err(|e| format!("create private profile directory: {e}"))?;
+    std::env::set_var("PLOUTO_DATA_DIR", &profile_root);
+    crate::assets::extract_android_assets(&android_app.asset_manager(), &private_root)?;
+    crate::assets::set_asset_root(private_root);
+
+    let mut builder = EventLoop::<()>::builder();
+    builder.with_android_app(android_app);
+    let event_loop = builder
+        .build()
+        .map_err(|e| format!("create Android event loop failed: {e}"))?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut app = PloutoApp::new(AppConfig::default());
+    event_loop
+        .run_app(&mut app)
+        .map_err(|e| format!("Android event loop error: {e}"))
+}
+
+#[cfg(not(target_os = "android"))]
 fn load_window_icon() -> Option<Icon> {
     let path = resolve_asset("laser-gun_38685.ico")?;
     let file = File::open(path).ok()?;
@@ -130,11 +170,16 @@ struct PloutoApp {
     keys: HashSet<KeyCode>,
     mouse_screen: [f32; 2],
     mouse_left_down: bool,
+    mouse_right_down: bool,
     dash_queued: bool,
     ultra_queued: bool,
+    touch: TouchControls,
+    touch_density: f32,
     accumulator: f32,
 
     last_frame: Instant,
+    #[cfg(target_os = "android")]
+    next_android_frame: Instant,
     elapsed_t: f32,
     show_perf_overlay: bool,
     fps_smooth: f32,
@@ -217,10 +262,15 @@ impl PloutoApp {
             keys: HashSet::new(),
             mouse_screen: [490.0, 310.0],
             mouse_left_down: false,
+            mouse_right_down: false,
             dash_queued: false,
             ultra_queued: false,
+            touch: TouchControls::default(),
+            touch_density: 1.0,
             accumulator: 0.0,
             last_frame: Instant::now(),
+            #[cfg(target_os = "android")]
+            next_android_frame: Instant::now(),
             elapsed_t: 0.0,
             show_perf_overlay: false,
             fps_smooth: 60.0,
@@ -229,7 +279,11 @@ impl PloutoApp {
             daily_mut_id,
             gamepad: GamepadManager::new(),
             nav_repeat: NavRepeat::new(),
-            input_device: InputDevice::default(),
+            input_device: if cfg!(target_os = "android") {
+                InputDevice::Touch
+            } else {
+                InputDevice::default()
+            },
             last_aim_dir: Vec2::new(1.0, 0.0),
             last_os_cursor: None,
             pad_last_t: Instant::now(),
@@ -240,6 +294,11 @@ impl PloutoApp {
 
     fn view_size(&self) -> (u32, u32) {
         self.gpu.as_ref().map(|g| g.size).unwrap_or((1280, 720))
+    }
+
+    fn simulation_view_size(width: u32, height: u32) -> (u32, u32) {
+        let (w, h) = crate::ui::theme::ui_logical_dimensions(width, height);
+        ((w.round() as u32).max(1), (h.round() as u32).max(1))
     }
 
     fn sync_cursor_visibility(&self) {
@@ -297,12 +356,124 @@ impl PloutoApp {
     fn clear_transient_input(&mut self) {
         self.keys.clear();
         self.mouse_left_down = false;
+        self.mouse_right_down = false;
         self.dash_queued = false;
         self.ultra_queued = false;
+        self.touch.cancel_all();
         self.nav_repeat = NavRepeat::new();
         self.rumble_until = None;
         self.rumble_strength = 0.0;
         self.gamepad.rumble(RUMBLE_STOP);
+    }
+
+    fn touch_layout(&self) -> TouchLayout {
+        let (w, h) = self.view_size();
+        TouchLayout::new(w, h, self.touch_density)
+    }
+
+    fn toggle_auto_fire(&mut self) {
+        self.settings.auto_shoot = !self.settings.auto_shoot;
+        self.settings_ui.settings.auto_shoot = self.settings.auto_shoot;
+        save_settings(&self.settings_path, &self.settings);
+        if let Some(sim) = &mut self.sim {
+            sim.auto_shoot = self.settings.auto_shoot;
+        }
+    }
+
+    fn update_ui_pointer(&mut self, x: f32, y: f32) {
+        let (w, h) = self.view_size();
+        self.mouse_screen = [x, y];
+        match self.screen {
+            AppScreen::Menu => self.menu.on_mouse_move(x, y),
+            AppScreen::Settings => {
+                if let SettingsAction::Changed {
+                    resize_window,
+                    toggle_fullscreen,
+                    arena_resized,
+                } = self.settings_ui.on_mouse_move(x, y, w, h)
+                {
+                    self.apply_settings_change(resize_window, toggle_fullscreen, arena_resized);
+                }
+            }
+            AppScreen::Guide => self.guide.on_mouse_move(x, y),
+            AppScreen::Hangar => self.hangar.on_mouse_move(x, y),
+            AppScreen::Paused => self.pause_ui.on_mouse_move(x, y),
+            AppScreen::BossReward => self.boss_reward_ui.on_mouse_move(x, y),
+            AppScreen::GameOver => self.game_over_ui.on_mouse_move(x, y),
+            AppScreen::Playing => {}
+        }
+    }
+
+    fn handle_touch(&mut self, touch: WinitTouch, event_loop: &ActiveEventLoop) {
+        let (_, h) = self.view_size();
+        let pos = [
+            touch.location.x as f32,
+            (h as f32 - touch.location.y as f32).clamp(0.0, h as f32),
+        ];
+        let phase = match touch.phase {
+            WinitTouchPhase::Started => TouchPhase::Down,
+            WinitTouchPhase::Moved => TouchPhase::Move,
+            WinitTouchPhase::Ended => TouchPhase::Up,
+            WinitTouchPhase::Cancelled => TouchPhase::Cancel,
+        };
+        let layout = self.touch_layout();
+        let transition = self.touch.on_event(
+            TouchEvent {
+                id: touch.id,
+                phase,
+                pos,
+            },
+            layout,
+            self.screen == AppScreen::Playing,
+        );
+
+        if phase == TouchPhase::Down {
+            self.input_device = InputDevice::Touch;
+        }
+        if transition.dash_pressed {
+            self.dash_queued = true;
+        }
+        if transition.ultra_pressed {
+            self.ultra_queued = true;
+        }
+        if transition.pause_pressed && self.screen == AppScreen::Playing {
+            self.enter_screen(AppScreen::Paused);
+            return;
+        }
+        if transition.auto_fire_toggled && self.screen == AppScreen::Playing {
+            self.toggle_auto_fire();
+            return;
+        }
+
+        // The existing settings screen owns a drag after touch-down (sliders
+        // are the only controls that require a live pointer before release).
+        if self.screen == AppScreen::Settings
+            && transition.owner == Some(TouchOwner::Ui)
+            && phase == TouchPhase::Down
+        {
+            self.mouse_screen = pos;
+            self.handle_mouse_press(MouseButton::Left, event_loop);
+            return;
+        }
+        if transition.owner == Some(TouchOwner::Ui) {
+            if phase == TouchPhase::Move {
+                self.update_ui_pointer(pos[0], pos[1]);
+            } else if phase == TouchPhase::Up {
+                self.update_ui_pointer(pos[0], pos[1]);
+                if self.screen == AppScreen::Settings {
+                    self.mouse_left_down = false;
+                    self.settings_ui.on_mouse_release();
+                } else if let Some(tap_pos) = transition.ui_tap {
+                    self.mouse_screen = tap_pos;
+                    self.handle_mouse_press(MouseButton::Left, event_loop);
+                    self.mouse_left_down = false;
+                    self.settings_ui.on_mouse_release();
+                }
+            } else if phase == TouchPhase::Cancel && self.screen == AppScreen::Settings {
+                self.mouse_left_down = false;
+                self.settings_ui.on_mouse_release();
+            }
+        }
     }
 
     /// Plays a rumble request unless a stronger one is still running. Equal or
@@ -331,11 +502,12 @@ impl PloutoApp {
         self.flush_recorder();
         self.progress = load_progress(&self.progress_path);
         let (view_w, view_h) = self.view_size();
+        let (sim_view_w, sim_view_h) = Self::simulation_view_size(view_w, view_h);
 
         let (seed, mutator_ids, daily_date, difficulty, map_type, arena_margin) = if daily {
             let today = today_iso();
-            let challenge = challenge_for_date(&today)
-                .expect("UTC today is a valid daily challenge date");
+            let challenge =
+                challenge_for_date(&today).expect("UTC today is a valid daily challenge date");
             (
                 challenge.seed,
                 vec![challenge.mutator_id.to_string()],
@@ -370,8 +542,8 @@ impl PloutoApp {
             skin_id: self.progress.selected_skin.clone(),
             mutator_ids,
             daily_date,
-            view_w,
-            view_h,
+            view_w: sim_view_w,
+            view_h: sim_view_h,
             arena_margin,
             auto_shoot: self.settings.auto_shoot,
             runtime: rt,
@@ -382,7 +554,7 @@ impl PloutoApp {
         self.hud.reset();
 
         if self.config.record_path.is_some() {
-            self.recorder = Some(Recorder::from_state(&state, view_w, view_h));
+            self.recorder = Some(Recorder::from_state(&state, sim_view_w, sim_view_h));
         }
         self.sim = Some(state);
         self.pending_temp_choice = None;
@@ -691,8 +863,10 @@ impl PloutoApp {
         self.runtime_cfg.enable_advanced_fx = self.settings_ui.enable_advanced_fx;
         self.runtime_cfg.use_player_art = self.settings_ui.use_player_art;
 
-        self.audio
-            .set_volumes(Some(self.settings.music_volume), Some(self.settings.sfx_volume));
+        self.audio.set_volumes(
+            Some(self.settings.music_volume),
+            Some(self.settings.sfx_volume),
+        );
         save_settings(&self.settings_path, &self.settings);
 
         if let Some(win) = &self.window {
@@ -709,6 +883,7 @@ impl PloutoApp {
         }
 
         let (w, h) = self.view_size();
+        let (w, h) = Self::simulation_view_size(w, h);
         if let Some(sim) = &mut self.sim {
             sim.runtime = self.runtime_cfg.clone();
             sim.auto_shoot = self.settings.auto_shoot;
@@ -746,9 +921,10 @@ impl PloutoApp {
             view_w as f32,
             view_h as f32,
         );
-        let mut boost_held = self.keys.contains(&KeyCode::ShiftLeft)
-            || self.keys.contains(&KeyCode::ShiftRight);
+        let mut boost_held =
+            self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
         let mut fire_held = self.mouse_left_down || state.auto_shoot;
+        let mut ultra_held = self.keys.contains(&KeyCode::KeyQ) || self.mouse_right_down;
 
         if self.gamepad_mode() {
             let pad = self.pad_snapshot();
@@ -762,12 +938,11 @@ impl PloutoApp {
                 self.last_aim_dir = dir;
             }
             let aim_point = state.player.pos + self.last_aim_dir * AIM_DISTANCE;
-            let (sx, sy) = crate::sim::math::to_iso_cam(
+            let (sx, sy) = crate::sim::math::to_iso_pointer_cam(
                 aim_point,
                 self.world.cam_world,
                 view_w as f32,
                 view_h as f32,
-                Vec2::ZERO,
             );
             // Keep the reticle and camera code following the virtual aim point.
             self.mouse_screen = [sx, sy];
@@ -783,6 +958,32 @@ impl PloutoApp {
             if pad.left_trigger > TRIGGER_THRESHOLD || self.pad_held(PadButton::LeftBumper) {
                 boost_held = true;
             }
+            if self.pad_held(PadButton::North) {
+                ultra_held = true;
+            }
+        } else if self.input_device == InputDevice::Touch && self.screen == AppScreen::Playing {
+            let layout = self.touch_layout();
+            let touch = self.touch.sample(layout);
+            if mx == 0.0 && my == 0.0 {
+                // Touch coordinates have +Y downward; world movement uses +Y upward.
+                move_dir = Vec2::new(touch.move_dir[0], -touch.move_dir[1]);
+            }
+            if let Some(dir) = touch.aim_dir {
+                // Keep touch aim in the same world-axis convention as firing and rendering.
+                self.last_aim_dir = Vec2::new(dir[0], -dir[1]).normalized();
+            }
+            let aim_point = state.player.pos + self.last_aim_dir * AIM_DISTANCE;
+            let (sx, sy) = crate::sim::math::to_iso_pointer_cam(
+                aim_point,
+                self.world.cam_world,
+                view_w as f32,
+                view_h as f32,
+            );
+            self.mouse_screen = [sx, sy];
+            aim_world = aim_point;
+            fire_held |= touch.fire_held;
+            boost_held |= touch.boost_held;
+            ultra_held |= touch.ultra_held;
         }
 
         let dash_pressed = std::mem::take(&mut self.dash_queued);
@@ -795,6 +996,7 @@ impl PloutoApp {
             boost_held,
             dash_pressed,
             ultra_pressed,
+            ultra_held,
         }
     }
 
@@ -860,7 +1062,8 @@ impl PloutoApp {
                 self.world.tick_visual_dt(dt);
                 if let (Some(sim), Some(gpu)) = (&self.sim, &self.gpu) {
                     let (vw, vh) = gpu.size;
-                    self.world.update_camera(sim, vw as f32, vh as f32, None, dt);
+                    self.world
+                        .update_camera(sim, vw as f32, vh as f32, None, dt);
                 }
                 if let Some(sim) = &self.sim {
                     self.hud.update(sim, dt);
@@ -935,7 +1138,13 @@ impl PloutoApp {
                 self.world.tick_visual_dt(dt);
                 if let (Some(sim), Some(gpu)) = (&self.sim, &self.gpu) {
                     let (vw, vh) = gpu.size;
-                    self.world.update_camera(sim, vw as f32, vh as f32, Some(self.mouse_screen), dt);
+                    self.world.update_camera(
+                        sim,
+                        vw as f32,
+                        vh as f32,
+                        Some(self.mouse_screen),
+                        dt,
+                    );
                 }
                 if let Some(sim) = &self.sim {
                     self.hud.update(sim, dt);
@@ -979,18 +1188,37 @@ impl PloutoApp {
                 } else {
                     1.0
                 };
-                let aim_world = crate::sim::math::iso_to_world_cam(
-                    self.mouse_screen[0],
-                    self.mouse_screen[1],
-                    self.world.cam_world,
-                    wf,
-                    hf,
+                let virtual_aim = matches!(
+                    self.input_device,
+                    InputDevice::Gamepad | InputDevice::Touch
                 );
+                let aim_world = if virtual_aim {
+                    sim.player.pos + self.last_aim_dir * AIM_DISTANCE
+                } else {
+                    crate::sim::math::iso_to_world_cam(
+                        self.mouse_screen[0],
+                        self.mouse_screen[1],
+                        self.world.cam_world,
+                        wf,
+                        hf,
+                    )
+                };
                 let aim_delta = aim_world - sim.player.pos;
                 let aim_dir = if aim_delta.length_squared() > 1e-6 {
                     aim_delta.normalized()
                 } else {
                     Vec2::new(1.0, 0.0)
+                };
+                let cursor_screen = if virtual_aim {
+                    let (sx, sy) = crate::sim::math::to_iso_pointer_cam(
+                        aim_world,
+                        self.world.cam_world,
+                        wf,
+                        hf,
+                    );
+                    Some([sx, sy])
+                } else {
+                    Some(self.mouse_screen)
                 };
 
                 let show_reticle = self.screen == AppScreen::Playing;
@@ -1001,7 +1229,7 @@ impl PloutoApp {
                     wf,
                     hf,
                     aim_dir,
-                    Some(self.mouse_screen),
+                    cursor_screen,
                     show_reticle,
                     &mut renderer.world_alpha,
                     &mut renderer.world_add,
@@ -1009,6 +1237,19 @@ impl PloutoApp {
                     &mut renderer.ui_text,
                     s,
                 );
+                #[cfg(target_os = "android")]
+                self.hud.draw_touch(
+                    sim,
+                    self.world.particles.banners.front(),
+                    TouchLayout::new(view_w, view_h, self.touch_density),
+                    &self.touch,
+                    self.screen == AppScreen::Playing,
+                    &mut renderer.ui_alpha,
+                    &mut renderer.ui_add,
+                    &mut renderer.ui_text,
+                    &renderer.text.fonts,
+                );
+                #[cfg(not(target_os = "android"))]
                 self.hud.draw_with_badges(
                     sim,
                     self.world.particles.banners.front(),
@@ -1118,10 +1359,27 @@ impl PloutoApp {
             let box_w = 178.0 * s;
             let box_h = 26.0 * s;
             let r = UiRect::new(wf - box_w - 14.0 * s, 14.0 * s, box_w, box_h);
-            draw_panel(&mut renderer.ui_alpha, r, 5.0 * s, 1.2, PANEL, 220, ACCENT, 130, 0.0);
-            let entities = self.sim.as_ref().map(|st| st.enemies.len() + st.projectiles.len()).unwrap_or(0);
+            draw_panel(
+                &mut renderer.ui_alpha,
+                r,
+                5.0 * s,
+                1.2,
+                PANEL,
+                220,
+                ACCENT,
+                130,
+                0.0,
+            );
+            let entities = self
+                .sim
+                .as_ref()
+                .map(|st| st.enemies.len() + st.projectiles.len())
+                .unwrap_or(0);
             renderer.ui_text.draw(
-                format!("{:.0} FPS · sim {:.2}ms · {entities} ent", self.fps_smooth, self.sim_ms_smooth),
+                format!(
+                    "{:.0} FPS · sim {:.2}ms · {entities} ent",
+                    self.fps_smooth, self.sim_ms_smooth
+                ),
                 FontId::Regular,
                 pt_px(9.5, s, 8.0),
                 r.x + r.w * 0.5,
@@ -1156,8 +1414,16 @@ impl PloutoApp {
             boss_flash: fl.boss_flash,
             fade_alpha: self.fade.alpha,
             threshold: 0.72,
-            bloom_intensity: if self.runtime_cfg.enable_glow { 0.62 } else { 0.14 },
-            is_srgb_output: if gpu.config.format.is_srgb() { 1.0 } else { 0.0 },
+            bloom_intensity: if self.runtime_cfg.enable_glow {
+                0.62
+            } else {
+                0.14
+            },
+            is_srgb_output: if gpu.config.format.is_srgb() {
+                1.0
+            } else {
+                0.0
+            },
             _pad: 0.0,
         };
 
@@ -1199,13 +1465,21 @@ impl PloutoApp {
                             &self.settings.mutators,
                         ) {
                             MenuAction::Play => {
-                                if let Some((t, d)) = self.fade.trigger(AppScreen::Playing, false, self.settings.reduced_motion) {
+                                if let Some((t, d)) = self.fade.trigger(
+                                    AppScreen::Playing,
+                                    false,
+                                    self.settings.reduced_motion,
+                                ) {
                                     let _ = t;
                                     self.start_run(d);
                                 }
                             }
                             MenuAction::PlayDaily => {
-                                if let Some((t, d)) = self.fade.trigger(AppScreen::Playing, true, self.settings.reduced_motion) {
+                                if let Some((t, d)) = self.fade.trigger(
+                                    AppScreen::Playing,
+                                    true,
+                                    self.settings.reduced_motion,
+                                ) {
                                     let _ = t;
                                     self.start_run(d);
                                 }
@@ -1240,7 +1514,11 @@ impl PloutoApp {
                                 toggle_fullscreen,
                                 arena_resized,
                             } => {
-                                self.apply_settings_change(resize_window, toggle_fullscreen, arena_resized);
+                                self.apply_settings_change(
+                                    resize_window,
+                                    toggle_fullscreen,
+                                    arena_resized,
+                                );
                             }
                             SettingsAction::None => {}
                         }
@@ -1272,7 +1550,8 @@ impl PloutoApp {
                             HangarAction::None => {}
                         }
                     }
-                    AppScreen::Paused => match self.pause_ui.on_mouse_press(mx, my, view_w, view_h) {
+                    AppScreen::Paused => match self.pause_ui.on_mouse_press(mx, my, view_w, view_h)
+                    {
                         PauseAction::Resume => self.enter_screen(AppScreen::Playing),
                         PauseAction::QuitToMenu => self.quit_run_to_menu(),
                         PauseAction::None => {}
@@ -1281,24 +1560,39 @@ impl PloutoApp {
                         let act = self.boss_reward_ui.on_mouse_press(mx, my, view_w, view_h);
                         self.apply_boss_reward_action(act);
                     }
-                    AppScreen::GameOver => match self.game_over_ui.on_mouse_press(mx, my, view_w, view_h) {
-                        GameOverAction::Retry => {
-                            let daily = self.sim.as_ref().and_then(|s| s.daily_date.as_ref()).is_some();
-                            if let Some((_, d)) = self.fade.trigger(AppScreen::Playing, daily, self.settings.reduced_motion) {
-                                self.start_run(d);
+                    AppScreen::GameOver => {
+                        match self.game_over_ui.on_mouse_press(mx, my, view_w, view_h) {
+                            GameOverAction::Retry => {
+                                let daily = self
+                                    .sim
+                                    .as_ref()
+                                    .and_then(|s| s.daily_date.as_ref())
+                                    .is_some();
+                                if let Some((_, d)) = self.fade.trigger(
+                                    AppScreen::Playing,
+                                    daily,
+                                    self.settings.reduced_motion,
+                                ) {
+                                    self.start_run(d);
+                                }
                             }
-                        }
-                        GameOverAction::QuitToMenu => {
-                            if let Some((t, _)) = self.fade.trigger(AppScreen::Menu, false, self.settings.reduced_motion) {
-                                self.enter_screen(t);
+                            GameOverAction::QuitToMenu => {
+                                if let Some((t, _)) = self.fade.trigger(
+                                    AppScreen::Menu,
+                                    false,
+                                    self.settings.reduced_motion,
+                                ) {
+                                    self.enter_screen(t);
+                                }
                             }
+                            GameOverAction::None => {}
                         }
-                        GameOverAction::None => {}
-                    },
+                    }
                 }
             }
             MouseButton::Right => {
                 if self.screen == AppScreen::Playing {
+                    self.mouse_right_down = true;
                     self.ultra_queued = true;
                 }
             }
@@ -1324,7 +1618,9 @@ impl PloutoApp {
                     let evs = apply_boss_perm_reward(sim, key);
                     applied = sim.pending_boss_reward.is_none();
                     if applied {
-                        if let (Some(rec), Some((tk, td))) = (&mut self.recorder, self.pending_temp_choice.take()) {
+                        if let (Some(rec), Some((tk, td))) =
+                            (&mut self.recorder, self.pending_temp_choice.take())
+                        {
                             rec.push_reward_with_state(tk, td, key, sim);
                         }
                         self.audio.handle_sim_events(&evs);
@@ -1392,19 +1688,25 @@ impl PloutoApp {
                 } else {
                     0
                 };
-                match self.menu.on_key_nav(
-                    delta,
-                    horizontal,
-                    confirm,
-                    &self.settings.mutators,
-                ) {
+                match self
+                    .menu
+                    .on_key_nav(delta, horizontal, confirm, &self.settings.mutators)
+                {
                     MenuAction::Play => {
-                        if let Some((_, d)) = self.fade.trigger(AppScreen::Playing, false, self.settings.reduced_motion) {
+                        if let Some((_, d)) = self.fade.trigger(
+                            AppScreen::Playing,
+                            false,
+                            self.settings.reduced_motion,
+                        ) {
                             self.start_run(d);
                         }
                     }
                     MenuAction::PlayDaily => {
-                        if let Some((_, d)) = self.fade.trigger(AppScreen::Playing, true, self.settings.reduced_motion) {
+                        if let Some((_, d)) = self.fade.trigger(
+                            AppScreen::Playing,
+                            true,
+                            self.settings.reduced_motion,
+                        ) {
                             self.start_run(d);
                         }
                     }
@@ -1445,7 +1747,9 @@ impl PloutoApp {
                         resize_window,
                         toggle_fullscreen,
                         arena_resized,
-                    } => self.apply_settings_change(resize_window, toggle_fullscreen, arena_resized),
+                    } => {
+                        self.apply_settings_change(resize_window, toggle_fullscreen, arena_resized)
+                    }
                     SettingsAction::None => {}
                 }
             }
@@ -1500,9 +1804,15 @@ impl PloutoApp {
                     KeyCode::Digit3 | KeyCode::Numpad3 => Some(2),
                     _ => None,
                 };
-                let dd = if matches!(code, KeyCode::ArrowLeft | KeyCode::KeyA | KeyCode::ArrowUp | KeyCode::KeyW) {
+                let dd = if matches!(
+                    code,
+                    KeyCode::ArrowLeft | KeyCode::KeyA | KeyCode::ArrowUp | KeyCode::KeyW
+                ) {
                     -1
-                } else if matches!(code, KeyCode::ArrowRight | KeyCode::KeyD | KeyCode::ArrowDown | KeyCode::KeyS) {
+                } else if matches!(
+                    code,
+                    KeyCode::ArrowRight | KeyCode::KeyD | KeyCode::ArrowDown | KeyCode::KeyS
+                ) {
                     1
                 } else {
                     0
@@ -1513,8 +1823,16 @@ impl PloutoApp {
             AppScreen::GameOver => {
                 if confirm || code == KeyCode::Space {
                     if self.game_over_ui.on_confirm_key() == GameOverAction::Retry {
-                        let daily = self.sim.as_ref().and_then(|s| s.daily_date.as_ref()).is_some();
-                        if let Some((_, d)) = self.fade.trigger(AppScreen::Playing, daily, self.settings.reduced_motion) {
+                        let daily = self
+                            .sim
+                            .as_ref()
+                            .and_then(|s| s.daily_date.as_ref())
+                            .is_some();
+                        if let Some((_, d)) = self.fade.trigger(
+                            AppScreen::Playing,
+                            daily,
+                            self.settings.reduced_motion,
+                        ) {
                             self.start_run(d);
                         }
                     }
@@ -1531,17 +1849,23 @@ impl ApplicationHandler for PloutoApp {
         if self.window.is_some() {
             return;
         }
-        let (dw, dh) = self.settings.display_size.unwrap_or((1280, 720));
-        let mut attrs = WindowAttributes::default()
-            .with_title("PLOUTO — Stellar Survival")
-            .with_inner_size(LogicalSize::new(dw, dh))
-            .with_min_inner_size(LogicalSize::new(800, 520));
-        if self.settings.fullscreen {
-            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
-        }
-        if let Some(icon) = load_window_icon() {
-            attrs = attrs.with_window_icon(Some(icon));
-        }
+        #[cfg(not(target_os = "android"))]
+        let attrs = {
+            let mut attrs = WindowAttributes::default().with_title("PLOUTO — Stellar Survival");
+            let (dw, dh) = self.settings.display_size.unwrap_or((1280, 720));
+            attrs = attrs
+                .with_inner_size(LogicalSize::new(dw, dh))
+                .with_min_inner_size(LogicalSize::new(800, 520));
+            if self.settings.fullscreen {
+                attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
+            }
+            if let Some(icon) = load_window_icon() {
+                attrs = attrs.with_window_icon(Some(icon));
+            }
+            attrs
+        };
+        #[cfg(target_os = "android")]
+        let attrs = WindowAttributes::default().with_title("PLOUTO — Stellar Survival");
 
         let win = Arc::new(
             event_loop
@@ -1551,11 +1875,29 @@ impl ApplicationHandler for PloutoApp {
         let gpu = GpuContext::new(win.clone()).expect("failed to initialize wgpu context");
         let renderer = FrameRenderer::new(&gpu).expect("failed to initialize GPU renderer");
 
+        self.touch_density = win.scale_factor() as f32;
+        crate::ui::theme::set_ui_density(self.touch_density);
         self.mouse_screen = [gpu.size.0 as f32 * 0.5, gpu.size.1 as f32 * 0.5];
         self.window = Some(win);
         self.gpu = Some(gpu);
         self.renderer = Some(renderer);
         self.last_frame = Instant::now();
+        #[cfg(target_os = "android")]
+        {
+            self.next_android_frame = self.last_frame;
+        }
+    }
+
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.screen == AppScreen::Playing {
+            self.enter_screen(AppScreen::Paused);
+        }
+        self.clear_transient_input();
+        self.accumulator = 0.0;
+        self.last_frame = Instant::now();
+        self.renderer = None;
+        self.gpu = None;
+        self.window = None;
     }
 
     fn window_event(
@@ -1572,19 +1914,38 @@ impl ApplicationHandler for PloutoApp {
             }
             WindowEvent::Resized(new_size) => {
                 if new_size.width > 0 && new_size.height > 0 {
-                    if let (Some(gpu), Some(renderer)) = (self.gpu.as_mut(), self.renderer.as_mut()) {
+                    #[cfg(target_os = "android")]
+                    self.touch.cancel_all();
+                    let (sim_view_w, sim_view_h) =
+                        Self::simulation_view_size(new_size.width, new_size.height);
+                    if let (Some(gpu), Some(renderer)) = (self.gpu.as_mut(), self.renderer.as_mut())
+                    {
                         gpu.resize(new_size.width, new_size.height);
                         renderer.resize(gpu);
                         if let Some(sim) = &mut self.sim {
-                            sim.on_view_resized(
-                                new_size.width,
-                                new_size.height,
-                                self.settings.arena_margin,
-                            );
+                            sim.on_view_resized(sim_view_w, sim_view_h, self.settings.arena_margin);
                         }
                     }
                 }
             }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.touch_density = scale_factor as f32;
+                crate::ui::theme::set_ui_density(self.touch_density);
+                self.touch.cancel_all();
+            }
+            WindowEvent::Focused(false) => {
+                self.clear_transient_input();
+                if self.screen == AppScreen::Playing {
+                    self.enter_screen(AppScreen::Paused);
+                }
+            }
+            #[cfg(target_os = "android")]
+            WindowEvent::Focused(true) => {
+                let now = Instant::now();
+                self.last_frame = now;
+                self.next_android_frame = now;
+            }
+            WindowEvent::Touch(touch) => self.handle_touch(touch, event_loop),
             WindowEvent::CursorMoved { position, .. } => {
                 let raw = [position.x as f32, position.y as f32];
                 if let Some(prev) = self.last_os_cursor {
@@ -1609,7 +1970,11 @@ impl ApplicationHandler for PloutoApp {
                             arena_resized,
                         } = self.settings_ui.on_mouse_move(sx, sy, w, h)
                         {
-                            self.apply_settings_change(resize_window, toggle_fullscreen, arena_resized);
+                            self.apply_settings_change(
+                                resize_window,
+                                toggle_fullscreen,
+                                arena_resized,
+                            );
                         }
                     }
                     AppScreen::Guide => self.guide.on_mouse_move(sx, sy),
@@ -1629,29 +1994,48 @@ impl ApplicationHandler for PloutoApp {
                     if button == MouseButton::Left {
                         self.mouse_left_down = false;
                         self.settings_ui.on_mouse_release();
+                    } else if button == MouseButton::Right {
+                        self.mouse_right_down = false;
                     }
                 }
             },
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        physical_key: PhysicalKey::Code(code),
-                        state,
-                        repeat,
-                        ..
-                    },
-                ..
-            } => match state {
-                ElementState::Pressed => {
-                    self.input_device = InputDevice::KeyboardMouse;
-                    let already_down = !self.keys.insert(code);
-                    self.handle_key_press(code, repeat || already_down, event_loop);
+            WindowEvent::KeyboardInput { event, .. } => {
+                let KeyEvent {
+                    physical_key,
+                    logical_key,
+                    state,
+                    repeat,
+                    ..
+                } = event;
+                let back_key = matches!(
+                    &logical_key,
+                    Key::Named(NamedKey::BrowserBack | NamedKey::Escape)
+                );
+                let code = match physical_key {
+                    PhysicalKey::Code(code) => code,
+                    PhysicalKey::Unidentified(_) if back_key => KeyCode::Escape,
+                    PhysicalKey::Unidentified(_) => return,
+                };
+                match state {
+                    ElementState::Pressed => {
+                        self.input_device = InputDevice::KeyboardMouse;
+                        let already_down = !self.keys.insert(code);
+                        self.handle_key_press(code, repeat || already_down, event_loop);
+                    }
+                    ElementState::Released => {
+                        self.keys.remove(&code);
+                    }
                 }
-                ElementState::Released => {
-                    self.keys.remove(&code);
-                }
-            },
+            }
             WindowEvent::RedrawRequested => {
+                #[cfg(target_os = "android")]
+                if !self
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| window.has_focus())
+                {
+                    return;
+                }
                 self.step_frame();
             }
             _ => {}
@@ -1660,6 +2044,21 @@ impl ApplicationHandler for PloutoApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.pump_gamepad(event_loop);
+        #[cfg(target_os = "android")]
+        {
+            let Some(window) = self.window.as_ref().filter(|window| window.has_focus()) else {
+                event_loop.set_control_flow(ControlFlow::Wait);
+                return;
+            };
+            let now = Instant::now();
+            if now >= self.next_android_frame {
+                // Advance even if Android defers the redraw during a lifecycle change.
+                self.next_android_frame = now + Duration::from_nanos(16_666_667);
+                window.request_redraw();
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_android_frame));
+        }
+        #[cfg(not(target_os = "android"))]
         if let Some(win) = &self.window {
             win.request_redraw();
         }
@@ -1714,7 +2113,11 @@ fn progress_text(cond: AchCondition, cur: i64, target: i64) -> String {
             format!("{} / {}", clock_text(cur), clock_text(target))
         }
         AchCondition::RunFloatAtLeast(_, _) => {
-            format!("{:.1}x / {:.1}x", cur as f32 / 1000.0, target as f32 / 1000.0)
+            format!(
+                "{:.1}x / {:.1}x",
+                cur as f32 / 1000.0,
+                target as f32 / 1000.0
+            )
         }
         _ => format!("{cur} / {target}"),
     }
@@ -1730,7 +2133,11 @@ fn clock_text(thousandths: i64) -> String {
 /// stick are handled by the navigation repeat, so they map to nothing here.
 fn pad_button_key(btn: PadButton, playing: bool, on_menu: bool) -> Option<KeyCode> {
     match btn {
-        PadButton::South => Some(if playing { KeyCode::Space } else { KeyCode::Enter }),
+        PadButton::South => Some(if playing {
+            KeyCode::Space
+        } else {
+            KeyCode::Enter
+        }),
         PadButton::North if playing => Some(KeyCode::KeyQ),
         // B backs out of sub-screens. On the main menu it would quit the app,
         // so it is ignored there (Escape on the keyboard still quits).

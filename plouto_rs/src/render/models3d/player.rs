@@ -5,8 +5,8 @@ use crate::sim::math::Vec2;
 use crate::sim::skins::Palette;
 
 use super::geom::*;
-use super::project::*;
 use super::pod_mesh;
+use super::project::*;
 
 pub(crate) struct PodMesh {
     pub(crate) mesh: Mesh,
@@ -22,22 +22,49 @@ pub(crate) fn build_pod_mesh() -> PodMesh {
     let body_r = V3::new(17.2, 18.2, 14.8);
     hull.ellipsoid(V3::ZERO, body_r, 24, 14, Material::Shell);
     // Subtle lower chin & upper crown reinforcement
-    hull.ellipsoid(V3::new(5.8, 0.0, -5.8), V3::new(12.6, 13.0, 9.5), 18, 10, Material::ShellLight);
+    hull.ellipsoid(
+        V3::new(5.8, 0.0, -5.8),
+        V3::new(12.6, 13.0, 9.5),
+        18,
+        10,
+        Material::ShellLight,
+    );
 
     // Raised, closed 3D visor shell cleanly proud of the forward sphere to prevent Z-fighting.
     let visor_center = V3::new(10.8, 0.0, 2.8);
     let visor_radii = V3::new(8.2, 13.6, 10.0);
     append_ellipsoid_cap_x(&mut visor, visor_center, visor_radii, 24, 8, Material::Dark);
-    append_elliptical_torus_x(&mut visor, visor_center + V3::new(0.8, 0.0, 0.0), 13.8, 10.2, 1.0, 24, 8, Material::Accent);
+    append_elliptical_torus_x(
+        &mut visor,
+        visor_center + V3::new(0.8, 0.0, 0.0),
+        13.8,
+        10.2,
+        1.0,
+        24,
+        8,
+        Material::Accent,
+    );
     visor.with_bias(0, -3.5);
 
     // Upper brow ridge & two glowing cyan oval eyes on the curved visor surface.
-    features.ellipsoid(V3::new(17.4, 0.0, 11.0), V3::new(1.1, 9.0, 1.2), 12, 7, Material::ShellLight);
+    features.ellipsoid(
+        V3::new(17.4, 0.0, 11.0),
+        V3::new(1.1, 9.0, 1.2),
+        12,
+        7,
+        Material::ShellLight,
+    );
 
     for side in [-1.0_f32, 1.0] {
         let visor_ey = side * 4.2;
         let visor_ez = 4.0_f32;
-        let visor_ex = visor_center.x + visor_radii.x * (1.0 - (visor_ey / visor_radii.y).powi(2) - ((visor_ez - visor_center.z) / visor_radii.z).powi(2)).max(0.05).sqrt();
+        let visor_ex = visor_center.x
+            + visor_radii.x
+                * (1.0
+                    - (visor_ey / visor_radii.y).powi(2)
+                    - ((visor_ez - visor_center.z) / visor_radii.z).powi(2))
+                .max(0.05)
+                .sqrt();
         features.ellipsoid(
             V3::new(visor_ex + 0.55, visor_ey, visor_ez),
             V3::new(1.35, 1.85, 3.0),
@@ -58,27 +85,74 @@ pub(crate) fn build_pod_mesh() -> PodMesh {
         // Side thruster pods with glowing cyan ring & core (`player-classic-pod.png`).
         let engine = V3::new(-1.8, side * 16.6, -1.4);
         hull.ellipsoid(engine, V3::new(6.1, 4.5, 4.8), 14, 9, Material::ShellLight);
-        hull.torus(engine + V3::new(0.0, side * 2.1, 0.0), 3.8, 0.9, 16, 7, 1, Material::Glow);
-        hull.ellipsoid(engine + V3::new(0.0, side * 2.3, 0.0), V3::new(2.2, 1.4, 2.2), 10, 7, Material::Glow);
+        hull.torus(
+            engine + V3::new(0.0, side * 2.1, 0.0),
+            3.8,
+            0.9,
+            16,
+            7,
+            1,
+            Material::Glow,
+        );
+        hull.ellipsoid(
+            engine + V3::new(0.0, side * 2.3, 0.0),
+            V3::new(2.2, 1.4, 2.2),
+            10,
+            7,
+            Material::Glow,
+        );
     }
 
     // Three recessed vent slits on the lower chin plate.
     for side in [-1.0_f32, 0.0, 1.0] {
-        features.ellipsoid(V3::new(15.6, side * 2.1, -6.2), V3::new(0.65, 0.48, 1.25), 8, 6, Material::Dark);
+        features.ellipsoid(
+            V3::new(15.6, side * 2.1, -6.2),
+            V3::new(0.65, 0.48, 1.25),
+            8,
+            6,
+            Material::Dark,
+        );
     }
     features.with_bias(0, -6.5);
 
     // Top antenna stalk + glowing gold beacon orb + rear main thruster nozzle.
-    hull.cylinder_z(V3::new(-2.5, 0.0, 0.0), 3.4, 13.5, 16.0, 10, Material::ShellLight);
-    hull.cylinder_z(V3::new(-2.5, 0.0, 0.0), 1.35, 15.0, 21.8, 8, Material::Accent);
-    hull.ellipsoid(V3::new(-2.5, 0.0, 23.2), V3::new(2.7, 2.7, 2.7), 12, 8, Material::Core);
+    hull.cylinder_z(
+        V3::new(-2.5, 0.0, 0.0),
+        3.4,
+        13.5,
+        16.0,
+        10,
+        Material::ShellLight,
+    );
+    hull.cylinder_z(
+        V3::new(-2.5, 0.0, 0.0),
+        1.35,
+        15.0,
+        21.8,
+        8,
+        Material::Accent,
+    );
+    hull.ellipsoid(
+        V3::new(-2.5, 0.0, 23.2),
+        V3::new(2.7, 2.7, 2.7),
+        12,
+        8,
+        Material::Core,
+    );
     let rear = V3::new(-16.2, 0.0, -0.8);
     hull.ellipsoid(rear, V3::new(3.2, 4.6, 3.6), 12, 8, Material::ShellLight);
     hull.torus_x(rear + V3::new(-1.2, 0.0, 0.0), 3.4, 0.95, Material::Accent);
-    hull.ellipsoid(rear + V3::new(-1.8, 0.0, 0.0), V3::new(1.5, 2.2, 2.0), 10, 7, Material::Glow);
+    hull.ellipsoid(
+        rear + V3::new(-1.8, 0.0, 0.0),
+        V3::new(1.5, 2.2, 2.0),
+        10,
+        7,
+        Material::Glow,
+    );
 
     let mut mesh = Mesh::default();
-    mesh.faces.reserve(hull.faces.len() + visor.faces.len() + features.faces.len());
+    mesh.faces
+        .reserve(hull.faces.len() + visor.faces.len() + features.faces.len());
     mesh.faces.extend(hull.faces);
     mesh.faces.extend(visor.faces);
     mesh.faces.extend(features.faces);
@@ -129,9 +203,7 @@ pub fn draw_player_pod(
     reduce_motion: bool,
     palette: &Palette,
 ) {
-    let cap_material = |rgb: [u8; 3], max: u8| {
-        [rgb[0].min(max), rgb[1].min(max), rgb[2].min(max)]
-    };
+    let cap_material = |rgb: [u8; 3], max: u8| [rgb[0].min(max), rgb[1].min(max), rgb[2].min(max)];
     let hull = mix_rgb(palette.body, [12, 24, 38], 0.12);
     let colors = [
         cap_material(hull, 232),
@@ -148,12 +220,13 @@ pub fn draw_player_pod(
     // Rotate the real mesh in world space, then project it through the fixed
     // isometric camera. The camera no longer follows the heading, so the face
     // naturally narrows at side angles and disappears when the pod turns away.
-    draw_world_mesh_culled(&pod.mesh, alpha, center, facing, scale, pitch, roll, yaw, &colors, opacity);
+    draw_world_mesh_culled(
+        &pod.mesh, alpha, center, facing, scale, pitch, roll, yaw, &colors, opacity,
+    );
 
     let view_to_camera = V3::new(-1.0, -1.0, 2.0 * ISO_SCALE_Y / 0.82).normalized();
-    let face_visible = rotate_world_model(V3::new(1.0, 0.0, 0.0), pitch, roll, yaw)
-        .dot(view_to_camera)
-        > 0.10;
+    let face_visible =
+        rotate_world_model(V3::new(1.0, 0.0, 0.0), pitch, roll, yaw).dot(view_to_camera) > 0.10;
     // The eye domes and visor are part of the 3D mesh. Tiny highlights and
     // expression marks use the same 3D transform and disappear with the face.
     for side in [-1.0_f32, 1.0].into_iter().filter(|_| face_visible) {
@@ -237,30 +310,119 @@ pub fn draw_player_pod(
         }
     }
 
-    let pulse = if reduce_motion { 1.0 } else { 0.86 + 0.14 * (time * if boosting { 17.0 } else { 10.0 }).sin() };
+    let pulse = if reduce_motion {
+        1.0
+    } else {
+        0.86 + 0.14 * (time * if boosting { 17.0 } else { 10.0 }).sin()
+    };
     let exhaust = project_player_point(V3::new(-18.2, 0.0, -0.8), center, scale, pitch, roll, yaw);
-    let exhaust_color = if boosting { [255, 155, 65] } else { palette.glow };
-    add.ellipse_glow(exhaust[0], exhaust[1], 4.2 * scale * pulse, 2.2 * scale * pulse, 1.6, linear_rgba_f(exhaust_color, opacity * 0.12, 1.15));
+    let exhaust_color = if boosting {
+        [255, 155, 65]
+    } else {
+        palette.glow
+    };
+    add.ellipse_glow(
+        exhaust[0],
+        exhaust[1],
+        4.2 * scale * pulse,
+        2.2 * scale * pulse,
+        1.6,
+        linear_rgba_f(exhaust_color, opacity * 0.12, 1.15),
+    );
     let beacon = project_player_point(V3::new(-2.5, 0.0, 23.2), center, scale, pitch, roll, yaw);
     // Keep the amber beacon legible as a model detail without blooming over the hull.
-    add.glow(beacon[0], beacon[1], 2.8 * scale * pulse, 1.2, linear_rgba_f(palette.accent, opacity * 0.12, 1.15));
+    add.glow(
+        beacon[0],
+        beacon[1],
+        2.8 * scale * pulse,
+        1.2,
+        linear_rgba_f(palette.accent, opacity * 0.12, 1.15),
+    );
     if boosting {
-        let flicker = if reduce_motion { 1.0 } else { 0.88 + 0.12 * (time * 20.0).sin().abs() };
+        let flicker = if reduce_motion {
+            1.0
+        } else {
+            0.88 + 0.12 * (time * 20.0).sin().abs()
+        };
         for (side, length, width) in [(-1.0_f32, 7.0, 1.5), (0.0, 11.0, 2.4), (1.0, 7.0, 1.5)] {
-            let root = project_player_point(V3::new(-17.8, side * 1.8, -0.8), center, scale, pitch, roll, yaw);
-            let tip = project_player_point(V3::new(-17.8 - length * flicker, side * 0.7, -1.0), center, scale, pitch, roll, yaw);
-            let edge = project_player_point(V3::new(-17.8, side * (1.8 + width), -0.8), center, scale, pitch, roll, yaw);
-            alpha.triangle(root, edge, tip, linear_rgba_f([255, 159, 65], opacity * 0.82, 1.0));
+            let root = project_player_point(
+                V3::new(-17.8, side * 1.8, -0.8),
+                center,
+                scale,
+                pitch,
+                roll,
+                yaw,
+            );
+            let tip = project_player_point(
+                V3::new(-17.8 - length * flicker, side * 0.7, -1.0),
+                center,
+                scale,
+                pitch,
+                roll,
+                yaw,
+            );
+            let edge = project_player_point(
+                V3::new(-17.8, side * (1.8 + width), -0.8),
+                center,
+                scale,
+                pitch,
+                roll,
+                yaw,
+            );
+            alpha.triangle(
+                root,
+                edge,
+                tip,
+                linear_rgba_f([255, 159, 65], opacity * 0.82, 1.0),
+            );
         }
-        add.ellipse_glow(exhaust[0], exhaust[1], 7.0 * scale * pulse, 3.2 * scale * pulse, 1.6, linear_rgba_f([255, 145, 52], opacity * 0.22, 1.25));
+        add.ellipse_glow(
+            exhaust[0],
+            exhaust[1],
+            7.0 * scale * pulse,
+            3.2 * scale * pulse,
+            1.6,
+            linear_rgba_f([255, 145, 52], opacity * 0.22, 1.25),
+        );
     }
     if laser_active {
-        add.ring(center[0], center[1], 24.0 * scale, 20.0 * scale, 2.0 * scale, linear_rgba_f([255, 110, 255], opacity * pulse, 1.8));
+        add.ring(
+            center[0],
+            center[1],
+            24.0 * scale,
+            20.0 * scale,
+            2.0 * scale,
+            linear_rgba_f([255, 110, 255], opacity * pulse, 1.8),
+        );
     }
     if shield > 0 {
-        let shield_pulse = if reduce_motion { 1.0 } else { 0.88 + 0.12 * (time * 4.5).sin() };
-        alpha.circle(center[0], center[1], 25.0 * scale, linear_rgba_f([75, 195, 255], opacity * 0.12 * shield_pulse, 1.0));
-        add.ring(center[0], center[1], 25.0 * scale, 25.0 * scale, 2.2 * scale, linear_rgba_f([125, 225, 255], opacity * 0.72 * shield_pulse, 1.8));
-        add.arc(center[0], center[1], 25.0 * scale, 2.5 * scale, time * 2.2, 1.3, linear_rgba_f([230, 250, 255], opacity * 0.72, 2.0));
+        let shield_pulse = if reduce_motion {
+            1.0
+        } else {
+            0.88 + 0.12 * (time * 4.5).sin()
+        };
+        alpha.circle(
+            center[0],
+            center[1],
+            25.0 * scale,
+            linear_rgba_f([75, 195, 255], opacity * 0.12 * shield_pulse, 1.0),
+        );
+        add.ring(
+            center[0],
+            center[1],
+            25.0 * scale,
+            25.0 * scale,
+            2.2 * scale,
+            linear_rgba_f([125, 225, 255], opacity * 0.72 * shield_pulse, 1.8),
+        );
+        add.arc(
+            center[0],
+            center[1],
+            25.0 * scale,
+            2.5 * scale,
+            time * 2.2,
+            1.3,
+            linear_rgba_f([230, 250, 255], opacity * 0.72, 2.0),
+        );
     }
 }

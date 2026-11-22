@@ -1,6 +1,6 @@
 # Android Touch Layout Hypothesis
 
-**Status:** Layout and interaction proposal only. Android touch input and an Android release target are not implemented or verified.
+**Status (2026-11-17):** The baseline right-handed landscape layout is implemented in the Android Rust target: floating move/aim sticks, Dash/Boost/Ultra actions, live cooldown rings, compact top HUD, Auto-fire and pause controls. Menus, screen text, and the combat scene scale from Android dp and density. The latest APK could not be installed because no device is currently connected to ADB; in-game controls and layout have not been exercised. Mirroring, control customization, and full cutout/gesture-inset integration remain open.
 
 **Reference:** The supplied “Android Touch Control UI/UX Schematic” image. It is treated as a visual layout reference; labels and numeric values in the image are not assumed to match the current game code.
 
@@ -14,24 +14,24 @@ Use the lower-left corner for movement, the lower-right corner for aim and fire,
 
 The layout should scale from 16:9 to 20:9 by anchoring controls to the safe-area corners, not by stretching their touch targets. The extra width on 20:9 belongs mostly to the combat view.
 
-## 2. What the current Rust code supports
+## 2. Current port boundary
 
-The simulation already accepts the combat actions this layout needs through `SimInput`: a movement vector, a world-space aim point, held fire, held boost, a one-step Dash press, and a one-step Ultra press. The desktop app builds that input from the keyboard/mouse; gamepad code maps two sticks and buttons to the same shape. Auto-fire is separate: it is the persisted app setting `settings.auto_shoot` copied into `SimState::auto_shoot`, not a `SimInput` field. The current in-run HUD shows an “AUTO-FIRE OFF” status but has no run-time toggle. A touch quick-toggle therefore needs an app/settings-layer action as well as the ordinary `SimInput` adapter; it must update the persisted setting and take effect immediately.
+The Android app reuses the existing Rust game and simulation. `TouchControls` adapts multitouch into the movement, aim, fire, Boost, Dash, and Ultra inputs consumed by the same run loop. Touch taps also route through the existing screen hit-testing; Auto-fire changes the persisted setting and current run immediately, and pause/Back use the shared screen flow.
 
-The current HUD also carries information omitted from the reference schematic: weapon name and firing/reload progress, skin label, active temporary-effect and relic badges, and the arena-event/status line. The proposed combat layout must preserve the gameplay-relevant weapon and active-effect information. The cosmetic skin label can be collapsed first if the safe area is crowded. The existing HUD does not currently draw touch action buttons or a Dash cooldown gauge; those are proposed mobile controls backed by live simulation state, not existing widgets.
+The Android combat HUD preserves the desktop run information while adding touch sticks, action buttons, and live ability rings. Hull, shield, boss health, weapon, active effects, combo, and score all come from current simulation/HUD state. Android has no audio backend or audio assets, as requested.
+
+The current touch layout uses a density-scaled 24 dp edge inset. It does not yet read device cutout or system-gesture insets, so the safe-area anchors below remain a layout hypothesis until checked on real devices.
 
 Relevant source:
 
-- `plouto_rs/src/sim/state.rs` — `SimInput` fields.
-- `plouto_rs/src/app.rs` — `build_sim_input`, current keyboard/mouse/gamepad mapping.
-- `plouto_rs/src/input/mapping.rs` — gamepad deadzone and aim/fire threshold helpers.
-- `plouto_rs/src/ui/hud.rs` — health, shield, boost, Dash, Ultra, combo, boss, and pause presentation.
-
-The source currently handles mouse movement/buttons and gamepad input. No touch-event handler or Android-specific build configuration was found in the Rust app. Therefore the layout below is not an implementation claim.
+- `plouto_rs/src/input/touch.rs` — pointer ownership, stick vectors, action buttons, and touch layout.
+- `plouto_rs/src/app.rs` — Android window lifecycle, touch-to-game input, settings actions, and shared screen flow.
+- `plouto_rs/src/ui/hud.rs` — compact Android combat HUD and live cooldown/charge rings.
+- `plouto_rs/src/assets.rs` — indexed Android asset extraction and app-private data paths.
 
 ## 3. Landscape screen map
 
-All anchors below are percentages of the **usable safe-area rectangle**, after Android cutout and system-gesture insets. Sizes are in Android density-independent pixels (dp), not physical pixels. These are starting values for a prototype, not measurements from users.
+The target layout uses percentages of the **usable safe-area rectangle**, after Android cutout and system-gesture insets. Sizes are Android density-independent pixels (dp), not physical pixels. The current implementation approximates the edge inset at 24 dp pending device-specific inset handling; the values below are starting points, not user measurements.
 
 ```text
 ┌──────────────────────────── SAFE AREA ─────────────────────────────┐

@@ -724,8 +724,9 @@ fn total_value(key: &str, t: &AchTotals) -> Option<i64> {
 fn evaluate_cond(cond: AchCondition, run: &RunStats, totals: &AchTotals) -> Option<(i64, i64)> {
     match cond {
         AchCondition::RunAtLeast(k, v) => run_value(k, run).map(|c| (c, v)),
-        AchCondition::RunFloatAtLeast(k, thousandths) => run_float(k, run)
-            .map(|c| (((c * 1000.0).round()) as i64, thousandths as i64)),
+        AchCondition::RunFloatAtLeast(k, thousandths) => {
+            run_float(k, run).map(|c| (((c * 1000.0).round()) as i64, thousandths as i64))
+        }
         AchCondition::TotalAtLeast(k, v) => total_value(k, totals).map(|c| (c, v)),
     }
 }

@@ -22,7 +22,7 @@ On Windows, `run.bat` and `run_game.bat` launch the same game. `build_all.bat` c
 | Aim and fire | Mouse and left click | Right stick aims (keeps its last aim when released); fire with right trigger, right bumper, or by pushing the right stick past halfway |
 | Dash | Space | A |
 | Boost | Shift | Left trigger or left bumper |
-| Ultra ability | Q or right click | Y |
+| Ultra ability | Q or right click (Tap: Tier-1 Shockwave; Hold: Tier 2–4 Overdrive) | Y (Tap: Tier-1 Shockwave; Hold: Tier 2–4 Overdrive) |
 | Pause / resume | Escape | Start |
 | Navigate menus | Arrow keys and Enter | D-pad or left stick (held direction repeats); A confirms, B goes back, Start acts as Escape. B and Start do nothing on the main menu, so they cannot quit the game there. |
 
@@ -31,12 +31,19 @@ On Windows, `run.bat` and `run_game.bat` launch the same game. `build_all.bat` c
 - Some pads expose the triggers only as a stick-style axis; on those there is no analog trigger, so use the bumpers for fire and boost.
 - No automated test covers gamepad mapping, and gamepad support has not been tested on real hardware.
 
+## Android port
+
+The `android/` project packages the existing Rust game; it does not contain a second game build. Android uses the same deterministic simulation and adds landscape twin-stick controls, live Dash/Boost/Ultra rings, a density-aware touch HUD and menus, app-private saves, and silent audio. The control layout follows [`docs/design/ANDROID_LAYOUT_HYPOTHESIS.md`](docs/design/ANDROID_LAYOUT_HYPOTHESIS.md).
+
+Open `android/` in Android Studio, or run `android\gradlew.bat assembleDebug` after installing JDK 17, Android SDK API 37 and Build Tools 36, NDK `28.2.13676358`, the Rust Android targets, and `cargo-ndk`. The current debug APK builds for arm64 phones and x86_64 emulators at `android\app\build\outputs\apk\debug\app-debug.apk` and includes density-aware combat rendering. It could not be reinstalled because no Android device is currently connected to ADB; the game has not been launched. A store release still needs the owner's release signing key. See [`docs/reports/ANDROID_PORT_REPORT.md`](docs/reports/ANDROID_PORT_REPORT.md).
+
 ## What’s in the game
 
 - Four open arena shapes—Circle, Donut, Cross, and Diamond—with clear interior lanes and no cover obstacles blocking player or enemy fire. Every five-wave sector shifts the arena circuit colors and pulses the rim on entry.
-- Enemy classes with distinct movement and ranged attacks, introduced through staged wave combinations. Several enemies predict incoming player-shot paths and dodge likely hits; later waves pair close-range pressure with ranged threats and a rotating specialist. Elite modifiers split, reflect shots, add shields, explode on death, repair allies, or protect nearby enemies.
+- 10 enemy roles with distinct movement, prediction, telegraphs, and attack cycles. Enemies use 12 deterministic squad tactics (Phalanx, Pincer, Crossfire, Stalker Ambush, Swarm Encircle, etc.) and coordinate through the threat-budget attack director. Active elite affixes—Volatile, Shielded, Berserker, and Teleporter—introduce dynamic combat pressure.
+- Hold/Tap Charge-Tiered Ultra Overdrive: tapping triggers an immediate Tier-1 Shockwave (~30% boss max HP impact and screen-wide projectile clear), while holding charges through Tier-2 Empowered Wave, Tier-3 Nova Burst, and Tier-4 Cataclysm Overdrive.
 - Arena events create tactical openings: telegraphed meteors and solar flares hit enemy ships too, ranged enemies dodge imminent meteor strikes, and nebula clouds shield enemies that remain inside.
-- Eight named bosses—Storm Sovereign, Prisma Overlord, Forge Warden, Brood Matriarch, Gorgon Juggernaut, Ocular Abyss, Origin Nexus, and Eclipse Archon—with distinct phase shifts, escalating visuals, and readable attack patterns. The in-game Field Guide explains each boss's counterplay.
+- Eight named bosses—Storm Sovereign, Prisma Overlord, Forge Warden, Brood Matriarch, Gorgon Juggernaut, Ocular Abyss, Origin Nexus, and Eclipse Archon—scaled monotonically across all difficulties (1,230 to 13,133 HP on Normal). Every boss features dedicated wave escorts, director-gated attack safety, distinct phase shifts, and telegraphed patterns. The in-game Field Guide explains each boss's counterplay.
 - Weapon upgrades, power-ups, boss-earned run relics, skins, mutators, daily runs, 35 achievements, replays, and persistent scores. Relics can pull salvage farther away, repair hull after a wave, or turn dash endings into a damaging phase pulse.
 - The Hangar has an Achievements tab that lists every achievement with its category, your completion percentage, progress bars, and secret entries shown as "???". Game-over screens show new unlocks and up to two "almost there" progress lines.
 - Animated menus and effects, keyboard-focused settings navigation, buff countdown rings, boss phase feedback, screen shake controls, reduced-motion options, color-aware enemy palettes, and configurable display settings.
@@ -62,7 +69,7 @@ cargo run --bin plouto -- --replay run.json
 
 Use `--help` to see command options. Replays verify the deterministic simulation result recorded in the file.
 
-- The replay file records `SIMULATION_RULES_VERSION` (currently 13, defined in `plouto_rs\src\sim\replay.rs`). Replays recorded under older rules versions are rejected and must be recorded again.
+- The replay file records `SIMULATION_RULES_VERSION` (currently 20, defined in `plouto_rs\src\sim\replay.rs`). Replays recorded under older rules versions are rejected and must be recorded again.
 - A recorded run (`--record`) does not write progress. A replay (`--replay`) never grants achievements.
 
 ## Development
@@ -73,7 +80,11 @@ Run the headless test suite from the repository root:
 cargo test -p plouto_rs
 ```
 
-The suite covers simulation, saves, achievements, bosses, enemies, rendering geometry, and UI behavior. These tests do not open the game window. To additionally run the graphics check for every boss phase and personality on a real graphics adapter, use `cargo test -p plouto_rs --test boss_gpu -- --ignored --nocapture`.
+The suite covers simulation, squad tactics, Ultra combat, saves, achievements, bosses, enemies, rendering geometry, and UI behavior (175 tests passing, 0 failed, 1 ignored adapter-dependent GPU check). These tests do not open the game window. To additionally run the graphics check for every boss phase and personality on a real graphics adapter, use `cargo test -p plouto_rs --test boss_gpu -- --ignored --nocapture`.
+
+Performance is tracked via headless release benchmarks:
+- `cargo run --release -p plouto_rs --example profile_sim` verifies the 60 Hz budget (median ~631 µs, p95 864 µs at 112 actors; p95 3.8 µs on Wave 15 boss).
+- `cargo run --release -p plouto_rs --example profile_bosses` executes full headless bot runs across Waves 1 to 41 on Easy, Normal, and Hard difficulties with monotonic HP scaling and 0 timeouts.
 
 Unexpected Rust panics and fatal application errors append details to `crash.log` in the same data folder as your progress (normally `%LOCALAPPDATA%\Plouto` for installed builds).
 
@@ -85,5 +96,7 @@ Simulation changes must bump `SIMULATION_RULES_VERSION` (see the record and repl
 
 - [docs/README.md](docs/README.md) indexes every document in `docs/`, with one sentence on each and a suggested reading order for a new contributor.
 - [docs/plans/ENEMY_AI_PLAN.md](docs/plans/ENEMY_AI_PLAN.md) is the work order for the enemy AI changes. Its section 0 lists the rules every change follows.
+- [docs/reports/ENEMY_AND_BOSS_OVERHAUL_REPORT.md](docs/reports/ENEMY_AND_BOSS_OVERHAUL_REPORT.md) details the Rules v18 combat architecture, squad tactics, boss redesigns, and benchmarks.
+- [docs/design/ENEMY_BEHAVIOR_SHEETS.md](docs/design/ENEMY_BEHAVIOR_SHEETS.md) documents exact timings, telegraphs, and tactics for all 10 regular enemies and 8 bosses.
 - [docs/design/GAMEPAD.md](docs/design/GAMEPAD.md) and [docs/design/ACHIEVEMENTS.md](docs/design/ACHIEVEMENTS.md) describe the gamepad and achievement behavior in detail.
 - [docs/reports/CHANGELOG.md](docs/reports/CHANGELOG.md) is the change history for the Rust crate.

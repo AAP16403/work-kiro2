@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use crate::render::sdf::{linear_rgba, linear_rgba_f, mix_rgb, SdfBatch};
 use crate::render::text::{AlignX, AlignY, FontId, TextBatch};
 
@@ -10,18 +12,81 @@ pub const DANGER: [u8; 3] = [200, 70, 90];
 pub const SUCCESS: [u8; 3] = [45, 170, 125];
 pub const GOLD: [u8; 3] = [255, 212, 95];
 
-/// Responsive scale matching Python `ui_theme.ui_scale`.
+static UI_DENSITY_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+/// Sets Android's physical-pixel scale per density-independent pixel.
+pub fn set_ui_density(density: f32) {
+    let safe = if density.is_finite() {
+        density.clamp(0.75, 4.0)
+    } else {
+        1.0
+    };
+    UI_DENSITY_BITS.store(safe.to_bits(), Ordering::Relaxed);
+}
+
+/// Android physical pixels per density-independent pixel; desktop UI uses a 1:1 scale.
+#[inline]
+pub fn ui_density() -> f32 {
+    if cfg!(target_os = "android") {
+        f32::from_bits(UI_DENSITY_BITS.load(Ordering::Relaxed)).clamp(0.75, 4.0)
+    } else {
+        1.0
+    }
+}
+
+/// Returns viewport dimensions in Android dp, or desktop pixels.
+#[inline]
+pub fn ui_logical_dimensions(width: u32, height: u32) -> (f32, f32) {
+    let density = ui_density();
+    (
+        width.max(1) as f32 / density,
+        height.max(1) as f32 / density,
+    )
+}
+
+/// Responsive physical-pixel scale from the 980×620 logical design canvas.
 #[inline]
 pub fn ui_scale(width: u32, height: u32) -> f32 {
-    let w = (width.max(1)) as f32;
-    let h = (height.max(1)) as f32;
-    (w / 980.0).min(h / 620.0).clamp(0.85, 1.85)
+    let density = ui_density();
+    let (w, h) = ui_logical_dimensions(width, height);
+    (w / 980.0).min(h / 620.0).clamp(0.85, 1.85) * density
+}
+
+/// Caps a UI scale using design units while keeping Android dimensions density-aware.
+#[inline]
+pub fn ui_scale_cap(scale: f32, max_design_scale: f32) -> f32 {
+    scale.min(max_design_scale * ui_density())
+}
+
+/// Height-based scale cap in design units, converted back to physical pixels on Android.
+#[inline]
+pub fn ui_scale_height_cap(
+    height: u32,
+    reference_height: f32,
+    min_design_scale: f32,
+    max_design_scale: f32,
+) -> f32 {
+    let density = ui_density();
+    ((height.max(1) as f32 / density) / reference_height).clamp(min_design_scale, max_design_scale)
+        * density
+}
+
+/// Scales a font in design pixels while keeping clamp bounds in dp on Android.
+#[inline]
+pub fn ui_scaled_font_px(
+    base_design_px: f32,
+    scale: f32,
+    min_design_px: f32,
+    max_design_px: f32,
+) -> f32 {
+    let density = ui_density();
+    (base_design_px * scale).clamp(min_design_px * density, max_design_px * density)
 }
 
 /// Convert Pyglet reference font size (pt at 96 dpi) into crisp pixel height.
 #[inline]
 pub fn pt_px(base_pt: f32, scale: f32, min_pt: f32) -> f32 {
-    (base_pt * scale).max(min_pt) * (96.0 / 72.0)
+    (base_pt * scale).max(min_pt * ui_density()) * (96.0 / 72.0)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -39,7 +104,15 @@ impl UiRect {
 
     #[inline]
     pub fn contains(&self, px: f32, py: f32) -> bool {
-        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+        let slop = if cfg!(target_os = "android") {
+            f32::from_bits(UI_DENSITY_BITS.load(Ordering::Relaxed)) * 18.0
+        } else {
+            0.0
+        };
+        px >= self.x - slop
+            && px <= self.x + self.w + slop
+            && py >= self.y - slop
+            && py <= self.y + self.h + slop
     }
 
     #[inline]
@@ -162,7 +235,11 @@ pub fn draw_button(
     let corner = (7.0 * scale).clamp(4.0, 12.0);
 
     let bg = mix_rgb(btn.base_col, btn.hover_col, hover_eased * 0.85);
-    let bg_dark = mix_rgb(PANEL, bg, 0.36 + 0.30 * hover_eased + if btn.selected { 0.25 } else { 0.0 });
+    let bg_dark = mix_rgb(
+        PANEL,
+        bg,
+        0.36 + 0.30 * hover_eased + if btn.selected { 0.25 } else { 0.0 },
+    );
     let edge_col = mix_rgb(btn.base_col, [255, 255, 255], 0.35 + 0.45 * hover_eased);
 
     if hover > 0.05 || btn.focused || btn.selected {
@@ -173,7 +250,11 @@ pub fn draw_button(
             r.h + 4.0,
             corner + 2.0,
             2.2,
-            linear_rgba_f(edge_col, (0.32 * hover_eased + if btn.focused { 0.45 } else { 0.0 }) * btn.alpha, 1.0),
+            linear_rgba_f(
+                edge_col,
+                (0.32 * hover_eased + if btn.focused { 0.45 } else { 0.0 }) * btn.alpha,
+                1.0,
+            ),
         );
     }
 
@@ -256,7 +337,13 @@ pub fn draw_chip(
         fill,
         ((if active { 235.0 } else { 190.0 }) * alpha) as u8,
         border,
-        ((if active { 230.0 } else if hovered { 180.0 } else { 95.0 }) * alpha) as u8,
+        ((if active {
+            230.0
+        } else if hovered {
+            180.0
+        } else {
+            95.0
+        }) * alpha) as u8,
         2.0 * scale,
     );
     let (cx, cy) = rect.center();
@@ -326,7 +413,15 @@ pub fn draw_slider(
     }
     let kx = track.x + fill_w;
     let ky = track.y + track.h * 0.5;
-    let kr = (track.h * 0.85 + if grabbed { 2.5 } else if hovered { 1.5 } else { 0.0 }) * scale.clamp(0.85, 1.3);
+    let kr = (track.h * 0.85
+        + if grabbed {
+            2.5
+        } else if hovered {
+            1.5
+        } else {
+            0.0
+        })
+        * scale.clamp(0.85, 1.3);
     sdf.circle(kx, ky, kr, linear_rgba([245, 250, 255], 255, 1.0));
     sdf.ring(kx, ky, kr, kr, 1.6, linear_rgba(accent, 235, 1.0));
 }

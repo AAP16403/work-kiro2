@@ -54,6 +54,18 @@ impl TextBatch {
         self.items.clear();
     }
 
+    /// Moves existing text anchors around a screen-space center without
+    /// changing font sizes, which are scaled separately by the UI layout.
+    pub fn scale_positions_about_center(&mut self, center: [f32; 2], scale: f32) {
+        if !scale.is_finite() || scale <= 0.0 || (scale - 1.0).abs() < 1e-4 {
+            return;
+        }
+        for item in &mut self.items {
+            item.x = center[0] + (item.x - center[0]) * scale;
+            item.y = center[1] + (item.y - center[1]) * scale;
+        }
+    }
+
     pub fn push(&mut self, item: TextDraw) {
         if !item.text.is_empty() && item.color[3] > 0.002 && item.size_px > 1.0 {
             self.items.push(item);
@@ -442,7 +454,12 @@ impl TextRenderer {
         })
     }
 
-    fn get_or_rasterize(&mut self, font_id: FontId, px_size: f32, ch: char) -> (GlyphId, Option<CachedGlyph>) {
+    fn get_or_rasterize(
+        &mut self,
+        font_id: FontId,
+        px_size: f32,
+        ch: char,
+    ) -> (GlyphId, Option<CachedGlyph>) {
         let font = self.fonts.get(font_id);
         let gid = font.glyph_id(ch);
         let px_tenths = (px_size.clamp(4.0, 200.0) * 10.0).round() as u32;
@@ -539,7 +556,9 @@ impl TextRenderer {
                 AlignY::Baseline => item.y,
                 AlignY::Bottom => item.y + total_h - line_h - descent,
                 AlignY::Top => item.y - ascent,
-                AlignY::Center => item.y + (total_h * 0.5) - ascent * 0.65 - (ascent + descent) * 0.25,
+                AlignY::Center => {
+                    item.y + (total_h * 0.5) - ascent * 0.65 - (ascent + descent) * 0.25
+                }
             };
 
             for line in lines {

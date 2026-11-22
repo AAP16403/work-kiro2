@@ -4,9 +4,8 @@ use crate::sim::config::{
     DIAMOND_EXTENT_RATIO, EVENT_FLARE_DAMAGE, EVENT_FLARE_SECTOR_DEG, EVENT_FLARE_SWEEP,
     EVENT_FLARE_THICKNESS, EVENT_FLARE_TICK, EVENT_FLARE_WARN, EVENT_METEOR_DAMAGE,
     EVENT_METEOR_IMPACTS, EVENT_METEOR_LIVE, EVENT_METEOR_MIN_GAP, EVENT_METEOR_RADIUS,
-    EVENT_METEOR_STAGGER,
-    EVENT_METEOR_WARN, EVENT_MIN_WAVE, EVENT_NEBULA_RADIUS, EVENT_NEBULA_SHIELD,
-    EVENT_NEBULA_TTL, EVENT_NEBULA_WARN, EVENT_WAVE_CHANCE,
+    EVENT_METEOR_STAGGER, EVENT_METEOR_WARN, EVENT_MIN_WAVE, EVENT_NEBULA_RADIUS,
+    EVENT_NEBULA_SHIELD, EVENT_NEBULA_TTL, EVENT_NEBULA_WARN, EVENT_WAVE_CHANCE,
 };
 use crate::sim::math::{clamp_entity_to_map, point_segment_distance_sq, Vec2};
 use crate::sim::rng::SimRng;
@@ -76,9 +75,7 @@ impl ArenaEvent {
 
     pub fn active(&self) -> bool {
         match self {
-            ArenaEvent::MeteorShower(m) => {
-                m.zones.iter().any(|z| !z.hit_done || z.live_left > 0.0)
-            }
+            ArenaEvent::MeteorShower(m) => m.zones.iter().any(|z| !z.hit_done || z.live_left > 0.0),
             ArenaEvent::SolarFlare(s) => s.elapsed < EVENT_FLARE_WARN + EVENT_FLARE_SWEEP,
             ArenaEvent::NebulaCloud(n) => n.elapsed < EVENT_NEBULA_WARN + EVENT_NEBULA_TTL,
         }
@@ -118,12 +115,7 @@ pub struct EventStepOutcome {
     pub flare_sweep_started: bool,
 }
 
-fn random_point_in_arena(
-    rng: &mut SimRng,
-    room_radius: f32,
-    reach: f32,
-    map_type: &str,
-) -> Vec2 {
+fn random_point_in_arena(rng: &mut SimRng, room_radius: f32, reach: f32, map_type: &str) -> Vec2 {
     let ang = rng.range_f32(0.0, TAU);
     let r = rng.f32().sqrt() * reach.min(room_radius * 0.92).max(0.0);
     let raw = Vec2::new(ang.cos() * r, ang.sin() * r);
@@ -266,7 +258,9 @@ pub fn update_arena_event(
                     if point_segment_distance_sq(*epos, start, end) > enemy_hit_r * enemy_hit_r {
                         continue;
                     }
-                    if let Some((_, last_hit)) = s.enemy_hit_elapsed.iter_mut().find(|(id, _)| id == eid) {
+                    if let Some((_, last_hit)) =
+                        s.enemy_hit_elapsed.iter_mut().find(|(id, _)| id == eid)
+                    {
                         if s.elapsed - *last_hit >= EVENT_FLARE_TICK {
                             *last_hit = s.elapsed;
                             out.enemy_hits.push((*eid, EVENT_FLARE_DAMAGE));

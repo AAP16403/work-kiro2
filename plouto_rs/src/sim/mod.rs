@@ -27,4 +27,5 @@ pub mod specials;
 pub mod state;
 pub mod steer;
 pub mod step;
+pub mod tactics;
 pub mod weapons;

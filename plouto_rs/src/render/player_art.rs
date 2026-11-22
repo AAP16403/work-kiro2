@@ -4,7 +4,7 @@ use std::f32::consts::TAU;
 use crate::render::models3d::draw_player_pod;
 use crate::render::sdf::{linear_rgba, linear_rgba_f, mix_rgb, SdfBatch};
 use crate::sim::math::Vec2;
-use crate::sim::skins::{LEGACY_GLOW2, Palette};
+use crate::sim::skins::{Palette, LEGACY_GLOW2};
 
 pub const DISSOLVE_S: f32 = 0.9;
 const PLAYER_ART_SCALE: f32 = 1.34;
@@ -77,7 +77,6 @@ pub struct PlayerVisualState {
     hold_aim: Vec2,
     hold_boosting: bool,
     model_yaw: f32,
-    model_yaw_velocity: f32,
 }
 
 impl Default for PlayerVisualState {
@@ -102,7 +101,6 @@ impl PlayerVisualState {
             hold_aim: Vec2::new(1.0, 0.0),
             hold_boosting: false,
             model_yaw: 0.0,
-            model_yaw_velocity: 0.0,
         }
     }
 
@@ -120,7 +118,6 @@ impl PlayerVisualState {
         self.hold_aim = Vec2::new(1.0, 0.0);
         self.hold_boosting = false;
         self.model_yaw = 0.0;
-        self.model_yaw_velocity = 0.0;
     }
 
     #[inline]
@@ -180,14 +177,12 @@ impl PlayerVisualState {
             let target_yaw = aim.y.atan2(aim.x);
             if reduce_motion {
                 self.model_yaw = target_yaw;
-                self.model_yaw_velocity = 0.0;
             } else {
-                let error = (target_yaw - self.model_yaw + std::f32::consts::PI)
-                    .rem_euclid(TAU)
+                let error = (target_yaw - self.model_yaw + std::f32::consts::PI).rem_euclid(TAU)
                     - std::f32::consts::PI;
-                let acceleration = error * 78.0 - self.model_yaw_velocity * 17.6;
-                self.model_yaw_velocity += acceleration * dt;
-                self.model_yaw = (self.model_yaw + self.model_yaw_velocity * dt).rem_euclid(TAU);
+                // Keep a little visual ease, but track the firing heading within a few frames.
+                let follow = 1.0 - (-42.0 * dt).exp();
+                self.model_yaw = (self.model_yaw + error * follow).rem_euclid(TAU);
             }
         } else {
             if !self.was_dead {
@@ -209,7 +204,11 @@ impl PlayerVisualState {
                 sx,
                 sy,
                 if alive { aim } else { self.hold_aim },
-                if alive { is_boosting } else { self.hold_boosting },
+                if alive {
+                    is_boosting
+                } else {
+                    self.hold_boosting
+                },
                 shield,
                 laser_active,
                 damage_flash,
@@ -256,10 +255,25 @@ impl PlayerVisualState {
                 let my = sy + dy * reach * 0.7 + lift;
                 let c = mix_rgb(pal.body, pal.glow, p * 0.6);
                 add_batch.circle(mx, my, shard_r, linear_rgba_f(c, alpha * 0.9, 1.8));
-                add_batch.glow(mx, my, shard_r * 3.0, 1.8, linear_rgba_f(pal.glow, alpha * 0.35, 1.4));
+                add_batch.glow(
+                    mx,
+                    my,
+                    shard_r * 3.0,
+                    1.8,
+                    linear_rgba_f(pal.glow, alpha * 0.35, 1.4),
+                );
             }
             // Fading thruster ember on last living aim
-            draw_pod_thruster_glow(add_batch, sx, sy, self.hold_aim, self.hold_boosting, fade, motion_t, pal);
+            draw_pod_thruster_glow(
+                add_batch,
+                sx,
+                sy,
+                self.hold_aim,
+                self.hold_boosting,
+                fade,
+                motion_t,
+                pal,
+            );
             return;
         }
 
@@ -304,7 +318,10 @@ impl PlayerVisualState {
         };
 
         // Dash ghost trail tracking
-        if !reduce_motion && is_dashing && (!self.was_dashing || real_t - self.last_ghost_t >= GHOST_STEP_S) {
+        if !reduce_motion
+            && is_dashing
+            && (!self.was_dashing || real_t - self.last_ghost_t >= GHOST_STEP_S)
+        {
             if self.ghosts.len() >= GHOST_N {
                 self.ghosts.pop_front();
             }
@@ -420,10 +437,20 @@ fn draw_pod_thruster_glow(
     let iso_aim = crate::sim::math::to_iso_vec(aim);
     let rear_x = px - iso_aim.x * 13.0;
     let rear_y = py - iso_aim.y * 9.0;
-    let col = if is_boosting { [255, 165, 60] } else { pal.glow };
+    let col = if is_boosting {
+        [255, 165, 60]
+    } else {
+        pal.glow
+    };
     let pulse = 0.88 + 0.12 * (t * 14.0).sin();
     let r = (if is_boosting { 22.0 } else { 15.0 }) * pulse;
-    add_batch.glow(rear_x, rear_y, r, 1.8, linear_rgba_f(col, 0.55 * alpha, 1.8));
+    add_batch.glow(
+        rear_x,
+        rear_y,
+        r,
+        1.8,
+        linear_rgba_f(col, 0.55 * alpha, 1.8),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -466,7 +493,15 @@ fn draw_legacy_ship(
         cy - fwd.y * 14.0,
         if is_boosting { 24.0 } else { 16.0 },
         1.8,
-        linear_rgba_f(if is_boosting { [255, 165, 65] } else { LEGACY_GLOW2 }, 0.65 * f, 1.8),
+        linear_rgba_f(
+            if is_boosting {
+                [255, 165, 65]
+            } else {
+                LEGACY_GLOW2
+            },
+            0.65 * f,
+            1.8,
+        ),
     );
 
     let hull_col = if damage_flash > 0.0 {
@@ -475,12 +510,23 @@ fn draw_legacy_ship(
         pal.body
     };
     let nose = [cx + fwd.x * 17.0, cy + fwd.y * 17.0];
-    let left_w = [cx - fwd.x * 12.0 + perp.x * 12.5, cy - fwd.y * 12.0 + perp.y * 12.5];
-    let right_w = [cx - fwd.x * 12.0 - perp.x * 12.5, cy - fwd.y * 12.0 - perp.y * 12.5];
+    let left_w = [
+        cx - fwd.x * 12.0 + perp.x * 12.5,
+        cy - fwd.y * 12.0 + perp.y * 12.5,
+    ];
+    let right_w = [
+        cx - fwd.x * 12.0 - perp.x * 12.5,
+        cy - fwd.y * 12.0 - perp.y * 12.5,
+    ];
     let tail = [cx - fwd.x * 7.5, cy - fwd.y * 7.5];
 
     alpha_batch.triangle(nose, left_w, tail, linear_rgba_f(hull_col, f, 1.05));
-    alpha_batch.triangle(nose, tail, right_w, linear_rgba_f(mix_rgb(hull_col, pal.accent, 0.25), f, 1.05));
+    alpha_batch.triangle(
+        nose,
+        tail,
+        right_w,
+        linear_rgba_f(mix_rgb(hull_col, pal.accent, 0.25), f, 1.05),
+    );
     add_batch.circle(
         cx + fwd.x * 3.0,
         cy + fwd.y * 3.0,
@@ -489,11 +535,25 @@ fn draw_legacy_ship(
     );
 
     if laser_active {
-        add_batch.ring(cx, cy, 19.0, 19.0, 2.0, linear_rgba_f([255, 110, 255], 0.7 * f, 1.9));
+        add_batch.ring(
+            cx,
+            cy,
+            19.0,
+            19.0,
+            2.0,
+            linear_rgba_f([255, 110, 255], 0.7 * f, 1.9),
+        );
     }
     if shield > 0 {
         alpha_batch.circle(cx, cy, 24.0, linear_rgba_f([80, 200, 255], 0.15 * f, 1.1));
-        add_batch.ring(cx, cy, 24.0, 24.0, 2.2, linear_rgba_f([130, 230, 255], 0.8 * f, 1.8));
+        add_batch.ring(
+            cx,
+            cy,
+            24.0,
+            24.0,
+            2.2,
+            linear_rgba_f([130, 230, 255], 0.8 * f, 1.8),
+        );
     }
 }
 

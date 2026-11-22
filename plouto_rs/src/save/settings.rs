@@ -3,8 +3,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::save::atomic::{
-    load_versioned, save_versioned, value_to_bool, value_to_i64, USER_SETTINGS_VERSION,
-    VERSION_KEY,
+    load_versioned, save_versioned, value_to_bool, value_to_i64, USER_SETTINGS_VERSION, VERSION_KEY,
 };
 use crate::sim::config::{
     normalize_shake_level, shake_scale_for_level, RuntimeConfig, ARENA_MARGIN_DEFAULT,
@@ -237,17 +236,25 @@ pub fn save_settings(path: &Path, settings: &UserSettings) -> bool {
         "difficulty".to_string(),
         Value::String(settings.difficulty.clone()),
     );
-    map.insert("map_type".to_string(), Value::String(settings.map_type.clone()));
+    map.insert(
+        "map_type".to_string(),
+        Value::String(settings.map_type.clone()),
+    );
     map.insert(
         "arena_margin".to_string(),
-        serde_json::json!(settings.arena_margin.clamp(ARENA_MARGIN_MIN, ARENA_MARGIN_MAX)),
+        serde_json::json!(settings
+            .arena_margin
+            .clamp(ARENA_MARGIN_MIN, ARENA_MARGIN_MAX)),
     );
     map.insert("auto_shoot".to_string(), Value::Bool(settings.auto_shoot));
     map.insert("fullscreen".to_string(), Value::Bool(settings.fullscreen));
     if let Some((w, h)) = settings.display_size {
         map.insert("display_size".to_string(), serde_json::json!([w, h]));
     }
-    map.insert("gamepad_enabled".to_string(), Value::Bool(settings.gamepad_enabled));
+    map.insert(
+        "gamepad_enabled".to_string(),
+        Value::Bool(settings.gamepad_enabled),
+    );
     map.insert(
         "gamepad_vibration".to_string(),
         Value::Bool(settings.gamepad_vibration),

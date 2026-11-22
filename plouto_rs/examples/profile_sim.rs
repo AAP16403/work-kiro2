@@ -17,8 +17,8 @@ const CHECKPOINT_INTERVAL: usize = 300;
 const GOLDEN_ANGLE: f32 = 2.399_963_1;
 
 const ENEMY_ROLES: [&str; 11] = [
-    "chaser", "bomber", "ranged", "sniper", "tank", "charger", "spitter", "flyer",
-    "engineer", "swarm", "egg_sac",
+    "chaser", "bomber", "ranged", "sniper", "tank", "charger", "spitter", "flyer", "engineer",
+    "swarm", "egg_sac",
 ];
 
 #[derive(Serialize)]
@@ -66,8 +66,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             format!("synthetic-mixed-roles-{enemy_count}-actors"),
         ));
     }
-    scenarios.push(profile_scenario(authored_wave(14), "authored-wave-14-normal".to_string()));
-    scenarios.push(profile_scenario(authored_wave(15), "authored-wave-15-boss".to_string()));
+    scenarios.push(profile_scenario(
+        authored_wave(14),
+        "authored-wave-14-normal".to_string(),
+    ));
+    scenarios.push(profile_scenario(
+        authored_wave(15),
+        "authored-wave-15-boss".to_string(),
+    ));
 
     let report = ProfileReport {
         kind: "headless-rust-simulation-profile",
@@ -207,5 +213,6 @@ fn profile_input(frame: usize) -> SimInput {
         boost_held: frame % 240 < 42,
         dash_pressed: frame % 180 == 0,
         ultra_pressed: frame % 600 == 0,
+        ultra_held: false,
     }
 }

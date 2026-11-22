@@ -1,15 +1,18 @@
 use crate::sim::achievements::RunStats;
 use crate::sim::behaviors::SwarmBrain;
 use crate::sim::config::{
-    enemy_radius, projectile_radius, ARENA_MARGIN_DEFAULT, CRIT_CHANCE_BASE, CRIT_MULT_BASE,
-    MAP_DONUT, PLAYER_HP, PLAYER_RADIUS, ROOM_RADIUS_DEFAULT, RuntimeConfig, SCREEN_H, SCREEN_W,
+    enemy_radius, projectile_radius, RuntimeConfig, ARENA_MARGIN_DEFAULT, CRIT_CHANCE_BASE,
+    CRIT_MULT_BASE, MAP_DONUT, PLAYER_HP, PLAYER_RADIUS, ROOM_RADIUS_DEFAULT, SCREEN_H, SCREEN_W,
     SHAKE_CAP,
 };
 use crate::sim::director::AttackDirectorState;
 use crate::sim::drone::DroneState;
 use crate::sim::enemy::Enemy;
 use crate::sim::events::ArenaEvent;
-use crate::sim::hazards::{LaserBeam, ThunderLine, Trap};
+use crate::sim::hazards::{
+    ArenaCage, BossMeteor, GravityField, LaserBeam, PendingSplit, PhalanxSpear, RefractionNode,
+    ThunderLine, Trap, UltraWave,
+};
 use crate::sim::layout::Obstacle;
 use crate::sim::level::{difficulty_mods, UltraPityTracker};
 use crate::sim::math::{clamp_entity_to_map, compute_room_radius, Vec2};
@@ -18,8 +21,8 @@ use crate::sim::mutators::{
 };
 use crate::sim::perception::PerceptionMemory;
 use crate::sim::player::Player;
-use crate::sim::projectile::Projectile;
 use crate::sim::powerup::PowerUp;
+use crate::sim::projectile::Projectile;
 use crate::sim::rng::SimRng;
 use crate::sim::rpg::{
     recompute_temp_mods, ActiveTempReward, PermRewardDef, TempMods, TempRewardDef,
@@ -28,6 +31,7 @@ use crate::sim::score::ScoreTracker;
 use crate::sim::skins::{get_skin, RunSkin, DEFAULT_SKIN_ID};
 use crate::sim::specials::{AfterburnSystem, ChainSystem, EchoRing, RepulsorSystem, ShardPool};
 use crate::sim::steer::FormationState;
+use crate::sim::tactics::SquadTacticState;
 use crate::sim::weapons::get_weapon_for_wave;
 
 #[derive(Debug, Clone, Default)]
@@ -38,6 +42,7 @@ pub struct SimInput {
     pub boost_held: bool,
     pub dash_pressed: bool,
     pub ultra_pressed: bool,
+    pub ultra_held: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -279,6 +284,13 @@ pub struct SimState {
     pub traps: Vec<Trap>,
     pub lasers: Vec<LaserBeam>,
     pub thunders: Vec<ThunderLine>,
+    pub arena_cages: Vec<ArenaCage>,
+    pub boss_meteors: Vec<BossMeteor>,
+    pub phalanx_spears: Vec<PhalanxSpear>,
+    pub refraction_nodes: Vec<RefractionNode>,
+    pub gravity_fields: Vec<GravityField>,
+    pub ultra_waves: Vec<UltraWave>,
+    pub pending_splits: Vec<PendingSplit>,
 
     pub drone: DroneState,
     pub chain: ChainSystem,
@@ -290,6 +302,7 @@ pub struct SimState {
     pub perception_mem: PerceptionMemory,
     pub formation: FormationState,
     pub director: AttackDirectorState,
+    pub squad_tactics: SquadTacticState,
     pub arena_event: Option<ArenaEvent>,
     pub pity: UltraPityTracker,
 
@@ -333,7 +346,8 @@ impl SimState {
         let rules = apply_mutators(&mutators);
         let mods = difficulty_mods(&difficulty);
 
-        let skin_def = get_skin(&setup.skin_id).unwrap_or_else(|| get_skin(DEFAULT_SKIN_ID).unwrap());
+        let skin_def =
+            get_skin(&setup.skin_id).unwrap_or_else(|| get_skin(DEFAULT_SKIN_ID).unwrap());
         let run_skin = RunSkin::from_skin_id(skin_def.id);
 
         let room_radius = if setup.view_w > 0 && setup.view_h > 0 {
@@ -391,6 +405,13 @@ impl SimState {
             traps: Vec::with_capacity(16),
             lasers: Vec::with_capacity(16),
             thunders: Vec::with_capacity(8),
+            arena_cages: Vec::with_capacity(2),
+            boss_meteors: Vec::with_capacity(16),
+            phalanx_spears: Vec::with_capacity(16),
+            refraction_nodes: Vec::with_capacity(4),
+            gravity_fields: Vec::with_capacity(2),
+            ultra_waves: Vec::with_capacity(2),
+            pending_splits: Vec::with_capacity(4),
             drone: DroneState::new(),
             chain: ChainSystem::new(),
             repulsor: RepulsorSystem::new(),
@@ -401,6 +422,7 @@ impl SimState {
             perception_mem: PerceptionMemory::new(max_hp, setup.view_w, setup.view_h),
             formation: FormationState::new(spawn_pos),
             director: AttackDirectorState::default(),
+            squad_tactics: SquadTacticState::default(),
             arena_event: None,
             pity: UltraPityTracker::default(),
             wave_active: false,
@@ -437,9 +459,8 @@ impl SimState {
     }
 
     pub fn effective_player_damage(&self) -> i32 {
-        let dmg = (self.player.damage as f32)
-            * self.temp_mods.damage
-            * self.rules.player_damage_mult;
+        let dmg =
+            (self.player.damage as f32) * self.temp_mods.damage * self.rules.player_damage_mult;
         (dmg + 0.5).floor().max(1.0) as i32
     }
 
@@ -512,19 +533,10 @@ impl SimState {
         self.perception_mem.view_w = view_w;
         self.perception_mem.view_h = view_h;
         let p_pad = PLAYER_RADIUS * 2.0 + 4.0;
-        self.player.pos = clamp_entity_to_map(
-            self.player.pos,
-            self.room_radius,
-            p_pad,
-            &self.map_type,
-        );
+        self.player.pos =
+            clamp_entity_to_map(self.player.pos, self.room_radius, p_pad, &self.map_type);
         for e in &mut self.enemies {
-            e.pos = clamp_entity_to_map(
-                e.pos,
-                self.room_radius,
-                e.radius + 6.0,
-                &self.map_type,
-            );
+            e.pos = clamp_entity_to_map(e.pos, self.room_radius, e.radius + 6.0, &self.map_type);
             e.prev_pos = e.pos;
         }
         for pu in &mut self.powerups {

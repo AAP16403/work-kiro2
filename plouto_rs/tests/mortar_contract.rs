@@ -55,7 +55,10 @@ fn mortar_reload_is_enforced_by_live_auto_fire_even_with_stacked_fire_rate() {
         }
     }
 
-    assert!(shot_times.len() >= 4, "mortar stopped firing: {shot_times:?}");
+    assert!(
+        shot_times.len() >= 4,
+        "mortar stopped firing: {shot_times:?}"
+    );
     for pair in shot_times.windows(2) {
         let interval = pair[1] - pair[0];
         assert!(
@@ -117,8 +120,18 @@ fn mortar_splash_reaches_168_units_and_keeps_a_240ms_rendered_blast() {
     state.projectiles.push(shell);
     let events = step(&mut state, &SimInput::default(), DT);
 
-    let hp = |id| state.enemies.iter().find(|enemy| enemy.id == id).unwrap().hp;
-    assert!(hp(7101) < 1_000, "target inside the 168-unit blast was missed");
+    let hp = |id| {
+        state
+            .enemies
+            .iter()
+            .find(|enemy| enemy.id == id)
+            .unwrap()
+            .hp
+    };
+    assert!(
+        hp(7101) < 1_000,
+        "target inside the 168-unit blast was missed"
+    );
     assert_eq!(hp(7102), 1_000, "target beyond the 168-unit blast was hit");
 
     let (blast_radius, blast_ttl) = events

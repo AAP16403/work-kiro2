@@ -10,8 +10,8 @@ use crate::sim::achievements::{
 };
 use crate::sim::skins::{get_skin, unlock_hint, DEFAULT_SKIN_ID, SKINS};
 use crate::ui::theme::{
-    draw_button, draw_chip, draw_panel, pt_px, ui_scale, ButtonStyle, UiRect, ACCENT, BACKGROUND,
-    DANGER, MUTED, PANEL, SUCCESS, TEXT,
+    draw_button, draw_chip, draw_panel, pt_px, ui_scale, ui_scale_cap, ButtonStyle, UiRect, ACCENT,
+    BACKGROUND, DANGER, MUTED, PANEL, SUCCESS, TEXT,
 };
 
 const MESSAGE_SECONDS: f32 = 3.0;
@@ -193,7 +193,10 @@ impl HangarScreen {
             return HangarAction::None;
         };
         if !skin_is_unlocked(&self.progress, skin_id) {
-            self.flash(format!("{} is locked. {}", skin.name, unlock_hint(skin)), DANGER);
+            self.flash(
+                format!("{} is locked. {}", skin.name, unlock_hint(skin)),
+                DANGER,
+            );
             return HangarAction::LockedRefused;
         }
         self.progress.selected_skin = skin.id.to_string();
@@ -222,12 +225,21 @@ impl HangarScreen {
         let on_ach = self.tab == HangarTab::Achievements;
         self.btn_skins.selected = !on_ach;
         self.btn_ach.selected = on_ach;
-        self.btn_skins
-            .update_hover(self.has_pointer && layout.btn_skins.contains(mx, my), dt, reduce_motion);
-        self.btn_ach
-            .update_hover(self.has_pointer && layout.btn_ach.contains(mx, my), dt, reduce_motion);
-        self.btn_back
-            .update_hover(self.has_pointer && layout.btn_back.contains(mx, my), dt, reduce_motion);
+        self.btn_skins.update_hover(
+            self.has_pointer && layout.btn_skins.contains(mx, my),
+            dt,
+            reduce_motion,
+        );
+        self.btn_ach.update_hover(
+            self.has_pointer && layout.btn_ach.contains(mx, my),
+            dt,
+            reduce_motion,
+        );
+        self.btn_back.update_hover(
+            self.has_pointer && layout.btn_back.contains(mx, my),
+            dt,
+            reduce_motion,
+        );
         self.btn_prev.alpha = if on_ach { 1.0 } else { 0.0 };
         self.btn_next.alpha = if on_ach { 1.0 } else { 0.0 };
         self.btn_prev.update_hover(
@@ -350,7 +362,7 @@ impl HangarScreen {
     fn compute_layout(&self, view_w: u32, view_h: u32) -> HangarLayout {
         let w = view_w as f32;
         let h = view_h as f32;
-        let s = ui_scale(view_w, view_h).min(1.35);
+        let s = ui_scale_cap(ui_scale(view_w, view_h), 1.35);
         let cx = w * 0.5;
         let title_y = h - 46.0 * s;
         let sub_y = title_y - 38.0 * s;
@@ -507,7 +519,10 @@ impl HangarScreen {
         let (footer_txt, footer_col) = if self.message_left > 0.0 && !self.message.is_empty() {
             (self.message.as_str(), self.message_color)
         } else if self.tab == HangarTab::Skins {
-            ("ARROWS move  |  ENTER select  |  TAB achievements  |  ESC back", MUTED)
+            (
+                "ARROWS move  |  ENTER select  |  TAB achievements  |  ESC back",
+                MUTED,
+            )
         } else {
             ("ARROWS page  |  TAB skins  |  ESC back", MUTED)
         };
@@ -549,7 +564,8 @@ impl HangarScreen {
             }
             let is_selected = *sid == selected_id;
             let is_cursor = idx == self.cursor;
-            let is_hovered = self.has_pointer && rect.contains(self.hovered_pos[0], self.hovered_pos[1]);
+            let is_hovered =
+                self.has_pointer && rect.contains(self.hovered_pos[0], self.hovered_pos[1]);
 
             if is_cursor {
                 let pad = 3.0 * s;
@@ -649,7 +665,11 @@ impl HangarScreen {
                 1.2,
                 BACKGROUND,
                 235,
-                if unlocked { skin.palette.glow } else { [70, 82, 100] },
+                if unlocked {
+                    skin.palette.glow
+                } else {
+                    [70, 82, 100]
+                },
                 if is_selected { 170 } else { 70 },
                 0.0,
             );
@@ -708,8 +728,13 @@ impl HangarScreen {
             }
         }
 
-        let sel_name = get_skin(selected_id).map(|s| s.name).unwrap_or("Standard Pod");
-        let band = format!("Selected: {sel_name}   |   {unlocked_n} of {} unlocked", SKINS.len());
+        let sel_name = get_skin(selected_id)
+            .map(|s| s.name)
+            .unwrap_or("Standard Pod");
+        let band = format!(
+            "Selected: {sel_name}   |   {unlocked_n} of {} unlocked",
+            SKINS.len()
+        );
         ui_text.draw(
             band,
             FontId::Regular,
@@ -759,7 +784,11 @@ impl HangarScreen {
                 r,
                 7.0 * s,
                 1.4,
-                mix_rgb(PANEL, if earned { SUCCESS } else { MUTED }, if earned { 0.14 } else { 0.04 }),
+                mix_rgb(
+                    PANEL,
+                    if earned { SUCCESS } else { MUTED },
+                    if earned { 0.14 } else { 0.04 },
+                ),
                 215,
                 if earned { SUCCESS } else { [82, 96, 118] },
                 if earned { 180 } else { 90 },
@@ -791,8 +820,12 @@ impl HangarScreen {
                 true,
             );
             let desc_px = pt_px(11.5, s, 9.5);
-            let desc_fit =
-                fonts.fit_text(FontId::Regular, desc_px, shown_description(ach, earned), text_w);
+            let desc_fit = fonts.fit_text(
+                FontId::Regular,
+                desc_px,
+                shown_description(ach, earned),
+                text_w,
+            );
             ui_text.draw(
                 desc_fit,
                 FontId::Regular,
@@ -806,7 +839,12 @@ impl HangarScreen {
                 false,
             );
 
-            let chip_r = UiRect::new(right_edge - chip_w, row_y + row_h - 10.0 * s - chip_h, chip_w, chip_h);
+            let chip_r = UiRect::new(
+                right_edge - chip_w,
+                row_y + row_h - 10.0 * s - chip_h,
+                chip_w,
+                chip_h,
+            );
             draw_chip(
                 ui_alpha,
                 ui_text,
@@ -859,7 +897,11 @@ impl HangarScreen {
                         );
                     }
                     ui_text.draw(
-                        format!("{} / {}", fmt_value(ach.cond, shown), fmt_value(ach.cond, target)),
+                        format!(
+                            "{} / {}",
+                            fmt_value(ach.cond, shown),
+                            fmt_value(ach.cond, target)
+                        ),
                         FontId::Regular,
                         pt_px(10.5, s, 8.5),
                         right_edge,
@@ -960,7 +1002,12 @@ fn best_known_run(p: &ProgressData) -> RunStats {
     run
 }
 
-fn ach_progress(ach: &AchievementDef, earned: bool, best: &RunStats, totals: &AchTotals) -> AchProgress {
+fn ach_progress(
+    ach: &AchievementDef,
+    earned: bool,
+    best: &RunStats,
+    totals: &AchTotals,
+) -> AchProgress {
     if earned || ach.secret {
         return AchProgress::Nothing;
     }

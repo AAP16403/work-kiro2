@@ -33,10 +33,13 @@ pub struct Player {
     pub ultra_cd_until: f32,
     pub ultra_cd_duration: f32,
     pub ultra_variant_idx: usize,
+    pub ultra_hold_armed: bool,
+    pub ultra_charge_t: f32,
     pub current_weapon: Weapon,
     pub is_dashing: bool,
     pub dash_timer: f32,
     pub dash_cooldown: f32,
+    pub dash_cooldown_duration: f32,
     pub dash_direction: Vec2,
     pub dash_speed: f32,
     pub dash_charges: i32,
@@ -83,10 +86,13 @@ impl Player {
             ultra_cd_until: 0.0,
             ultra_cd_duration: ULTRA_COOLDOWN,
             ultra_variant_idx: 0,
+            ultra_hold_armed: false,
+            ultra_charge_t: 0.0,
             current_weapon: get_weapon("basic"),
             is_dashing: false,
             dash_timer: 0.0,
             dash_cooldown: 0.0,
+            dash_cooldown_duration: 0.0,
             dash_direction: Vec2::ZERO,
             dash_speed: 800.0,
             dash_charges: 1,
@@ -131,7 +137,8 @@ pub fn perform_dash(
     player.dash_charges = (player.dash_charges - 1).max(0);
 
     if player.dash_charges == player.dash_max_charges - 1 {
-        player.dash_cooldown = time + compute_dash_cd(diff_mod, perm_mod);
+        player.dash_cooldown_duration = compute_dash_cd(diff_mod, perm_mod);
+        player.dash_cooldown = time + player.dash_cooldown_duration;
     }
 
     player.invincibility_timer = 0.15;
@@ -159,8 +166,26 @@ pub fn recharge_dash(player: &mut Player, time: f32, diff_mod: f32, perm_mod: f3
     }
     player.dash_charges = (player.dash_charges + 1).min(player.dash_max_charges);
     if player.dash_charges < player.dash_max_charges {
-        player.dash_cooldown = time + compute_dash_cd(diff_mod, perm_mod);
+        player.dash_cooldown_duration = compute_dash_cd(diff_mod, perm_mod);
+        player.dash_cooldown = time + player.dash_cooldown_duration;
+    } else {
+        player.dash_cooldown_duration = 0.0;
     }
+}
+
+pub fn shorten_dash_cooldown(player: &mut Player, now: f32, new_duration: f32) {
+    if player.dash_charges >= player.dash_max_charges
+        || player.dash_cooldown <= now
+        || player.dash_cooldown_duration <= 0.0
+        || new_duration >= player.dash_cooldown_duration
+    {
+        return;
+    }
+
+    let started_at = player.dash_cooldown - player.dash_cooldown_duration;
+    let new_deadline = (started_at + new_duration).max(now);
+    player.dash_cooldown = player.dash_cooldown.min(new_deadline);
+    player.dash_cooldown_duration = new_duration;
 }
 
 pub fn format_dash_hud(player: &Player, current_time: f32) -> String {
@@ -187,7 +212,9 @@ pub fn update_boost(
     let can_start = is_inf || (player.boost_energy >= 12.0);
     let can_sustain = is_inf || (player.boost_energy > 0.0);
 
-    if boost_requested && ((player.is_boosting && can_sustain) || (!player.is_boosting && can_start)) {
+    if boost_requested
+        && ((player.is_boosting && can_sustain) || (!player.is_boosting && can_start))
+    {
         player.is_boosting = true;
         if !is_inf {
             player.boost_energy = (player.boost_energy - player.boost_drain_rate * dt).max(0.0);
@@ -198,7 +225,8 @@ pub fn update_boost(
     } else {
         player.is_boosting = false;
         if player.boost_energy < player.boost_max_energy {
-            player.boost_energy = (player.boost_energy + player.boost_recharge_rate * dt).min(player.boost_max_energy);
+            player.boost_energy = (player.boost_energy + player.boost_recharge_rate * dt)
+                .min(player.boost_max_energy);
         }
     }
     player.is_boosting

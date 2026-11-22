@@ -31,7 +31,9 @@ pub struct DailyResult {
 }
 
 pub fn is_daily_run(daily_date: Option<&str>) -> bool {
-    daily_date.and_then(|date| normalise_date(date).ok()).is_some()
+    daily_date
+        .and_then(|date| normalise_date(date).ok())
+        .is_some()
 }
 
 pub fn today_iso() -> String {

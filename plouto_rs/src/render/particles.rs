@@ -10,6 +10,7 @@ use crate::sim::config::{
 };
 use crate::sim::math::{dist, to_iso_cam, Vec2};
 use crate::sim::state::SimEvent;
+use crate::ui::theme::ui_scaled_font_px;
 
 const MOTE_DRAG: f32 = 2.5;
 const DASH_SAMPLE_S: f32 = 0.03;
@@ -324,10 +325,18 @@ impl ParticleSystem {
         }
     }
 
-    pub fn burst_dissolve(&mut self, pos: Vec2, color: [u8; 3], count: usize, reach: f32, boost: f32) {
+    pub fn burst_dissolve(
+        &mut self,
+        pos: Vec2,
+        color: [u8; 3],
+        count: usize,
+        reach: f32,
+        boost: f32,
+    ) {
         let base_ang = self.rng.gen_range(0.0..TAU);
         for i in 0..count {
-            let ang = base_ang + (i as f32 / count.max(1) as f32) * TAU + self.rng.gen_range(-0.22..0.22);
+            let ang =
+                base_ang + (i as f32 / count.max(1) as f32) * TAU + self.rng.gen_range(-0.22..0.22);
             let spd = (reach * 2.4 + 45.0) * boost * self.rng.gen_range(0.7..1.25);
             let life = self.rng.gen_range(0.28..0.52);
             self.motes.push(DissolveMote {
@@ -451,14 +460,43 @@ impl ParticleSystem {
                     });
                     self.emit_sparks(*to, *color, 3, 95.0, 0.22, 1.8, None, TAU);
                 }
-                SimEvent::DeathExplosion { pos, color, behavior } => {
+                SimEvent::DeathExplosion {
+                    pos,
+                    color,
+                    behavior,
+                } => {
                     let is_boss = behavior.starts_with("boss_");
                     let is_bomb_blast = behavior == "bomber_blast";
                     if is_bomb_blast {
                         let spark_count = if reduce_motion { 7 } else { 16 };
-                        self.emit_sparks(*pos, [255, 145, 66], spark_count, 245.0, 0.30, 3.4, None, TAU);
-                        self.emit_sparks(*pos, [255, 236, 192], (spark_count / 2).max(3), 300.0, 0.17, 2.0, None, TAU);
-                        self.add_ground_ring(*pos, [255, 128, 54], BOMB_BLAST_RADIUS, 0.32, 0.0, true);
+                        self.emit_sparks(
+                            *pos,
+                            [255, 145, 66],
+                            spark_count,
+                            245.0,
+                            0.30,
+                            3.4,
+                            None,
+                            TAU,
+                        );
+                        self.emit_sparks(
+                            *pos,
+                            [255, 236, 192],
+                            (spark_count / 2).max(3),
+                            300.0,
+                            0.17,
+                            2.0,
+                            None,
+                            TAU,
+                        );
+                        self.add_ground_ring(
+                            *pos,
+                            [255, 128, 54],
+                            BOMB_BLAST_RADIUS,
+                            0.32,
+                            0.0,
+                            true,
+                        );
                         self.add_ground_ring(
                             *pos,
                             [255, 210, 145],
@@ -480,8 +518,28 @@ impl ParticleSystem {
                     } else {
                         let cnt = if is_boss { 40 } else { 18 };
                         let spd = if is_boss { 230.0 } else { 155.0 };
-                        self.emit(*pos, *color, cnt, spd, 0.45, if is_boss { 3.8 } else { 2.8 }, None, TAU, true);
-                        self.emit(*pos, [255, 245, 210], cnt / 3, spd * 1.15, 0.25, 2.4, None, TAU, true);
+                        self.emit(
+                            *pos,
+                            *color,
+                            cnt,
+                            spd,
+                            0.45,
+                            if is_boss { 3.8 } else { 2.8 },
+                            None,
+                            TAU,
+                            true,
+                        );
+                        self.emit(
+                            *pos,
+                            [255, 245, 210],
+                            cnt / 3,
+                            spd * 1.15,
+                            0.25,
+                            2.4,
+                            None,
+                            TAU,
+                            true,
+                        );
                         self.add_ground_ring(
                             *pos,
                             *color,
@@ -490,17 +548,22 @@ impl ParticleSystem {
                             0.0,
                             true,
                         );
-                        self.add_glow(
-                            *pos,
-                            *color,
-                            if is_boss { 75.0 } else { 36.0 },
-                            0.22,
-                        );
+                        self.add_glow(*pos, *color, if is_boss { 75.0 } else { 36.0 }, 0.22);
                     }
                 }
                 SimEvent::KillBurst { pos, color, big } => {
                     let cnt = if *big { 22 } else { 10 };
-                    self.emit(*pos, *color, cnt, if *big { 190.0 } else { 130.0 }, 0.38, if *big { 3.3 } else { 2.4 }, None, TAU, true);
+                    self.emit(
+                        *pos,
+                        *color,
+                        cnt,
+                        if *big { 190.0 } else { 130.0 },
+                        0.38,
+                        if *big { 3.3 } else { 2.4 },
+                        None,
+                        TAU,
+                        true,
+                    );
                 }
                 SimEvent::BossDeath(pos, color) => {
                     self.emit(*pos, *color, 45, 260.0, 0.65, 4.2, None, TAU, true);
@@ -528,7 +591,12 @@ impl ParticleSystem {
                     self.add_ground_ring(*pos, [255, 185, 90], 192.0 * 0.45, 0.28, 0.0, true);
                     self.add_glow(*pos, [255, 175, 70], 68.0, 0.18);
                 }
-                SimEvent::Shockwave { pos, color, max_radius, ttl } => {
+                SimEvent::Shockwave {
+                    pos,
+                    color,
+                    max_radius,
+                    ttl,
+                } => {
                     self.add_ground_ring(*pos, *color, *max_radius, *ttl, 0.0, true);
                 }
                 SimEvent::PickupCollection { pos, color } => {
@@ -543,7 +611,17 @@ impl ParticleSystem {
                     self.emit(*pos, *color, 8, 140.0, 0.25, 2.5, Some(back), 0.45, true);
                 }
                 SimEvent::MuzzleFlash { pos, dir } => {
-                    self.emit(*pos, [255, 235, 175], 3, 130.0, 0.12, 1.8, Some(*dir), 0.35, true);
+                    self.emit(
+                        *pos,
+                        [255, 235, 175],
+                        3,
+                        130.0,
+                        0.12,
+                        1.8,
+                        Some(*dir),
+                        0.35,
+                        true,
+                    );
                 }
                 SimEvent::LaserBeamFx { start, end, color } => {
                     self.add_laser_beam(*start, *end, *color);
@@ -569,19 +647,52 @@ impl ParticleSystem {
                 }
                 SimEvent::BoostFlame { pos, dir } => {
                     let back = -(*dir);
-                    self.emit(*pos, [130, 220, 255], 3, 160.0, 0.22, 3.0, Some(back), 0.35, true);
-                    self.emit(*pos, [255, 140, 40], 4, 130.0, 0.30, 3.6, Some(back), 0.55, true);
+                    self.emit(
+                        *pos,
+                        [130, 220, 255],
+                        3,
+                        160.0,
+                        0.22,
+                        3.0,
+                        Some(back),
+                        0.35,
+                        true,
+                    );
+                    self.emit(
+                        *pos,
+                        [255, 140, 40],
+                        4,
+                        130.0,
+                        0.30,
+                        3.6,
+                        Some(back),
+                        0.55,
+                        true,
+                    );
                 }
                 SimEvent::StepDust { pos, dir } => {
                     let back = -(*dir);
-                    self.emit(*pos, [175, 195, 215], 2, 55.0, 0.25, 1.9, Some(back), 0.5, true);
+                    self.emit(
+                        *pos,
+                        [175, 195, 215],
+                        2,
+                        55.0,
+                        0.25,
+                        1.9,
+                        Some(back),
+                        0.5,
+                        true,
+                    );
                 }
                 SimEvent::EliteAura { pos, color } => {
                     let ang = self.rng.gen_range(0.0..TAU);
                     let p = *pos + Vec2::new(ang.cos() * 18.0, ang.sin() * 18.0);
                     self.emit(p, *color, 1, 25.0, 0.35, 2.1, None, TAU, true);
                 }
-                SimEvent::RepulsorBlast { pos, stunned_positions } => {
+                SimEvent::RepulsorBlast {
+                    pos,
+                    stunned_positions,
+                } => {
                     self.add_ground_ring(*pos, [190, 240, 255], 220.0, 0.45, 0.0, true);
                     self.add_glow(*pos, [190, 240, 255], 70.0, 0.22);
                     for sp in stunned_positions {
@@ -592,10 +703,20 @@ impl ParticleSystem {
                     self.add_glow(*pos, *color, (*radius).max(90.0), 0.25);
                     self.add_ground_ring(*pos, *color, *radius, 0.35, 0.0, true);
                 }
-                SimEvent::Popup { pos, text, color, big } => {
+                SimEvent::Popup {
+                    pos,
+                    text,
+                    color,
+                    big,
+                } => {
                     self.add_popup(*pos, text.clone(), *color, *big);
                 }
-                SimEvent::Banner { title, subtitle, color, duration } => {
+                SimEvent::Banner {
+                    title,
+                    subtitle,
+                    color,
+                    duration,
+                } => {
                     self.push_banner(title.clone(), subtitle.clone(), *color, *duration);
                 }
                 SimEvent::ScreenFlashHit(s) => {
@@ -723,7 +844,13 @@ impl ParticleSystem {
                 DASH_THICKNESS * frac,
                 linear_rgba_f(s.color, frac * 0.62, 1.75),
             );
-            add_batch.glow(sx, sy, 14.0 * frac, 1.8, linear_rgba_f(s.color, frac * 0.4, 1.6));
+            add_batch.glow(
+                sx,
+                sy,
+                14.0 * frac,
+                1.8,
+                linear_rgba_f(s.color, frac * 0.4, 1.6),
+            );
         }
 
         // 2. Particles
@@ -740,7 +867,13 @@ impl ParticleSystem {
                     let r = p.size * (0.45 + 0.55 * frac);
                     add_batch.circle(sx, sy, r, linear_rgba_f(p.color, frac * 0.9, 1.9));
                     if p.size >= 2.8 {
-                        add_batch.glow(sx, sy, r * 2.2, 1.8, linear_rgba_f(p.color, frac * 0.35, 1.4));
+                        add_batch.glow(
+                            sx,
+                            sy,
+                            r * 2.2,
+                            1.8,
+                            linear_rgba_f(p.color, frac * 0.35, 1.4),
+                        );
                     }
                 }
                 ParticleKind::Spark => {
@@ -766,7 +899,14 @@ impl ParticleSystem {
                     let rx = (p.size * (0.15 + 0.85 * k)).max(1.0);
                     let ry = (rx * p.aspect).max(0.5);
                     let thick = (3.4 * frac).max(1.0);
-                    add_batch.ring(sx, sy, rx, ry, thick, linear_rgba_f(p.color, frac * 0.85, 2.0));
+                    add_batch.ring(
+                        sx,
+                        sy,
+                        rx,
+                        ry,
+                        thick,
+                        linear_rgba_f(p.color, frac * 0.85, 2.0),
+                    );
                 }
             }
         }
@@ -804,7 +944,12 @@ impl ParticleSystem {
                 1.6,
                 linear_rgba_f(mix_rgb(beam.color, [255, 255, 255], 0.45), frac * 0.9, 1.9),
             );
-            add_batch.circle(x1, y1, 3.2 * frac + 1.0, linear_rgba_f(beam.color, frac * 0.85, 1.8));
+            add_batch.circle(
+                x1,
+                y1,
+                3.2 * frac + 1.0,
+                linear_rgba_f(beam.color, frac * 0.85, 1.8),
+            );
         }
     }
 
@@ -822,7 +967,8 @@ impl ParticleSystem {
             let alpha = (frac * 1.4).min(1.0);
             let (sx, sy) = to_iso_cam(pop.pos, cam_world, view_w, view_h, shake);
             let font = if pop.big { FontId::Head } else { FontId::Bold };
-            let px = (if pop.big { 18.0 } else { 14.0 }) * scale.clamp(0.85, 1.5);
+            let base_px = if pop.big { 18.0 } else { 14.0 };
+            let px = ui_scaled_font_px(base_px, scale, base_px * 0.85, base_px * 1.5);
             text_batch.draw_hdr(
                 pop.text.as_str(),
                 font,

@@ -7,8 +7,8 @@ use plouto_rs::audio::{AudioManager, CUE_SPECS};
 
 use plouto_rs::save::atomic::{atomic_write_json, quarantine, PROGRESS_VERSION};
 use plouto_rs::save::progress::{
-    best_for_date, end_run, ensure_progress_file, load_progress, save_progress,
-    skin_is_unlocked, RunContext,
+    best_for_date, end_run, ensure_progress_file, load_progress, save_progress, skin_is_unlocked,
+    RunContext,
 };
 use plouto_rs::save::scores::{load_high_scores, submit_score, top_score};
 use plouto_rs::save::settings::{load_settings, save_settings, update_settings_keys};
@@ -30,14 +30,14 @@ use plouto_rs::sim::math::{
 use plouto_rs::sim::mutators::{
     apply_mutators, combined_score_multiplier, format_score_mult, normalize_selection, MUTATORS,
 };
+use plouto_rs::sim::player::Player;
 use plouto_rs::sim::powerup::PowerUp;
 use plouto_rs::sim::replay::{load_recording, replay_and_verify, state_hash, Recorder};
-use plouto_rs::sim::player::Player;
+use plouto_rs::sim::rng::SimRng;
 use plouto_rs::sim::rpg::{
     apply_perm_reward, apply_temp_reward, format_perm_hud, recompute_temp_mods, reward_category,
-    roll_boss_rewards, ActiveTempReward, TEMP_REWARD_POOL, PERM_REWARD_POOL,
+    roll_boss_rewards, ActiveTempReward, PERM_REWARD_POOL, TEMP_REWARD_POOL,
 };
-use plouto_rs::sim::rng::SimRng;
 use plouto_rs::sim::score::ScoreTracker;
 use plouto_rs::sim::specials::AfterburnSystem;
 use plouto_rs::sim::state::{RunSetup, SimEvent, SimInput, SimState};
@@ -53,8 +53,16 @@ fn test_map_geometries_and_resize_clamping() {
     let radius = 300.0;
     // Diamond uses exact SQRT_2 * radius L1 half-extent
     let d_max = radius * DIAMOND_EXTENT_RATIO;
-    assert!(arena_inside(Vec2::new(d_max - 10.0, 0.0), radius, "diamond"));
-    assert!(!arena_inside(Vec2::new(d_max + 12.0, 0.0), radius, "diamond"));
+    assert!(arena_inside(
+        Vec2::new(d_max - 10.0, 0.0),
+        radius,
+        "diamond"
+    ));
+    assert!(!arena_inside(
+        Vec2::new(d_max + 12.0, 0.0),
+        radius,
+        "diamond"
+    ));
     let d_clamped = clamp_to_map(Vec2::new(400.0, 400.0), radius, "diamond");
     assert!(arena_inside(d_clamped, radius, "diamond"));
 
@@ -75,14 +83,24 @@ fn test_map_geometries_and_resize_clamping() {
     let mut donut_setup = RunSetup::default();
     donut_setup.map_type = "donut".to_string();
     let donut_state = SimState::new(donut_setup);
-    assert!(arena_inside(donut_state.player.pos, donut_state.room_radius, "donut"));
+    assert!(arena_inside(
+        donut_state.player.pos,
+        donut_state.room_radius,
+        "donut"
+    ));
 
     // Random spawn edge stays strictly inside map boundaries across all 4 maps
     let mut state = SimState::new(RunSetup::default());
     let initial_radius = state.room_radius;
-    assert!(initial_radius > 550.0, "expected expanded default arena radius, got {initial_radius}");
+    assert!(
+        initial_radius > 550.0,
+        "expected expanded default arena radius, got {initial_radius}"
+    );
     let hd_radius = plouto_rs::sim::math::compute_room_radius(1280, 720, ARENA_MARGIN_DEFAULT);
-    assert!(hd_radius > 750.0, "expected expanded 1280x720 arena radius, got {hd_radius}");
+    assert!(
+        hd_radius > 750.0,
+        "expected expanded 1280x720 arena radius, got {hd_radius}"
+    );
     for map in ["circle", "donut", "cross", "diamond"] {
         for _ in 0..80 {
             let p = random_spawn_map_edge(Vec2::ZERO, radius, map, &mut state.rng);
@@ -96,11 +114,25 @@ fn test_map_geometries_and_resize_clamping() {
     // Live resize shrinks arena and clamps player, enemies, and powerups inside
     state.map_type = "diamond".to_string();
     state.player.pos = Vec2::new(initial_radius * 0.9, 0.0);
-    state.enemies.push(Enemy::new(9001, Vec2::new(0.0, initial_radius * 0.92), 10, 50.0, "chaser"));
-    state.powerups.push(PowerUp::new(Vec2::new(-initial_radius * 0.92, 0.0), "heal", None));
+    state.enemies.push(Enemy::new(
+        9001,
+        Vec2::new(0.0, initial_radius * 0.92),
+        10,
+        50.0,
+        "chaser",
+    ));
+    state.powerups.push(PowerUp::new(
+        Vec2::new(-initial_radius * 0.92, 0.0),
+        "heal",
+        None,
+    ));
     state.on_view_resized(640, 480, ARENA_MARGIN_MAX);
     assert!(state.room_radius < initial_radius);
-    assert!(arena_inside(state.player.pos, state.room_radius, &state.map_type));
+    assert!(arena_inside(
+        state.player.pos,
+        state.room_radius,
+        &state.map_type
+    ));
     assert!(arena_inside(
         state.enemies.last().unwrap().pos,
         state.room_radius,
@@ -149,6 +181,7 @@ fn test_determinism_rayon_steering_and_replay_verification() {
                 boost_held: f % 90 < 20,
                 dash_pressed: f == 30 || f == 150 || f == 270,
                 ultra_pressed: f == 60,
+                ultra_held: false,
             };
             step(&mut state, &input, dt);
         }
@@ -157,7 +190,10 @@ fn test_determinism_rayon_steering_and_replay_verification() {
 
     let (hash_a, score_a) = run_with_swarm(424242);
     let (hash_b, score_b) = run_with_swarm(424242);
-    assert_eq!(hash_a, hash_b, "identical seed + input must match bit-for-bit across Rayon steering");
+    assert_eq!(
+        hash_a, hash_b,
+        "identical seed + input must match bit-for-bit across Rayon steering"
+    );
     assert_eq!(score_a, score_b);
 
     // Pure recorded run from SimState::new must verify bit-for-bit on replay
@@ -182,6 +218,7 @@ fn test_determinism_rayon_steering_and_replay_verification() {
             boost_held: f % 90 < 20,
             dash_pressed: f == 30 || f == 150 || f == 270,
             ultra_pressed: f == 60,
+            ultra_held: false,
         };
         recorder.push_frame(&input);
         step(&mut rec_state, &input, dt);
@@ -190,7 +227,11 @@ fn test_determinism_rayon_steering_and_replay_verification() {
 
     let loaded = load_recording(&rec_path).unwrap();
     let verify = replay_and_verify(&loaded);
-    assert!(verify.matches, "replay hash mismatch: actual={} expected={}", verify.actual_hash, verify.expected_hash);
+    assert!(
+        verify.matches,
+        "replay hash mismatch: actual={} expected={}",
+        verify.actual_hash, verify.expected_hash
+    );
 }
 
 #[test]
@@ -206,14 +247,21 @@ fn swarm_mode_clock_obeys_enemy_time_scale() {
         if slow {
             state.player.time_slow_until = 10.0;
         }
-        state
-            .enemies
-            .push(Enemy::new(42_001, Vec2::new(350.0, 0.0), 1_000, 110.0, "swarm"));
+        state.enemies.push(Enemy::new(
+            42_001,
+            Vec2::new(350.0, 0.0),
+            1_000,
+            110.0,
+            "swarm",
+        ));
 
         for _ in 0..60 {
             step(&mut state, &SimInput::default(), 1.0 / 60.0);
         }
-        state.swarm_brain.expect("swarm brain should initialize").mode_t
+        state
+            .swarm_brain
+            .expect("swarm brain should initialize")
+            .mode_t
     };
 
     let normal_timer = run_swarm_clock(false);
@@ -255,7 +303,10 @@ fn simultaneous_enemy_projectiles_resolve_as_one_hit() {
 
     step(&mut state, &SimInput::default(), 1.0 / 60.0);
 
-    assert_eq!(state.player.hp, 88, "same-frame pellets should not stack hull damage");
+    assert_eq!(
+        state.player.hp, 88,
+        "same-frame pellets should not stack hull damage"
+    );
     assert_eq!(state.run_stats.hits_taken, 1);
     assert_eq!(state.run_stats.damage_taken, 12);
     assert!(state.player.invincibility_timer > 0.0);
@@ -287,8 +338,14 @@ fn difficulty_scales_incoming_damage_before_shield_absorption() {
 
         step(&mut state, &SimInput::default(), 1.0 / 60.0);
 
-        assert_eq!(state.player.hp, 100, "{difficulty} shield should absorb the hit");
-        assert_eq!(state.player.shield, expected_shield, "{difficulty} shield remainder");
+        assert_eq!(
+            state.player.hp, 100,
+            "{difficulty} shield should absorb the hit"
+        );
+        assert_eq!(
+            state.player.shield, expected_shield,
+            "{difficulty} shield remainder"
+        );
         // A shield-only block loses no health: no hit is recorded and the Untouchable streak holds.
         assert_eq!(state.run_stats.damage_taken, 0);
         assert_eq!(state.run_stats.hits_taken, 0);
@@ -350,16 +407,29 @@ fn swarm_squad_avoids_body_pileups_through_its_mode_cycle() {
 
 #[test]
 fn powerful_weapon_pickups_expire_and_restore_the_primary() {
-    use plouto_rs::sim::powerup::{apply_powerup, expire_weapon_pickup};
     use plouto_rs::sim::player::Player;
+    use plouto_rs::sim::powerup::{apply_powerup, expire_weapon_pickup};
     use plouto_rs::sim::specials::{ChainSystem, RepulsorSystem};
-    for (key, duration) in [("heavy", 8.0), ("flak", 6.0), ("railgun", 12.0), ("plasma", 12.0)] {
+    for (key, duration) in [
+        ("heavy", 8.0),
+        ("flak", 6.0),
+        ("railgun", 12.0),
+        ("plasma", 12.0),
+    ] {
         let mut player = Player::default_at_origin();
         let mut chain = ChainSystem::new();
         let mut repulsor = RepulsorSystem::new();
         let mut rng = SimRng::new(123);
         let pickup = PowerUp::new(Vec2::ZERO, "weapon", Some(key.to_string()));
-        apply_powerup(&mut player, &pickup, 10.0, 8, &mut chain, &mut repulsor, &mut rng);
+        apply_powerup(
+            &mut player,
+            &pickup,
+            10.0,
+            8,
+            &mut chain,
+            &mut repulsor,
+            &mut rng,
+        );
         assert_eq!(player.current_weapon.key, key);
         assert_eq!(player.weapon_until, 10.0 + duration);
         assert!(!expire_weapon_pickup(&mut player, 10.0 + duration - 0.01));
@@ -372,16 +442,30 @@ fn powerful_weapon_pickups_expire_and_restore_the_primary() {
 #[test]
 fn charger_recovers_when_a_charge_cannot_reach_its_target() {
     use plouto_rs::sim::enemy::EnemySubState;
-    let mut state = SimState::new(RunSetup { auto_shoot: false, ..RunSetup::default() });
+    let mut state = SimState::new(RunSetup {
+        auto_shoot: false,
+        ..RunSetup::default()
+    });
     state.wave_active = true;
-    let mut enemy = Enemy::new(123, Vec2::new(state.room_radius - 30.0, 0.0), 1000, 100.0, "charger");
+    let mut enemy = Enemy::new(
+        123,
+        Vec2::new(state.room_radius - 30.0, 0.0),
+        1000,
+        100.0,
+        "charger",
+    );
     enemy.ai.sub_state = EnemySubState::ChargerCharging;
     enemy.ai.charge_dir = Vec2::new(1.0, 0.0);
     enemy.ai.charge_target = Vec2::new(state.room_radius + 1000.0, 0.0);
     enemy.ai.state_timer = Some(0.1);
     state.enemies.push(enemy);
-    for _ in 0..12 { step(&mut state, &SimInput::default(), 1.0 / 60.0); }
-    assert_eq!(state.enemies[0].ai.sub_state, EnemySubState::ChargerCooldown);
+    for _ in 0..12 {
+        step(&mut state, &SimInput::default(), 1.0 / 60.0);
+    }
+    assert_eq!(
+        state.enemies[0].ai.sub_state,
+        EnemySubState::ChargerCooldown
+    );
     assert!(!state.enemies[0].ai.charger_dashing);
 }
 
@@ -391,22 +475,39 @@ fn explosive_weapons_keep_reload_windows_and_damage_nearby_targets() {
     use plouto_rs::sim::weapons::{get_effective_fire_rate, get_weapon};
     for (key, minimum, kind) in [("heavy", 0.70, "missile"), ("flak", 0.85, "flak")] {
         assert!(get_effective_fire_rate(&get_weapon(key), 0.01) >= minimum);
-        let mut state = SimState::new(RunSetup { auto_shoot: false, ..RunSetup::default() });
+        let mut state = SimState::new(RunSetup {
+            auto_shoot: false,
+            ..RunSetup::default()
+        });
         state.wave_active = true;
         for (id, x) in [(901, 120.0), (902, 175.0), (903, 310.0)] {
             let mut enemy = Enemy::new(id, Vec2::new(x, 0.0), 1000, 0.0, "egg_sac");
             enemy.ai.hatch_timer = 100.0;
             state.enemies.push(enemy);
         }
-        let mut shell = Projectile::new(Vec2::new(100.0, 0.0), Vec2::new(600.0, 0.0), 100, 1.0, "player", kind);
+        let mut shell = Projectile::new(
+            Vec2::new(100.0, 0.0),
+            Vec2::new(600.0, 0.0),
+            100,
+            1.0,
+            "player",
+            kind,
+        );
         shell.cluster_on_death = kind == "flak";
         state.projectiles.push(shell);
         step(&mut state, &SimInput::default(), 1.0 / 60.0);
         let hp = |id| state.enemies.iter().find(|e| e.id == id).unwrap().hp;
-        assert_eq!(hp(901), 900, "direct target must not receive splash twice: {kind}");
+        assert_eq!(
+            hp(901),
+            900,
+            "direct target must not receive splash twice: {kind}"
+        );
         assert!(hp(902) < 1000, "nearby target missed blast: {kind}");
         assert_eq!(hp(903), 1000, "blast escaped its radius: {kind}");
-        assert!(state.shake <= 4.0, "shell shake stacked excessively: {kind}");
+        assert!(
+            state.shake <= 4.0,
+            "shell shake stacked excessively: {kind}"
+        );
     }
 }
 
@@ -414,19 +515,41 @@ fn explosive_weapons_keep_reload_windows_and_damage_nearby_targets() {
 fn heavy_and_laser_firing_cadence_survives_stacked_fire_rate() {
     use plouto_rs::sim::state::SimEvent;
     use plouto_rs::sim::weapons::get_weapon;
-    for (weapon, laser, minimum) in [("heavy", false, 0.70), ("flak", false, 0.85), ("rapid", true, 0.32)] {
-        let mut state = SimState::new(RunSetup { auto_shoot: true, ..RunSetup::default() });
+    for (weapon, laser, minimum) in [
+        ("heavy", false, 0.70),
+        ("flak", false, 0.85),
+        ("rapid", true, 0.32),
+    ] {
+        let mut state = SimState::new(RunSetup {
+            auto_shoot: true,
+            ..RunSetup::default()
+        });
         state.wave_active = true;
         state.player.current_weapon = get_weapon(weapon);
         state.player.fire_rate = 0.01;
-        if laser { state.player.laser_until = 100.0; }
+        if laser {
+            state.player.laser_until = 100.0;
+        }
         let mut last_shot = None;
         let mut count = 0;
         for _ in 0..180 {
-            let events = step(&mut state, &SimInput { aim_world: Vec2::new(500.0, 0.0), ..SimInput::default() }, 1.0 / 60.0);
-            if events.iter().any(|e| matches!(e, SimEvent::MuzzleFlash { .. })) {
+            let events = step(
+                &mut state,
+                &SimInput {
+                    aim_world: Vec2::new(500.0, 0.0),
+                    ..SimInput::default()
+                },
+                1.0 / 60.0,
+            );
+            if events
+                .iter()
+                .any(|e| matches!(e, SimEvent::MuzzleFlash { .. }))
+            {
                 if let Some(previous) = last_shot {
-                    assert!(state.time - previous >= minimum - 0.001, "{weapon}/laser={laser} fired before reload");
+                    assert!(
+                        state.time - previous >= minimum - 0.001,
+                        "{weapon}/laser={laser} fired before reload"
+                    );
                 }
                 last_shot = Some(state.time);
                 count += 1;
@@ -443,10 +566,15 @@ fn bomber_and_tank_require_windup_then_recovery() {
         ("bomber", 250.0, EnemySubState::BomberWindup, 2.7),
         ("tank", 110.0, EnemySubState::TankWindup, 1.8),
     ] {
-        let mut state = SimState::new(RunSetup { auto_shoot: false, ..RunSetup::default() });
+        let mut state = SimState::new(RunSetup {
+            auto_shoot: false,
+            ..RunSetup::default()
+        });
         state.wave_active = true;
         state.player.hp = 10000;
-        state.enemies.push(Enemy::new(123, Vec2::new(x, 0.0), 10000, 0.0, behavior));
+        state
+            .enemies
+            .push(Enemy::new(123, Vec2::new(x, 0.0), 10000, 0.0, behavior));
         step(&mut state, &SimInput::default(), 1.0 / 60.0);
         assert_eq!(state.enemies[0].ai.sub_state, windup);
         assert!(!state.projectiles.iter().any(|p| p.source == behavior));
@@ -456,7 +584,10 @@ fn bomber_and_tank_require_windup_then_recovery() {
             if let Some(projectile) = state.projectiles.iter().find(|p| p.source == behavior) {
                 if behavior == "bomber" {
                     let landing = projectile.pos + projectile.vel * projectile.ttl;
-                    assert!(landing.length() < 1.0, "bomb fuse does not reach locked target: {landing:?}");
+                    assert!(
+                        landing.length() < 1.0,
+                        "bomb fuse does not reach locked target: {landing:?}"
+                    );
                 }
                 assert!(state.enemies[0].attack_cd >= reload);
                 fired = true;
@@ -465,8 +596,13 @@ fn bomber_and_tank_require_windup_then_recovery() {
         }
         assert!(fired, "{behavior} never completed its windup");
         state.projectiles.clear();
-        for _ in 0..60 { step(&mut state, &SimInput::default(), 1.0 / 60.0); }
-        assert!(!state.projectiles.iter().any(|p| p.source == behavior), "{behavior} skipped its recovery");
+        for _ in 0..60 {
+            step(&mut state, &SimInput::default(), 1.0 / 60.0);
+        }
+        assert!(
+            !state.projectiles.iter().any(|p| p.source == behavior),
+            "{behavior} skipped its recovery"
+        );
     }
 }
 
@@ -475,17 +611,8 @@ fn regular_enemy_roster_survives_a_live_ai_simulation() {
     use std::f32::consts::TAU;
 
     let behaviors = [
-        "chaser",
-        "ranged",
-        "charger",
-        "tank",
-        "spitter",
-        "flyer",
-        "sniper",
-        "engineer",
-        "bomber",
-        "swarm",
-        "egg_sac",
+        "chaser", "ranged", "charger", "tank", "spitter", "flyer", "sniper", "engineer", "bomber",
+        "swarm", "egg_sac",
     ];
     for map_type in ["circle", "donut", "cross", "diamond"] {
         for difficulty in ["easy", "normal", "hard"] {
@@ -514,13 +641,7 @@ fn regular_enemy_roster_survives_a_live_ai_simulation() {
                     SimState::enemy_radius_of(behavior) + 8.0,
                     map_type,
                 );
-                let mut enemy = Enemy::new(
-                    45_100 + index as u64,
-                    position,
-                    10_000,
-                    95.0,
-                    behavior,
-                );
+                let mut enemy = Enemy::new(45_100 + index as u64, position, 10_000, 95.0, behavior);
                 enemy.seed = angle;
                 enemy.attack_cd = 0.1;
                 if *behavior == "egg_sac" {
@@ -532,7 +653,9 @@ fn regular_enemy_roster_survives_a_live_ai_simulation() {
             let mut saw_hatched_swarm = false;
             for _ in 0..(6 * 60) {
                 step(&mut state, &SimInput::default(), 1.0 / 60.0);
-                saw_hatched_swarm |= state.enemies.iter()
+                saw_hatched_swarm |= state
+                    .enemies
+                    .iter()
                     .any(|enemy| enemy.behavior == "swarm" && enemy.id != 45_109);
             }
 
@@ -638,10 +761,15 @@ fn orbiting_auto_fire_bot_sweeps_all_difficulties() {
                 let away = -to_enemy.normalized();
                 let approach_range = if state.player.current_weapon.projectile_type == "flak" {
                     175.0
-                } else { 280.0 };
+                } else {
+                    280.0
+                };
                 (
-                    enemy.pos + enemy.vel * (to_enemy.length()
-                        / state.player.current_weapon.projectile_speed.max(1.0)).min(0.6),
+                    enemy.pos
+                        + enemy.vel
+                            * (to_enemy.length()
+                                / state.player.current_weapon.projectile_speed.max(1.0))
+                            .min(0.6),
                     if to_enemy.length() < 118.0 {
                         away * 0.8
                     } else {
@@ -671,9 +799,10 @@ fn orbiting_auto_fire_bot_sweeps_all_difficulties() {
                 ..SimInput::default()
             };
             step(&mut state, &input, 1.0 / 60.0);
-            let boss_alive = state.enemies.iter().any(|enemy| {
-                enemy.is_boss() && !enemy.is_dead && enemy.hp > 0
-            });
+            let boss_alive = state
+                .enemies
+                .iter()
+                .any(|enemy| enemy.is_boss() && !enemy.is_dead && enemy.hp > 0);
             match (boss_started_at, boss_alive) {
                 (None, true) => boss_started_at = Some(state.time),
                 (Some(started_at), false) => {
@@ -716,8 +845,14 @@ fn orbiting_auto_fire_bot_sweeps_all_difficulties() {
             state.player.pos, state.player.current_weapon.name,
             state.enemies.iter().map(|e| (&e.behavior, e.hp, e.pos)).collect::<Vec<_>>()
         );
-        assert!(state.run_stats.boss_kills >= 1, "{difficulty} did not finish and resume after a boss reward");
-        assert!(state.player.hp > -10_000, "{difficulty} damage accounting overflowed");
+        assert!(
+            state.run_stats.boss_kills >= 1,
+            "{difficulty} did not finish and resume after a boss reward"
+        );
+        assert!(
+            state.player.hp > -10_000,
+            "{difficulty} damage accounting overflowed"
+        );
     }
 }
 
@@ -748,7 +883,13 @@ fn every_boss_reaches_phase_three_and_uses_its_moveset() {
         state.wave_active = true;
         state.player.hp = 1_000_000;
         state.player.pos = Vec2::new(-210.0, 110.0);
-        let mut boss = Enemy::new(70_000 + index as u64, Vec2::new(280.0, -40.0), 3_000, 70.0, behavior);
+        let mut boss = Enemy::new(
+            70_000 + index as u64,
+            Vec2::new(280.0, -40.0),
+            3_000,
+            70.0,
+            behavior,
+        );
         boss.max_hp = 3_000;
         boss.attack_cd = 0.0;
         state.enemies.push(boss);
@@ -794,11 +935,26 @@ fn every_boss_reaches_phase_three_and_uses_its_moveset() {
                 .count();
         }
 
-        assert!(saw_attack, "{behavior} did not produce a visible attack or summon");
-        assert!(phase_two_attack, "{behavior} did not attack during phase II");
-        assert!(phase_three_attack, "{behavior} did not attack during phase III");
-        assert_eq!(state.enemies[0].ai.phase, 2, "{behavior} did not reach phase III");
-        assert_eq!(phase_banners, 2, "{behavior} should announce both pattern shifts");
+        assert!(
+            saw_attack,
+            "{behavior} did not produce a visible attack or summon"
+        );
+        assert!(
+            phase_two_attack,
+            "{behavior} did not attack during phase II"
+        );
+        assert!(
+            phase_three_attack,
+            "{behavior} did not attack during phase III"
+        );
+        assert_eq!(
+            state.enemies[0].ai.phase, 2,
+            "{behavior} did not reach phase III"
+        );
+        assert_eq!(
+            phase_banners, 2,
+            "{behavior} should announce both pattern shifts"
+        );
         assert!(
             state.enemies[0].pos.x.is_finite() && state.enemies[0].pos.y.is_finite(),
             "{behavior} movement produced a non-finite position"
@@ -832,14 +988,22 @@ fn test_boss_wave_rewards_weapons_and_specials() {
         &mut state.next_entity_id,
         &mut state.rng,
     );
-    assert!(spawned.enemies.iter().any(|e| e.is_boss()), "wave 5 must spawn a boss");
+    assert!(
+        spawned.enemies.iter().any(|e| e.is_boss()),
+        "wave 5 must spawn a boss"
+    );
 
     // Simulate wave 5 cleared cleanly
     state.wave_active = true;
     state.enemies.clear();
     let events = step(&mut state, &SimInput::default(), 1.0 / 60.0);
-    assert!(events.iter().any(|e| matches!(e, SimEvent::BossRewardOpened)));
-    let offer = state.pending_boss_reward.clone().expect("boss reward offer missing");
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, SimEvent::BossRewardOpened)));
+    let offer = state
+        .pending_boss_reward
+        .clone()
+        .expect("boss reward offer missing");
     assert!(!offer.temp_options.is_empty());
     assert!(!offer.perm_options.is_empty());
 
@@ -854,7 +1018,9 @@ fn test_boss_wave_rewards_weapons_and_specials() {
     let _ = (TEMP_REWARD_POOL.len(), PERM_REWARD_POOL.len());
 
     // Test all 7 weapons fire cleanly without panic
-    let all_weapons = ["basic", "spread", "plasma", "missile", "railgun", "flak", "laser"];
+    let all_weapons = [
+        "basic", "spread", "plasma", "missile", "railgun", "flak", "laser",
+    ];
     for wkey in all_weapons {
         let w = get_weapon(wkey);
         state.player.current_weapon = w;
@@ -870,16 +1036,36 @@ fn test_boss_wave_rewards_weapons_and_specials() {
 
     // Test Repulsor, Chain, Echo, Vortex, Afterburn, Shards
     state.enemies.clear();
-    let target = Enemy::new(8801, Vec2::new(REPULSOR_RANGE * 0.5, 0.0), 10, 0.0, "chaser");
+    let target = Enemy::new(
+        8801,
+        Vec2::new(REPULSOR_RANGE * 0.5, 0.0),
+        10,
+        0.0,
+        "chaser",
+    );
     state.enemies.push(target);
-    let chain_target = Enemy::new(8802, Vec2::new(REPULSOR_RANGE * 0.6, 25.0), 10, 0.0, "chaser");
+    let chain_target = Enemy::new(
+        8802,
+        Vec2::new(REPULSOR_RANGE * 0.6, 25.0),
+        10,
+        0.0,
+        "chaser",
+    );
     state.enemies.push(chain_target);
 
-    state.powerups.push(PowerUp::new(state.player.pos, "repulsor", None));
-    state.powerups.push(PowerUp::new(state.player.pos, "chain", None));
-    state.powerups.push(PowerUp::new(state.player.pos, "vortex", None));
+    state
+        .powerups
+        .push(PowerUp::new(state.player.pos, "repulsor", None));
+    state
+        .powerups
+        .push(PowerUp::new(state.player.pos, "chain", None));
+    state
+        .powerups
+        .push(PowerUp::new(state.player.pos, "vortex", None));
     let step_events = step(&mut state, &SimInput::default(), 1.0 / 60.0);
-    assert!(step_events.iter().any(|e| matches!(e, SimEvent::RepulsorBlast { .. })));
+    assert!(step_events
+        .iter()
+        .any(|e| matches!(e, SimEvent::RepulsorBlast { .. })));
 
     let mut ab = AfterburnSystem::new();
     ab.maybe_drop(Vec2::new(10.0, 0.0), 1.0);
@@ -906,23 +1092,47 @@ fn test_boss_wave_rewards_weapons_and_specials() {
 
 #[test]
 fn origin_nexus_pulse_state_matches_floor_warning_duration() {
-    use plouto_rs::sim::behaviors::{AttackScheduler, BehaviorContext};
+    use plouto_rs::sim::ai_skill::ai_skill;
+    use plouto_rs::sim::behaviors::BehaviorContext;
     use plouto_rs::sim::bosses::update_boss_enemy;
     use plouto_rs::sim::enemy::{EnemySubState, WOMB_PULSE_TELEGRAPH};
+    use plouto_rs::sim::perception::{Perception, WorldRect};
     use plouto_rs::sim::rng::SimRng;
 
     let mut boss = Enemy::new(9901, Vec2::ZERO, 100, 80.0, "boss_womb_core");
     boss.ai.boss_initialized = true;
     boss.ai.boss_max_hp = 100;
+    boss.ai.gun_idx = 2; // Heartbeat Nova (WombPulseTelegraph) slot
     boss.attack_cd = 0.01;
     let mut rng = SimRng::new(9901);
     let mut next_id = 10000;
     let mut projectiles = Vec::new();
     let mut traps = Vec::new();
     let mut lasers = Vec::new();
+    let mut arena_cages = Vec::new();
+    let mut boss_meteors = Vec::new();
+    let mut phalanx_spears = Vec::new();
+    let mut refraction_nodes = Vec::new();
+    let mut gravity_fields = Vec::new();
     let mut swarm_brain = None;
     let mut queued_spawns = Vec::new();
-    let mut attack_scheduler = AttackScheduler::for_enemies(std::slice::from_ref(&boss));
+    let perception = Perception {
+        player_pos: Vec2::new(100.0, 0.0),
+        smoothed_vel: Vec2::ZERO,
+        intent_vel: Vec2::ZERO,
+        aim_dir: Vec2::new(-1.0, 0.0),
+        is_dashing: false,
+        invulnerable_left: 0.0,
+        boosting: false,
+        hull_frac: 1.0,
+        ultra_ready: false,
+        on_screen_rect: WorldRect {
+            min: Vec2::new(-600.0, -600.0),
+            max: Vec2::new(600.0, 600.0),
+        },
+        breathing_room_left: 0.0,
+    };
+    let skill = ai_skill("normal", 5);
     let mut context = BehaviorContext {
         player_pos: Vec2::new(100.0, 0.0),
         player_vel: Vec2::ZERO,
@@ -942,23 +1152,64 @@ fn origin_nexus_pulse_state_matches_floor_warning_duration() {
         projectiles: &mut projectiles,
         traps: &mut traps,
         lasers: &mut lasers,
+        arena_cages: &mut arena_cages,
+        boss_meteors: &mut boss_meteors,
+        phalanx_spears: &mut phalanx_spears,
+        refraction_nodes: &mut refraction_nodes,
+        gravity_fields: &mut gravity_fields,
         swarm_brain: &mut swarm_brain,
         queued_spawns: &mut queued_spawns,
-        attack_scheduler: &mut attack_scheduler,
     };
     let mut thunders = Vec::new();
-    update_boss_enemy(&mut boss, &mut context, "normal", 60, 1, 0, 0, &mut thunders);
+    update_boss_enemy(
+        &mut boss,
+        &mut context,
+        &perception,
+        &skill,
+        "normal",
+        60,
+        1,
+        0,
+        0,
+        &mut thunders,
+    );
     assert_eq!(boss.ai.sub_state, EnemySubState::WombPulseTelegraph);
     assert!((boss.ai.sub_timer - WOMB_PULSE_TELEGRAPH).abs() < 1e-5);
-    assert!(context.traps.iter().any(|trap| trap.kind == "womb_warn" && (trap.armed_delay - WOMB_PULSE_TELEGRAPH).abs() < 1e-5));
+    assert!(context
+        .traps
+        .iter()
+        .any(|trap| trap.kind == "womb_warn"
+            && (trap.armed_delay - WOMB_PULSE_TELEGRAPH).abs() < 1e-5));
 
     context.dt = 0.5;
-    update_boss_enemy(&mut boss, &mut context, "normal", 60, 1, 0, 0, &mut thunders);
+    update_boss_enemy(
+        &mut boss,
+        &mut context,
+        &perception,
+        &skill,
+        "normal",
+        60,
+        1,
+        0,
+        0,
+        &mut thunders,
+    );
     assert_eq!(boss.ai.sub_state, EnemySubState::WombPulseTelegraph);
     assert!((boss.ai.sub_timer - (WOMB_PULSE_TELEGRAPH - 0.5)).abs() < 1e-5);
 
     context.dt = 0.03;
-    update_boss_enemy(&mut boss, &mut context, "normal", 60, 1, 0, 0, &mut thunders);
+    update_boss_enemy(
+        &mut boss,
+        &mut context,
+        &perception,
+        &skill,
+        "normal",
+        60,
+        1,
+        0,
+        0,
+        &mut thunders,
+    );
     assert_eq!(boss.ai.sub_state, EnemySubState::None);
 }
 
@@ -999,24 +1250,32 @@ fn boss_reward_offers_always_show_three_reward_categories() {
     let player = Player::new(Vec2::ZERO, 100);
     for seed in 0..128 {
         let mut rng = SimRng::new(seed);
-        let (temps, perms) = roll_boss_rewards(
-            &[],
-            "",
-            "",
-            &player,
-            1.0,
-            &[],
-            &mut rng,
-        );
-        assert_eq!(temps.len(), 3, "seed {seed} returned fewer than 3 temp boons");
-        assert_eq!(perms.len(), 3, "seed {seed} returned fewer than 3 run upgrades");
+        let (temps, perms) = roll_boss_rewards(&[], "", "", &player, 1.0, &[], &mut rng);
         assert_eq!(
-            temps.iter().map(|reward| reward_category(reward.key)).collect::<std::collections::BTreeSet<_>>().len(),
+            temps.len(),
+            3,
+            "seed {seed} returned fewer than 3 temp boons"
+        );
+        assert_eq!(
+            perms.len(),
+            3,
+            "seed {seed} returned fewer than 3 run upgrades"
+        );
+        assert_eq!(
+            temps
+                .iter()
+                .map(|reward| reward_category(reward.key))
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
             3,
             "seed {seed} offered duplicate temporary-boon categories"
         );
         assert_eq!(
-            perms.iter().map(|reward| reward_category(reward.key)).collect::<std::collections::BTreeSet<_>>().len(),
+            perms
+                .iter()
+                .map(|reward| reward_category(reward.key))
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
             3,
             "seed {seed} offered duplicate run-upgrade categories"
         );
@@ -1052,9 +1311,15 @@ fn repeatable_run_upgrades_track_their_stacks_and_temp_rewards_validate_keys() {
     assert!(!apply_temp_reward(&mut active, "not_a_reward", 3));
     assert!(active.is_empty());
     assert!(apply_temp_reward(&mut active, "temp_overdrive", 99));
-    assert_eq!(active[0].waves_left, 2, "reward duration must not exceed its definition");
+    assert_eq!(
+        active[0].waves_left, 2,
+        "reward duration must not exceed its definition"
+    );
     assert!(apply_temp_reward(&mut active, "TEMP_OVERDRIVE", 1));
-    assert_eq!(active[0].waves_left, 2, "reapplying a shorter boon must preserve its remaining duration");
+    assert_eq!(
+        active[0].waves_left, 2,
+        "reapplying a shorter boon must preserve its remaining duration"
+    );
 }
 
 #[test]
@@ -1097,12 +1362,10 @@ fn every_temporary_and_permanent_boss_reward_changes_the_expected_run_state() {
         "perm_boost_cap",
         "perm_crit",
     ] {
-        assert!(apply_perm_reward(
-            &mut player,
-            &mut run_rewards,
-            key,
-            &mut dash_cd_mult,
-        ), "{key} should apply");
+        assert!(
+            apply_perm_reward(&mut player, &mut run_rewards, key, &mut dash_cd_mult,),
+            "{key} should apply"
+        );
     }
     for key in [
         "relic_graviton",
@@ -1110,27 +1373,37 @@ fn every_temporary_and_permanent_boss_reward_changes_the_expected_run_state() {
         "relic_phase_shard",
         "relic_aegis_relay",
     ] {
-        assert!(apply_perm_reward(
-            &mut player,
-            &mut run_rewards,
-            key,
-            &mut dash_cd_mult,
-        ), "{key} should apply");
+        assert!(
+            apply_perm_reward(&mut player, &mut run_rewards, key, &mut dash_cd_mult,),
+            "{key} should apply"
+        );
     }
     assert_eq!(player.damage, base_damage + 1);
     assert_near(player.speed, base_speed + 6.0, 1e-5);
     assert_eq!((player.max_hp, player.hp), (106, 96));
     assert_near(player.fire_rate, base_fire - 0.006, 1e-5);
     assert_eq!(player.shield, 18);
-    assert_eq!(player.ultra_max_charges, (base_ultra_max + 1).min(ULTRA_MAX_CHARGES_HARD_CAP));
-    assert_eq!(player.ultra_charges, (base_ultra + 1).min(player.ultra_max_charges));
+    assert_eq!(
+        player.ultra_max_charges,
+        (base_ultra_max + 1).min(ULTRA_MAX_CHARGES_HARD_CAP)
+    );
+    assert_eq!(
+        player.ultra_charges,
+        (base_ultra + 1).min(player.ultra_max_charges)
+    );
     assert_near(dash_cd_mult, 0.90, 1e-5);
     assert_eq!((player.dash_max_charges, player.dash_charges), (2, 2));
     assert_near(player.boost_max_energy, 130.0, 1e-5);
     assert_near(player.boost_energy, 105.0, 1e-5);
     assert_near(player.crit_chance_bonus, 0.10, 1e-5);
     assert_near(player.crit_mult_bonus, 0.40, 1e-5);
-    assert_eq!(run_rewards.iter().filter(|key| key.starts_with("relic_")).count(), 4);
+    assert_eq!(
+        run_rewards
+            .iter()
+            .filter(|key| key.starts_with("relic_"))
+            .count(),
+        4
+    );
 }
 
 #[test]
@@ -1175,7 +1448,12 @@ fn boss_reward_pool_omits_owned_relics_and_capped_upgrades() {
 }
 
 /// One settled daily run through the single-write `end_run` path.
-fn settle_day(path: &std::path::Path, date: &str, score: i32, wave: i32) -> plouto_rs::sim::daily::DailyResult {
+fn settle_day(
+    path: &std::path::Path,
+    date: &str,
+    score: i32,
+    wave: i32,
+) -> plouto_rs::sim::daily::DailyResult {
     let mut run = RunStats::new();
     run.finish(score, wave, 0.0, None);
     let ctx = RunContext {
@@ -1212,20 +1490,36 @@ fn test_save_persistence_quarantine_migration_and_progression() {
     let summary = end_run(&run, &RunContext::default(), &bad_path);
     assert!(summary.saved);
     assert!(summary.progress.version >= 99);
-    assert_eq!(summary.progress.extra.get("unknown_future"), Some(&json!("keep-me")));
+    assert_eq!(
+        summary.progress.extra.get("unknown_future"),
+        Some(&json!("keep-me"))
+    );
     assert_eq!(summary.progress.best_score, 125_000);
     assert!(skin_is_unlocked(&summary.progress, "obsidian"));
-    assert!(summary.progress.achievements.iter().any(|a| a == "giant_slayer"));
+    assert!(summary
+        .progress
+        .achievements
+        .iter()
+        .any(|a| a == "giant_slayer"));
 
     // Daily settle tie vs strictly higher
     let r1 = settle_day(&bad_path, "2026-04-14", 0, 1);
     assert!(r1.changed && r1.new_best);
     let r2 = settle_day(&bad_path, "2026-04-14", 0, 2);
-    assert!(r2.changed && r2.new_best, "equal score with a farther wave should replace the daily record");
-    assert_eq!(best_for_date(&load_progress(&bad_path), "2026-04-14"), Some((0, 2)));
+    assert!(
+        r2.changed && r2.new_best,
+        "equal score with a farther wave should replace the daily record"
+    );
+    assert_eq!(
+        best_for_date(&load_progress(&bad_path), "2026-04-14"),
+        Some((0, 2))
+    );
     let r3 = settle_day(&bad_path, "2026-04-14", 5000, 5);
     assert!(r3.changed && r3.new_best);
-    assert_eq!(best_for_date(&load_progress(&bad_path), "2026-04-14"), Some((5000, 5)));
+    assert_eq!(
+        best_for_date(&load_progress(&bad_path), "2026-04-14"),
+        Some((5000, 5))
+    );
 
     // ensure_progress_file does not overwrite existing file
     assert!(!ensure_progress_file(&bad_path));
@@ -1348,9 +1642,8 @@ fn wave_spawns_keep_clearance_across_all_arena_shapes() {
         for wave in 1..=20 {
             for seed in 0..8_u64 {
                 for (player_index, player_pos) in player_positions.iter().copied().enumerate() {
-                    let mut rng = SimRng::new(
-                        seed + (wave as u64 * 100) + (player_index as u64 * 10_000),
-                    );
+                    let mut rng =
+                        SimRng::new(seed + (wave as u64 * 100) + (player_index as u64 * 10_000));
                     let mut next_id = 1;
                     let spawned = spawn_wave_enemies(
                         wave,

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::sim::config::{SHIELD_MAX, ULTRA_MAX_CHARGES_HARD_CAP};
 use crate::sim::player::Player;
 use crate::sim::rng::SimRng;
+use crate::sim::weapons::PLAYER_FIRE_RATE_EFFECTIVE_FLOOR;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TempRewardDef {
@@ -56,35 +57,131 @@ impl Default for TempMods {
 }
 
 pub const TEMP_REWARD_POOL: &[TempRewardDef] = &[
-    TempRewardDef { key: "temp_overdrive", title: "Overdrive", desc: "+28% damage for 2 waves", duration: 2 },
-    TempRewardDef { key: "temp_haste", title: "Haste Drive", desc: "+22% move speed for 3 waves", duration: 3 },
-    TempRewardDef { key: "temp_rapidfire", title: "Hot Trigger", desc: "22% faster fire-rate for 2 waves", duration: 2 },
-    TempRewardDef { key: "temp_magnet", title: "Magnet Core", desc: "Wider pickup magnet for 3 waves", duration: 3 },
-    TempRewardDef { key: "temp_guard", title: "Aegis Skin", desc: "-18% incoming damage for 2 waves", duration: 2 },
-    TempRewardDef { key: "temp_ultra_flux", title: "Ultra Flux", desc: "+1 Ultra charge now; 30% shorter Ultra cooldown for 3 waves", duration: 3 },
-    TempRewardDef { key: "temp_boost_overdrive", title: "Hyper Overdrive", desc: "Infinite Boost + 25% speed for 2 waves", duration: 2 },
-    TempRewardDef { key: "temp_crit_lens", title: "Targeting Optics", desc: "+25% Crit Chance & +0.5 Crit Mult for 2 waves", duration: 2 },
+    TempRewardDef {
+        key: "temp_overdrive",
+        title: "Overdrive",
+        desc: "+28% damage for 2 waves",
+        duration: 2,
+    },
+    TempRewardDef {
+        key: "temp_haste",
+        title: "Haste Drive",
+        desc: "+22% move speed for 3 waves",
+        duration: 3,
+    },
+    TempRewardDef {
+        key: "temp_rapidfire",
+        title: "Hot Trigger",
+        desc: "About 19% shorter shot interval for 2 waves",
+        duration: 2,
+    },
+    TempRewardDef {
+        key: "temp_magnet",
+        title: "Magnet Core",
+        desc: "Wider pickup magnet for 3 waves",
+        duration: 3,
+    },
+    TempRewardDef {
+        key: "temp_guard",
+        title: "Aegis Skin",
+        desc: "-18% incoming damage for 2 waves",
+        duration: 2,
+    },
+    TempRewardDef {
+        key: "temp_ultra_flux",
+        title: "Ultra Flux",
+        desc: "+1 Ultra charge if below cap; 30% shorter Ultra cooldown for 3 waves",
+        duration: 3,
+    },
+    TempRewardDef {
+        key: "temp_boost_overdrive",
+        title: "Hyper Overdrive",
+        desc: "Infinite Boost + 25% speed for 2 waves",
+        duration: 2,
+    },
+    TempRewardDef {
+        key: "temp_crit_lens",
+        title: "Targeting Optics",
+        desc: "+25% Crit Chance & +0.5 Crit Mult for 2 waves",
+        duration: 2,
+    },
 ];
 
 pub const PERM_REWARD_POOL: &[PermRewardDef] = &[
-    PermRewardDef { key: "perm_damage", title: "Core Damage", desc: "+1 damage this run" },
-    PermRewardDef { key: "perm_speed", title: "Servo Boost", desc: "+6 move speed this run" },
-    PermRewardDef { key: "perm_hp", title: "Hull Plating", desc: "+6 max hull and restore up to 6 hull now" },
-    PermRewardDef { key: "perm_fire", title: "Trigger Tuning", desc: "Shorter firing interval this run (down to 0.12s)" },
-    PermRewardDef { key: "perm_shield", title: "Shield Layer", desc: "+18 shield now" },
-    PermRewardDef { key: "perm_ultra", title: "Ultra Charge", desc: "+1 Ultra charge now and +1 max (up to 4)" },
-    PermRewardDef { key: "perm_dash", title: "Quick Dash", desc: "Dash cooldown reduced this run" },
-    PermRewardDef { key: "perm_double_dash", title: "Double Dash", desc: "+1 dash charge this run" },
-    PermRewardDef { key: "perm_boost_cap", title: "Boost Battery", desc: "+30 Max Boost energy this run" },
-    PermRewardDef { key: "perm_crit", title: "Precision Calibration", desc: "+10% Crit Chance & +0.4x Crit Mult this run" },
-    PermRewardDef { key: "relic_graviton", title: "Graviton Charm", desc: "Power-ups are pulled from much farther away" },
-    PermRewardDef { key: "relic_soul_rivet", title: "Soul Rivet", desc: "Recover 4 hull after every wave clear" },
-    PermRewardDef { key: "relic_phase_shard", title: "Phase Shard", desc: "Dash endings pulse nearby enemies for bonus damage" },
-    PermRewardDef { key: "relic_aegis_relay", title: "Aegis Relay", desc: "Ultra strikes restore up to 14 shield" },
+    PermRewardDef {
+        key: "perm_damage",
+        title: "Core Damage",
+        desc: "+1 damage this run",
+    },
+    PermRewardDef {
+        key: "perm_speed",
+        title: "Servo Boost",
+        desc: "+6 move speed this run",
+    },
+    PermRewardDef {
+        key: "perm_hp",
+        title: "Hull Plating",
+        desc: "+6 max hull and restore up to 6 hull now",
+    },
+    PermRewardDef {
+        key: "perm_fire",
+        title: "Trigger Tuning",
+        desc: "Improves firing cadence this run; explosive weapons keep their reload floors",
+    },
+    PermRewardDef {
+        key: "perm_shield",
+        title: "Shield Layer",
+        desc: "+18 shield now",
+    },
+    PermRewardDef {
+        key: "perm_ultra",
+        title: "Ultra Charge",
+        desc: "+1 Ultra charge now and +1 max (up to 4)",
+    },
+    PermRewardDef {
+        key: "perm_dash",
+        title: "Quick Dash",
+        desc: "Dash cooldown reduced this run",
+    },
+    PermRewardDef {
+        key: "perm_double_dash",
+        title: "Double Dash",
+        desc: "+1 max dash charge and refill your dash stock",
+    },
+    PermRewardDef {
+        key: "perm_boost_cap",
+        title: "Boost Battery",
+        desc: "+30 max Boost energy and restore up to 30 energy now",
+    },
+    PermRewardDef {
+        key: "perm_crit",
+        title: "Precision Calibration",
+        desc: "+10% Crit Chance & +0.4x Crit Mult this run",
+    },
+    PermRewardDef {
+        key: "relic_graviton",
+        title: "Graviton Charm",
+        desc: "Power-ups are pulled from much farther away",
+    },
+    PermRewardDef {
+        key: "relic_soul_rivet",
+        title: "Soul Rivet",
+        desc: "Recover 4 hull after every wave clear",
+    },
+    PermRewardDef {
+        key: "relic_phase_shard",
+        title: "Phase Shard",
+        desc: "Dash endings pulse nearby enemies for bonus damage",
+    },
+    PermRewardDef {
+        key: "relic_aegis_relay",
+        title: "Aegis Relay",
+        desc: "Ultra strikes restore up to 14 shield",
+    },
 ];
 
 pub const DASH_CD_FLOOR: f32 = 0.6;
-pub const FIRE_RATE_FLOOR: f32 = 0.12;
+pub const FIRE_RATE_FLOOR: f32 = PLAYER_FIRE_RATE_EFFECTIVE_FLOOR;
 
 pub fn temp_reward_short_name(key: &str) -> Option<&'static str> {
     match key {
@@ -122,12 +219,20 @@ pub fn perm_reward_short_name(key: &str) -> Option<&'static str> {
 
 pub fn reward_category(key: &str) -> &'static str {
     match key {
-        "temp_overdrive" | "temp_rapidfire" | "temp_crit_lens" | "perm_damage" | "perm_fire" | "perm_crit" => "OFFENSE",
-        "temp_haste" | "temp_boost_overdrive" | "perm_speed" | "perm_dash" | "perm_double_dash" | "perm_boost_cap" => "MOBILITY",
+        "temp_overdrive" | "temp_rapidfire" | "temp_crit_lens" | "perm_damage" | "perm_fire"
+        | "perm_crit" => "OFFENSE",
+        "temp_haste"
+        | "temp_boost_overdrive"
+        | "perm_speed"
+        | "perm_dash"
+        | "perm_double_dash"
+        | "perm_boost_cap" => "MOBILITY",
         "temp_guard" | "perm_hp" | "perm_shield" => "DEFENSE",
         "temp_magnet" => "UTILITY",
         "temp_ultra_flux" | "perm_ultra" => "ULTRA",
-        "relic_graviton" | "relic_soul_rivet" | "relic_phase_shard" | "relic_aegis_relay" => "RELIC",
+        "relic_graviton" | "relic_soul_rivet" | "relic_phase_shard" | "relic_aegis_relay" => {
+            "RELIC"
+        }
         _ => "BOON",
     }
 }
@@ -217,15 +322,20 @@ pub fn apply_perm_reward(
             true
         }
         "perm_fire" => {
-            player.fire_rate = (player.fire_rate - 0.006).max(FIRE_RATE_FLOOR);
-            true
+            if player.fire_rate <= FIRE_RATE_FLOOR {
+                false
+            } else {
+                player.fire_rate = (player.fire_rate - 0.006).max(FIRE_RATE_FLOOR);
+                true
+            }
         }
         "perm_shield" => {
             player.shield = (player.shield + 18).min(SHIELD_MAX);
             true
         }
         "perm_ultra" => {
-            player.ultra_max_charges = (player.ultra_max_charges + 1).min(ULTRA_MAX_CHARGES_HARD_CAP);
+            player.ultra_max_charges =
+                (player.ultra_max_charges + 1).min(ULTRA_MAX_CHARGES_HARD_CAP);
             player.ultra_charges = (player.ultra_charges + 1).min(player.ultra_max_charges);
             true
         }
@@ -300,9 +410,7 @@ pub fn roll_boss_rewards(
 
     let perm_candidates: Vec<&'static PermRewardDef> = PERM_REWARD_POOL
         .iter()
-        .filter(|x| {
-            x.key != last_perm_key && !perm_is_noop(x.key, player, dash_cd_mult, run_perms)
-        })
+        .filter(|x| x.key != last_perm_key && !perm_is_noop(x.key, player, dash_cd_mult, run_perms))
         .collect();
 
     let temp_offer = category_balanced_draw(
@@ -329,11 +437,7 @@ fn category_balanced_draw<T: Copy>(
     category_of: impl Fn(T) -> &'static str,
     key_of: impl Fn(T) -> &'static str,
 ) -> Vec<T> {
-    let mut categories: Vec<&'static str> = candidates
-        .iter()
-        .copied()
-        .map(&category_of)
-        .collect();
+    let mut categories: Vec<&'static str> = candidates.iter().copied().map(&category_of).collect();
     categories.sort_unstable();
     categories.dedup();
     rng.shuffle(&mut categories);

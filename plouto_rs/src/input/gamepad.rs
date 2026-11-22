@@ -5,7 +5,9 @@
 //! refreshed on every `poll()`. Nothing here panics: if gilrs cannot start the
 //! manager is inert and every query returns neutral values.
 
-use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Envelope, Repeat, Replay, Ticks};
+use gilrs::ff::{
+    BaseEffect, BaseEffectType, Effect, EffectBuilder, Envelope, Repeat, Replay, Ticks,
+};
 use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
 
 use crate::input::rumble::RumbleRequest;

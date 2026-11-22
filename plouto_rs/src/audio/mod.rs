@@ -314,7 +314,11 @@ impl AudioManager {
             self.current_music = Some(track_name.to_string());
             return;
         }
-        let fade_s = if fade.is_finite() && fade > 0.0 { fade } else { 0.0 };
+        let fade_s = if fade.is_finite() && fade > 0.0 {
+            fade
+        } else {
+            0.0
+        };
         if !self.start_music_track(track_name, fade_s) {
             self.pending_music = Some((track_name.to_string(), fade_s));
         } else {
@@ -412,7 +416,10 @@ impl AudioManager {
         let rate = if fade_s > 0.0 { 1.0 / fade_s } else { 0.0 };
         let initial_gain = if rate > 0.0 { 0.0 } else { 1.0 };
 
-        sink.set_volume(clamp01(self.music_volume * initial_gain * self.duck_level, 0.0));
+        sink.set_volume(clamp01(
+            self.music_volume * initial_gain * self.duck_level,
+            0.0,
+        ));
         sink.append(clip.source().repeat_infinite());
 
         self.fade_out_tracks(rate);
@@ -450,8 +457,7 @@ impl AudioManager {
     }
 
     fn prune_voices(&mut self, now: Instant) {
-        self.voices
-            .retain(|v| !v.sink.empty() && now < v.expires);
+        self.voices.retain(|v| !v.sink.empty() && now < v.expires);
     }
 
     fn get_or_load_sfx(&self, name: &str) -> Option<DecodedClip> {
@@ -512,10 +518,7 @@ fn preload_all_audio(dir: &Path, bank: &Arc<Mutex<SoundBank>>) {
             continue;
         };
         let key = stem.strip_prefix("sfx_").unwrap_or(stem).to_string();
-        let already = bank
-            .lock()
-            .ok()
-            .is_some_and(|b| b.sfx.contains_key(&key));
+        let already = bank.lock().ok().is_some_and(|b| b.sfx.contains_key(&key));
         if already {
             continue;
         }

@@ -234,7 +234,9 @@ pub fn get_skin(id: &str) -> Option<&'static SkinDef> {
 }
 
 pub fn palette_for(skin_id: &str) -> Palette {
-    get_skin(skin_id).map(|s| s.palette).unwrap_or(DEFAULT_PALETTE)
+    get_skin(skin_id)
+        .map(|s| s.palette)
+        .unwrap_or(DEFAULT_PALETTE)
 }
 
 pub fn aura_outer(palette: Palette) -> [u8; 3] {

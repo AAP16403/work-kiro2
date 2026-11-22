@@ -3,9 +3,7 @@ use std::fs;
 
 use plouto_rs::sim::math::Vec2;
 use plouto_rs::sim::replay::SIMULATION_RULES_VERSION;
-use plouto_rs::sim::state::{
-    DamageTarget, RunSetup, SimEvent, SimInput, SimState,
-};
+use plouto_rs::sim::state::{DamageTarget, RunSetup, SimEvent, SimInput, SimState};
 use plouto_rs::sim::step::{apply_boss_perm_reward, apply_boss_temp_reward, step};
 use serde::Serialize;
 
@@ -190,21 +188,17 @@ fn profile_run(difficulty: &str, seed: u64, guarantee_ultra: bool) -> RunResult 
                             if !encounter.ultra_targets_hit.contains(&hit_id) {
                                 encounter.ultra_targets_hit.push(hit_id);
                             }
-                            if result.killed
-                                && !encounter.ultra_targets_killed.contains(&hit_id)
-                            {
+                            if result.killed && !encounter.ultra_targets_killed.contains(&hit_id) {
                                 encounter.ultra_targets_killed.push(hit_id);
                             }
                         }
                     }
                     if result.target == target && result.health_damage > 0 {
-                        encounter.player_damage = encounter
-                            .player_damage
-                            .saturating_add(result.health_damage);
+                        encounter.player_damage =
+                            encounter.player_damage.saturating_add(result.health_damage);
                         if result.source == "ultra" {
-                            encounter.ultra_damage = encounter
-                                .ultra_damage
-                                .saturating_add(result.health_damage);
+                            encounter.ultra_damage =
+                                encounter.ultra_damage.saturating_add(result.health_damage);
                             encounter.ultra_boss_hits += 1;
                         }
                     }
@@ -360,9 +354,8 @@ fn bot_input(state: &SimState, frame: usize) -> SimInput {
         (
             enemy.pos
                 + enemy.vel
-                    * (to_enemy.length()
-                        / state.player.current_weapon.projectile_speed.max(1.0))
-                    .min(0.6),
+                    * (to_enemy.length() / state.player.current_weapon.projectile_speed.max(1.0))
+                        .min(0.6),
             if to_enemy.length() < 118.0 {
                 away * 0.8
             } else {
@@ -387,8 +380,7 @@ fn bot_input(state: &SimState, frame: usize) -> SimInput {
         aim_world,
         fire_held: true,
         dash_pressed: frame % 100 == 0 && frame > 0,
-        ultra_pressed: state.player.ultra_charges > 0
-            && state.player.ultra_cd_until <= state.time,
+        ultra_pressed: state.player.ultra_charges > 0 && state.player.ultra_cd_until <= state.time,
         ..SimInput::default()
     }
 }

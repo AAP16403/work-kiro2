@@ -63,7 +63,7 @@ pub const MUTATORS: &[MutatorDef] = &[
     MutatorDef {
         id: "bullet_hell",
         name: "Bullet Hell",
-        description: "Enemy shots fly 25 percent faster and every volley gains one extra shot.",
+        description: "Enemy bolts fly 25 percent faster; non-bomb volleys gain one spread shot.",
         score_mult: 1.20,
     },
     MutatorDef {
@@ -75,7 +75,7 @@ pub const MUTATORS: &[MutatorDef] = &[
     MutatorDef {
         id: "frenzy",
         name: "Frenzy",
-        description: "Enemies move 20 percent faster and early waves field more bodies, still within the wave cap.",
+        description: "Enemies move 20 percent faster; non-boss waves field 25 percent more bodies, up to the wave cap.",
         score_mult: 1.30,
     },
     MutatorDef {
@@ -101,7 +101,7 @@ pub fn normalize_selection<'a, I: IntoIterator<Item = &'a str>>(ids: I) -> Vec<S
 
 pub fn toggle_selection(current: &[String], mutator_id: &str) -> Vec<String> {
     if mutator_by_id(mutator_id).is_none() {
-        return current.iter().map(|s| s.as_str()).collect::<Vec<_>>().into_iter().map(str::to_string).collect();
+        return normalize_selection(current.iter().map(String::as_str));
     }
     if current.iter().any(|id| id == mutator_id) {
         current
@@ -173,7 +173,9 @@ pub fn format_score_mult(mult: f32) -> String {
 }
 
 pub fn scaled_max_hp(base_hp: i32, rules: &RunRules) -> i32 {
-    ((base_hp as f32) * rules.player_max_hp_mult).round().max(1.0) as i32
+    ((base_hp as f32) * rules.player_max_hp_mult)
+        .round()
+        .max(1.0) as i32
 }
 
 pub fn steer_velocity(vel: Vec2, desired: Vec2, dt: f32, rules: &RunRules) -> Vec2 {
@@ -189,7 +191,13 @@ pub fn steer_velocity(vel: Vec2, desired: Vec2, dt: f32, rules: &RunRules) -> Ve
     vel + (desired - vel) * k
 }
 
-pub fn tick_shield_regen(shield: &mut i32, mut carry: f32, dt: f32, rules: &RunRules, cap: i32) -> f32 {
+pub fn tick_shield_regen(
+    shield: &mut i32,
+    mut carry: f32,
+    dt: f32,
+    rules: &RunRules,
+    cap: i32,
+) -> f32 {
     let rate = rules.shield_regen_per_s;
     if rate <= 0.0 || *shield >= cap {
         return 0.0;
@@ -212,7 +220,11 @@ fn wrap_angle(a: f32) -> f32 {
     (a + PI).rem_euclid(TAU) - PI
 }
 
-pub fn shape_enemy_volley(projectiles: &mut Vec<Projectile>, start: usize, rules: &RunRules) -> usize {
+pub fn shape_enemy_volley(
+    projectiles: &mut Vec<Projectile>,
+    start: usize,
+    rules: &RunRules,
+) -> usize {
     let speed_mult = rules.enemy_projectile_speed_mult;
     let extra = rules.enemy_volley_extra;
     if (speed_mult - 1.0).abs() <= f32::EPSILON && extra == 0 {
@@ -262,16 +274,19 @@ pub fn shape_enemy_volley(projectiles: &mut Vec<Projectile>, start: usize, rules
         rel.sort_by(|a, b| a.total_cmp(b));
         for _ in 0..extra {
             let mut best_gap = -1.0_f32;
-            let mut best_j = 0;
-            for j in 0..rel.len() - 1 {
-                let g = rel[j + 1] - rel[j];
-                if g >= best_gap {
-                    best_gap = g;
-                    best_j = j;
+            let mut best_start = rel[0];
+            for j in 0..rel.len() {
+                let next = (j + 1) % rel.len();
+                let end = rel[next] + if next == 0 { TAU } else { 0.0 };
+                let gap = end - rel[j];
+                if gap >= best_gap {
+                    best_gap = gap;
+                    best_start = rel[j];
                 }
             }
-            let mid = rel[best_j] + best_gap * 0.5;
-            rel.insert(best_j + 1, mid);
+            let mid = wrap_angle(best_start + best_gap * 0.5);
+            rel.push(mid);
+            rel.sort_by(|a, b| a.total_cmp(b));
             new_angles.push(ref_ang + mid);
         }
     }

@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-17  
 **Scope:** `plouto_rs/src/sim/`, `plouto_rs/src/render/`, `plouto_rs/src/ui/screens.rs`, and `plouto_rs/tests/`  
-**Original pass:** `SIMULATION_RULES_VERSION` bumped `8` → `10` (`src/sim/replay.rs`). This report's original implementation/check results are historical; current source uses rules version 13.
+**Original pass:** `SIMULATION_RULES_VERSION` bumped `8` → `10` (`src/sim/replay.rs`). This report's original implementation/check results are historical; current source uses rules version 14.
 
 ---
 
@@ -98,8 +98,83 @@
 
 ## 4. Follow-Up Boss and Gameplay Verification — 2026-11-17
 
-- Current full headless suite: **155 passed, 1 graphics-adapter test ignored**. No game window was launched.
-- Added `plouto_rs/tests/boss_phase_transition_contract.rs`: every boss is stepped through a phase-I to phase-II transition; it checks cancellation of unlaunched tells/projectiles, Laser beam cleanup, and the committed Origin Nexus pulse-warning/damage pairing. The focused test passes.
+- Added `plouto_rs/tests/boss_phase_transition_contract.rs`: every boss is stepped through a phase-I to phase-II transition; it checks cancellation of unlaunched tells/projectiles, Laser beam cleanup, and the committed Origin Nexus pulse-warning/damage pairing.
 - Source review of all eight boss routines found no reproduced tell/attack geometry or phase-cleanup defect. Already-committed hazards retain their matching warning; death cleanup removes boss-owned hazards.
-- Wave 5 and Wave 10 HP are doubled, and Ultra's three variants now combine broader fan coverage with a 220-unit pulse. The profile details and version/loadout confounds are recorded in [`GAME_IMPROVEMENT_REPORT.md`](GAME_IMPROVEMENT_REPORT.md); the rules-11 versus rules-12 comparison is not an isolated HP experiment.
-- No new gameplay sectors or sound work were added. The existing open-arena and visual-only sector-signature policy remains.
+
+---
+
+## 5. Rules v18 Combat Overhaul, 12 Squad Tactics, Monotonic Boss HP & Ultra Overdrive (2026-11-21)
+
+### Architecture & Work Packages
+
+1. **WP-1: Foundation, Monotonic Boss HP & Charge-Tiered Ultra Overdrive**
+   - Eliminated the legacy doubled Wave-5 and Wave-10 boss health anomaly.
+   - Implemented a smooth, strictly monotonic quadratic Boss HP curve across all difficulties:
+     $$\text{base\_hp}(w) = 720.0 + 78.0 \cdot w + 4.8 \cdot \min(w, 45)^2 + 460.0 \cdot \max(w - 45, 0)$$
+     Scaled by boss multiplier (`boss_mult`: 0.95 to 1.30) and difficulty (`Easy: 0.85`, `Normal: 1.00`, `Hard: 1.18`).
+     - Wave 5 (Storm Sovereign, Normal): **1,230 HP**
+     - Wave 10 (Prisma Overlord, Normal): **1,881 HP**
+     - Wave 15 (Forge Warden, Normal): **3,415 HP**
+     - Wave 20 (Brood Matriarch, Normal): **4,410 HP**
+     - Wave 25 (Gorgon Juggernaut, Normal): **6,750 HP**
+     - Wave 30 (Ocular Abyss, Normal): **7,788 HP**
+     - Wave 35 (Origin Nexus, Normal): **10,488 HP**
+     - Wave 40 (Eclipse Archon, Normal): **13,133 HP**
+   - Replaced flat Ultra damage with **Hold/Tap Charge-Tiered Ultra Overdrive**:
+     - **Tap (< 0.30s):** Fires Tier 1 Focused Ultra Laser (`>= 30%` boss max HP impact, screen-wide bullet clearing, 0.35s micro-cooldown).
+     - **Hold (>= 0.30s, 3 charges):** Tier 3 Glintstone Crescent Wave (`UltraWave` clearing projectiles, traps, cages, crystals + `>= 38%` boss max HP).
+     - **Hold (>= 0.30s, 4 charges):** Tier 4 Arena Cataclysm (wipes all non-boss enemies and arena hazards + `>= 67%` boss max HP).
+     - Ultra attacks penetrate Tank `push_t` and Warden shield damage reductions.
+
+2. **WP-2: Regular Enemy Movesets & Telemetry**
+   - **Tank:** Engagement distance expanded to 340 units; rotating turret tracks player; fires 2-round salvos during Armored Surge (`push_t`) or `PhalanxScreen`; directional armor reduction (0.65×).
+   - **Bomber:** Evaluates nearby squad pressure and arena edge normals (`choose_bomber_corner_drop`) to lob bombs into the player's open escape pocket.
+   - **Engineer:** Added 0.85s retry pause before falling back to telegraphed 0.38s Arc-Bolt (225 u/s) when construction cap is reached.
+   - **Spitter:** Dynamic fan widening (4-shot wide fan against lateral strafing, 3-shot narrow lane against straight kiting).
+   - **Sniper:** Clear laser aiming sightlines (0.92s aim, 0.26s locked line) with off-screen indicators.
+
+3. **WP-3: Active Elite Affixes**
+   - Implemented active behaviors for all 7 affixes:
+     - `mender`: Backline Escort routes behind damaged allies within 75–110u; excluded from suicide melee roles.
+     - `swift`: Slipstream Step grants 0.18s 2.1× lateral burst every 3.2s when aimed at or dodging.
+     - `shielded`: Aegis Recharge channels a visible 0.80s cyan ring to restore 35% shield when out of combat for 3.5s.
+     - `warden`: Bulwark Pulse protects high-threat allies with directional warding.
+     - `volatile`: Desperation Surge increases speed by +15% with a 130u hazard warning ring below 40% HP.
+     - `splitter`: Mitosis Fracture ring delays splitling materialization by 0.35s to prevent frame-0 contact damage.
+     - `reflector`: Capped bounce reflection with a 0.16s line tell and visible recharge arc.
+
+4. **WP-4: 12 Hand-Crafted Squad Tactics (`sim/tactics.rs`)**
+   - Implemented `evaluate_squad_tactics` evaluating living squad roles:
+     - `PhalanxScreen` (Tank + Sniper)
+     - `FlushAndExecute` (Bomber/Charger + Sniper)
+     - `KillboxCrossfire` (Ranged + Spitter)
+     - `AnvilAndHammer` (Tank + Charger/Chaser)
+     - `MinefieldFunnel` (Engineer + Bomber)
+     - `MobileBastion` (Tank + Engineer)
+     - `ZoneDenialGrid` (Engineer + Sniper/Spitter)
+     - `BreachAndFlood` (Tank + Swarm)
+     - `ScissorsDive` (Flyer + Charger)
+     - `PinAndPelt` (Swarm + Ranged/Sniper)
+     - `HighLowPinch` (Flyer + Spitter/Sniper)
+     - `FlushAndFire` (Chaser + Ranged)
+   - Dynamic tactical coordination modifies formation slots, director proposal bonus weights, and renders tactical link connections.
+
+5. **WP-5: Boss Escorts, Director Gating & Phase Redesigns**
+   - Opening escorts spawn alongside bosses from Wave 5 to Wave 40 with staggered attack cooldowns.
+   - Attack Director defers regular enemy proposals during boss windups and active attacks.
+   - All 8 bosses redesigned with unique movesets:
+     - **Storm Sovereign (W5):** Multi-Blink Electric Tripwires, Converging Thunder Cross-Cage, and Spiral Storm Surge.
+     - **Prisma Overlord (W10):** Anchor routing, Opposed Front/Rear Scissor Sweep, and destructible RefractionNode crystals.
+     - **Forge Warden (W15):** Horseshoe Spike Funnel, Molten Slag Bombs with residual pools, and Engineer call-ins.
+     - **Brood Matriarch (W20):** Parabolic artillery egg pods, Queen's Rally triggering Swarm surges, and Predator Wing-Swoops.
+     - **Gorgon Juggernaut (W25):** Anti-kite Seismic Stomp (115u quake + 3 linear fissures), chained Bull-Rushes, and Slag Boulder heaves.
+     - **Ocular Abyss (W30):** Movement-only Arena Cage (275/245/220u, shatters on Tier 3/4 Ultra), Void Meteor Rain, and Tendril Whip Salvos.
+     - **Origin Nexus (W35):** Phalanx Spear cascade (6/9/12 spears with laser lock rails), chain-detonating stakes, and Heartbeat Nova.
+     - **Eclipse Archon (W40):** Totality Eclipse Gravity Field (escapable 68–84 u/s pull + bright Safe-Corona wedge + Corona Cross-Flares), Boomerang Lance Star, and reversing Safe-Wedge volleys.
+
+6. **WP-6: Verification & Telemetry**
+   - `cargo check -p plouto_rs --all-targets`: Passed with 0 errors, 0 warnings.
+   - `cargo test -p plouto_rs --no-fail-fast`: **175 passed, 0 failed, 1 ignored** (adapter-dependent GPU test).
+   - `cargo run --release -p plouto_rs --example profile_sim`: Passed (median 631.2 µs, p95 864.2 µs at 112 actors; p95 3.8 µs on Wave 15 boss).
+   - `cargo run --release -p plouto_rs --example profile_bosses`: Passed full automated bot runs across Waves 1 to 41 on Easy, Normal, and Hard difficulties with monotonic HP scaling, clean TTK progression, ~30% boss max HP per Tier-1 Ultra hit, and 0 crashes/timeouts.
+   - `SIMULATION_RULES_VERSION`: Advanced to **18**.

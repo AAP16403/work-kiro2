@@ -184,7 +184,7 @@ Settings UI (`ui/screens.rs`), row 4 of the left column, "controller options":
 - The pad feeds the same `SimInput` as the keyboard and mouse. `build_sim_input` produces `move_dir`, `aim_world`, `fire_held`, `boost_held`, `dash_pressed`, and `ultra_pressed`. Recording stores these inputs.
 - A recording made with a pad replays without a pad. Playback reads `SimInput` only.
 - Rumble and device state are not part of the simulation and are not recorded.
-- The current `SIMULATION_RULES_VERSION` is 13 (`sim/replay.rs`). Replays recorded before the current rules version are rejected for version mismatch (`replay.rs`, the check for `rules_version`).
+- The current `SIMULATION_RULES_VERSION` is 14 (`sim/replay.rs`). Replays recorded before the current rules version are rejected for version mismatch (`replay.rs`, the check for `rules_version`).
 - `--replay` playback never grants achievements. `--record` runs skip progress writes.
 
 ## 9. Code map
@@ -200,7 +200,7 @@ Settings UI (`ui/screens.rs`), row 4 of the left column, "controller options":
 | `plouto_rs/src/app.rs` | `pump_gamepad` (events, device switching, menu nav), `pad_button_key`, `dpad_dir`, `gamepad_mode`, `build_sim_input` (aim point and fire/boost), `request_rumble` and `RUMBLE_STOP`, `clear_transient_input`, rumble call in the sim loop, device reset on mouse and key input |
 | `plouto_rs/src/save/settings.rs` | `gamepad_enabled`, `gamepad_vibration`, `gamepad_deadzone`: defaults, load clamping, save clamping, known-key list |
 | `plouto_rs/src/ui/screens.rs` | Settings rows and chips, deadzone step and cycle (`GAMEPAD_DEADZONE_STEP`), click handling |
-| `plouto_rs/src/sim/replay.rs` | Current `SIMULATION_RULES_VERSION = 13` and the version check |
+| `plouto_rs/src/sim/replay.rs` | Current `SIMULATION_RULES_VERSION = 14` and the version check |
 | `plouto_rs/src/assets.rs` | `resolve_data_file` (location of `user_settings.json`) |
 
 ## 10. Known limitations
@@ -264,7 +264,7 @@ Vibration (pad with force feedback)
 
 Replay
 - [ ] Record a run with a pad, then replay it with the pad disconnected. The run replays the same.
-- [ ] A replay file from before rules version 13 is rejected.
+- [ ] A replay file from before rules version 14 is rejected.
 
 Pads without force feedback and pads with analog-axis triggers
 - [ ] Pad without force feedback: no crash, no vibration, input works.

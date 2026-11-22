@@ -4,12 +4,12 @@ use std::f32::consts::TAU;
 use crate::sim::config::{
     AFTERBURN_BOSS_MULT, AFTERBURN_DAMAGE, AFTERBURN_DROP_SECONDS, AFTERBURN_HIT_RADIUS,
     AFTERBURN_LIFE_SECONDS, AFTERBURN_MAX_SEGMENTS, AFTERBURN_TICK_SECONDS, CHAIN_ARC_POOL,
-    CHAIN_ARC_SECONDS, CHAIN_DAMAGE_PERCENT, CHAIN_RANGE, ECHO_DAMAGE_PERCENT,
-    ECHO_HOMING_RANGE, ECHO_HOMING_SECONDS, ECHO_HOMING_TURN_RATE, ECHO_SPEED,
-    ECHO_TTL, HOMING_RANGE, HOMING_TURN_RATE, REPULSOR_CLEAR_SPEED, REPULSOR_COOLDOWN_SECONDS,
-    REPULSOR_MAX_CHARGES, REPULSOR_PUSH_SPEED, REPULSOR_RANGE, REPULSOR_RING_SECONDS,
-    REPULSOR_STUN_SECONDS, RICOCHET_BOUNCES, SHARD_CAP, SHARD_DAMAGE_PERCENT, SHARD_HIT_RADIUS,
-    SHARD_SECONDS, SHARD_SPEED_FRACTION, SHARD_SPREAD_DEG,
+    CHAIN_ARC_SECONDS, CHAIN_DAMAGE_PERCENT, CHAIN_RANGE, ECHO_DAMAGE_PERCENT, ECHO_HOMING_RANGE,
+    ECHO_HOMING_SECONDS, ECHO_HOMING_TURN_RATE, ECHO_SPEED, ECHO_TTL, HOMING_RANGE,
+    HOMING_TURN_RATE, REPULSOR_CLEAR_SPEED, REPULSOR_COOLDOWN_SECONDS, REPULSOR_MAX_CHARGES,
+    REPULSOR_PUSH_SPEED, REPULSOR_RANGE, REPULSOR_RING_SECONDS, REPULSOR_STUN_SECONDS,
+    RICOCHET_BOUNCES, SHARD_CAP, SHARD_DAMAGE_PERCENT, SHARD_HIT_RADIUS, SHARD_SECONDS,
+    SHARD_SPEED_FRACTION, SHARD_SPREAD_DEG,
 };
 use crate::sim::math::{
     arena_edge_normal, arena_inside, half_up_percent, point_segment_distance_sq, round_countdown,
@@ -84,7 +84,10 @@ pub fn chain_arc_damage(player_damage: i32) -> i32 {
     half_up_percent(player_damage, CHAIN_DAMAGE_PERCENT).max(1)
 }
 
-pub fn find_chain_target(origin: Vec2, candidates: &[(usize, Vec2, bool)]) -> Option<(usize, Vec2)> {
+pub fn find_chain_target(
+    origin: Vec2,
+    candidates: &[(usize, Vec2, bool)],
+) -> Option<(usize, Vec2)> {
     let r2 = CHAIN_RANGE * CHAIN_RANGE;
     let mut best: Option<(usize, Vec2, f32)> = None;
     for &(idx, pos, alive) in candidates {
@@ -332,7 +335,8 @@ pub fn steer_homing_projectiles(
             continue;
         }
         let des_ang = desired_vec.y.atan2(desired_vec.x);
-        let diff = (des_ang - cur_ang + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI;
+        let diff =
+            (des_ang - cur_ang + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI;
         let max_step = turn_rate * dt;
         let step = diff.clamp(-max_step, max_step);
         let next_ang = cur_ang + step;
@@ -483,7 +487,9 @@ impl AfterburnSystem {
             if ready {
                 self.last_tick_by_enemy.insert(eid, now);
                 let dmg = if is_boss {
-                    ((AFTERBURN_DAMAGE as f32) * AFTERBURN_BOSS_MULT).round().max(1.0) as i32
+                    ((AFTERBURN_DAMAGE as f32) * AFTERBURN_BOSS_MULT)
+                        .round()
+                        .max(1.0) as i32
                 } else {
                     AFTERBURN_DAMAGE
                 };

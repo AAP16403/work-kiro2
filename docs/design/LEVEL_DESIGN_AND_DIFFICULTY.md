@@ -114,22 +114,37 @@ Spawn-time attack cooldown ranges (seconds): regular roles 0.2–1.0; Engineer 0
 
 Elites start at wave 3 (`ELITE_SPAWN_BASE_WAVE`). The chance per spawned non-boss enemy is `0.14 + 0.015 × (wave − 3)`, capped at 0.35. An elite has 2.2× HP. Its affix is chosen by weight from volatile, swift, shielded, splitter, reflector, mender and warden. Swift multiplies speed by 1.30. Shielded adds a shield equal to 40% of its (already multiplied) HP.
 
-### Boss stats
+### Boss stats (Rules v18 Monotonic Curve)
 
-Boss health is `(base + wave × gain) × boss HP multiplier × growth`, where `growth = min(1.14 + 0.007 × wave, 1.75)`.
+Boss health follows a strictly monotonic quadratic curve across all difficulties:
 
-| Boss | Base HP | Gain per wave |
-| --- | ---: | ---: |
-| Storm Sovereign | 150 | 32 |
-| Prisma Overlord | 135 | 28 |
-| Forge Warden | 170 | 30 |
-| Brood Matriarch | 155 | 26 |
-| Gorgon Juggernaut | 190 | 34 |
-| Ocular Abyss | 210 | 32 |
-| Origin Nexus | 240 | 36 |
-| Eclipse Archon | 225 | 34 |
+$$\text{base\_curve}(w) = 720.0 + 78.0 \cdot w + 4.8 \cdot \min(w, 45.0)^2 + 460.0 \cdot \max(w - 45.0, 0.0)$$
 
-Example, Storm Sovereign, wave 5, Normal: `(150 + 5 × 32) × 1.00 × 1.175 = 364` HP.
+$$\text{boss\_hp} = \text{round}(\text{base\_curve}(w) \cdot \text{boss\_mult} \cdot \text{difficulty\_mult})$$
+
+- **Difficulty Multipliers:** Easy `0.85×`, Normal `1.00×`, Hard `1.18×`.
+- **Boss Multipliers (`boss_mult`):**
+  - Storm Sovereign: `1.00`
+  - Prisma Overlord: `0.95`
+  - Forge Warden: `1.15`
+  - Brood Matriarch: `1.05`
+  - Gorgon Juggernaut: `1.25`
+  - Ocular Abyss: `1.10`
+  - Origin Nexus: `1.20`
+  - Eclipse Archon: `1.30`
+
+| Wave | Boss | Easy HP | Normal HP | Hard HP |
+| ---: | --- | ---: | ---: | ---: |
+| 5 | Storm Sovereign | 1,046 | 1,230 | 1,451 |
+| 10 | Prisma Overlord | 1,599 | 1,881 | 2,220 |
+| 15 | Forge Warden | 2,903 | 3,415 | 4,030 |
+| 20 | Brood Matriarch | 3,749 | 4,410 | 5,204 |
+| 25 | Gorgon Juggernaut | 5,738 | 6,750 | 7,965 |
+| 30 | Ocular Abyss | 6,620 | 7,788 | 9,190 |
+| 35 | Origin Nexus | 8,915 | 10,488 | 12,376 |
+| 40 | Eclipse Archon | 11,163 | 13,133 | 15,497 |
+
+Bosses spawn with dedicated opening escorts from Wave 5 to Wave 40 (staggered attack cooldowns). The Attack Director defers regular enemy attacks during boss windup and active moves.
 
 ### Formula samples
 

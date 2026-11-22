@@ -1,0 +1,79 @@
+plugins {
+    id 'com.android.application'
+}
+
+def repoRoot = rootProject.projectDir.parentFile
+def androidAssetsDir = layout.buildDirectory.dir('generated/rustAssets')
+def packagedJniLibs = file('src/main/jniLibs')
+
+android {
+    namespace 'com.plouto.stellarsurvival'
+    compileSdk 37
+    ndkVersion '28.2.13676358'
+
+    defaultConfig {
+        applicationId 'com.plouto.stellarsurvival'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    sourceSets {
+        // AGP 9.5 rejects Provider values through the legacy SourceSet API.
+        // The generated asset task is wired explicitly into preBuild below.
+        main.assets.srcDir(androidAssetsDir.get().asFile)
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+}
+
+tasks.register('stageRustAssets') {
+    def sourceAssets = new File(repoRoot, 'assets')
+    inputs.dir(sourceAssets)
+    outputs.dir(androidAssetsDir)
+    doLast {
+        def outputRoot = androidAssetsDir.get().asFile
+        delete(outputRoot)
+        def packageRoot = new File(outputRoot, 'plouto')
+        def assetRoot = new File(packageRoot, 'assets')
+        def paths = []
+        fileTree(sourceAssets).matching { exclude 'audio/**' }.files.each { source ->
+            def relative = sourceAssets.toPath().relativize(source.toPath()).toString().replace('\\', '/')
+            def destination = new File(assetRoot, relative)
+            destination.parentFile.mkdirs()
+            source.withInputStream { input -> destination.withOutputStream { output -> output << input } }
+            paths << "assets/${relative}"
+        }
+        packageRoot.mkdirs()
+        new File(packageRoot, 'index.txt').setText(paths.sort().join('\n') + '\n', 'UTF-8')
+    }
+}
+
+tasks.register('buildRustAndroid', Exec) {
+    dependsOn 'stageRustAssets'
+    inputs.files(
+        fileTree(new File(repoRoot, 'plouto_rs/src')),
+        fileTree(new File(repoRoot, 'assets')) { exclude 'audio/**' },
+        new File(repoRoot, 'Cargo.toml'),
+        new File(repoRoot, 'Cargo.lock'),
+        new File(repoRoot, 'plouto_rs/Cargo.toml')
+    )
+    outputs.dir(packagedJniLibs)
+    workingDir repoRoot
+    commandLine 'cargo', 'ndk',
+        '-t', 'arm64-v8a',
+        '-t', 'x86_64',
+        '-o', packagedJniLibs.absolutePath,
+        'build', '--release',
+        '--manifest-path', new File(repoRoot, 'Cargo.toml').absolutePath,
+        '--package', 'plouto_rs', '--lib'
+}
+
+tasks.named('preBuild').configure {
+    dependsOn 'stageRustAssets', 'buildRustAndroid'
+}

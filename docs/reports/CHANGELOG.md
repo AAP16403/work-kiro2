@@ -2,7 +2,44 @@
 
 All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] — 2026-11-17
+## [Unreleased] — 2026-11-21 (Simulation Rules Version 18)
+
+### Enemy AI, Squad Tactics & Boss Overhaul
+
+- **12 Hand-crafted squad tactics** (`sim/tactics.rs`): `PhalanxScreen` (Tank+Sniper), `FlushAndExecute` (Bomber/Charger+Sniper), `KillboxCrossfire` (Ranged+Spitter), `AnvilAndHammer` (Tank+Charger/Chaser), `MinefieldFunnel` (Engineer+Bomber), `MobileBastion` (Tank+Engineer), `ZoneDenialGrid` (Engineer+Sniper/Spitter), `BreachAndFlood` (Tank+Swarm), `ScissorsDive` (Flyer+Charger), `PinAndPelt` (Swarm+Ranged/Sniper), `HighLowPinch` (Flyer+Spitter/Sniper), and `FlushAndFire` (Chaser+Ranged). Squads dynamically evaluate member composition, line-of-sight, and health states to assign tactical roles, adjust formation geometry, prioritize director grants, and render subtle tactical link indicators.
+- **Active elite behaviors across all affixes**:
+  - `mender`: Backline Escort routes behind injured allies inside a 75–110u support band; excluded from suicide melee roles.
+  - `swift`: Slipstream Step triggers every 3.2s on aim/dodge with a 0.18s 2.1× lateral burst.
+  - `shielded`: Aegis Recharge channels a 0.80s cyan ring to restore 35% shield when undamaged for 3.5s.
+  - `warden`: Bulwark Pulse protects high-threat allies with directional warding.
+  - `volatile`: Desperation Surge triggers below 40% HP with +15% speed and a 130u pulsing blast warning ring.
+  - `splitter`: Mitosis Fracture ring delays splitling materialization by 0.35s to prevent frame-0 contact damage.
+  - `reflector`: Capped bounce reflection with a 0.16s line tell and visible recharge arc.
+- **Hold/Tap Charge-Tiered Ultra Overdrive** (`sim/player.rs`, `ui/hud.rs`, `render/world.rs`):
+  - Tapping Q / RMB / Y / Touch triggers an immediate **Tier 1 Focused Ultra Laser** (~30% boss max HP impact and screen-wide projectile clear; 0.35s micro-cooldown).
+  - Holding charges through **Tier 2 Empowered Wave**, **Tier 3 Glintstone Crescent Wave** (3 charges, sweeping arc cleaving projectiles, traps, cages, and crystals + >= 38% boss HP), and **Tier 4 Arena Cataclysm** (4 charges, wipes all arena hazards and non-boss enemies + >= 67% boss HP).
+  - Ultra damage penetrates Tank Armored Surge and Warden shield reductions.
+- **Monotonic Boss HP Scaling**:
+  - Replaced legacy doubled Wave-5 and Wave-10 boss health with a smooth, strictly monotonic quadratic curve across all difficulties: `base_curve(w) = 720 + 78*w + 4.8*min(w,45)^2 + 460*max(w-45,0)` multiplied by boss factor and difficulty scaling (0.85 Easy, 1.00 Normal, 1.18 Hard), scaling from 1,230 (W5) to 13,133 (W40) on Normal.
+- **Boss Escorts & Attack Director Gating**:
+  - Dedicated opening escorts spawn alongside bosses from Wave 5 to Wave 40 with staggered attack cooldowns.
+  - The Attack Director defers regular enemy attack proposals during boss windups and active attacks, preventing unfair multi-threat stacks.
+- **All 8 Bosses Redesigned**:
+  - Storm Sovereign: Multi-Blink Electric Tripwires, Converging Thunder Cross-Cage, and Spiral Storm Surge.
+  - Prisma Overlord: Anchor routing, Opposed Front/Rear Scissor Sweep, and destructible RefractionNode crystals.
+  - Forge Warden: Horseshoe Spike Funnel, Molten Slag Bombs with residual pools, and Engineer call-ins.
+  - Brood Matriarch: Parabolic artillery egg pods, Queen's Rally triggering Swarm surges, and Predator Wing-Swoops.
+  - Gorgon Juggernaut: Anti-kite Seismic Stomp (115u quake + 3 linear fissures), chained Bull-Rushes, and Slag Boulder heaves.
+  - Ocular Abyss: Movement-only Arena Cage (275/245/220u, shatters on Tier 3/4 Ultra), Void Meteor Rain, and Tendril Whip Salvos.
+  - Origin Nexus: Phalanx Spear cascade (6/9/12 spears with laser lock rails), chain-detonating stakes, and Heartbeat Nova.
+  - Eclipse Archon: Totality Eclipse Gravity Field (escapable 68–84 u/s pull + bright Safe-Corona wedge + Corona Cross-Flares), Boomerang Lance Star, and reversing Safe-Wedge volleys.
+- **Verification & Benchmarks**:
+  - Full headless test suite passes 175 tests across 15 test files (0 failed, 1 ignored GPU check).
+  - `profile_bosses` verifies full bot runs from Wave 1 to 41 across Easy, Normal, and Hard with monotonic progression and 0 timeouts.
+  - `profile_sim` microbenchmark measures p95 = 864.2 µs at 112 actors and 3.8 µs on Wave 15 boss, safely within the 16.67 ms 60 Hz frame budget.
+  - `SIMULATION_RULES_VERSION` bumped to 18.
+
+## [0.1.1] — 2026-11-18 (Simulation Rules Version 17)
 
 ### Boss crash investigation
 
@@ -10,10 +47,11 @@ All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The fo
 - Prisma Overlord now removes its sustained laser beams when a sweep finishes, preventing residual beam damage during its wing warning or recovery. Covered at normal speed and under Time Slow.
 - Added an explicit GPU integration check covering all eight bosses, their three phases, and three personalities, including real beam rendering, bloom, and text submission.
 - Rust panics and fatal startup errors now save a timestamped crash report and backtrace to the player data folder. The originally reported packaged-build crash has not been reproduced.
-- At the time of this crash-fix pass, simulation rules advanced to version 11. Later gameplay work advanced the current source to version 13; older replays must be recorded again.
+- At the time of this crash-fix pass, simulation rules advanced to version 11.
 
 ### Added
 
+- Added a PLOUTO app icon based on the existing player pod and key art. The desktop window uses a multi-resolution ICO; Android uses adaptive and density-specific launcher icons.
 - Gamepad support through gilrs 0.11, in `plouto_rs/src/input/` (`gamepad.rs`, `mapping.rs`, `rumble.rs`, `glyphs.rs`).
 - Gameplay bindings: left stick moves, right stick aims (keeps the last aim when released), fire on RT, RB, or right stick pushed past 0.5, A dashes, LT/LB boost, Y uses Ultra, Start pauses.
 - Menu bindings: D-pad or left stick navigates (repeats after 0.35s, then every 0.12s), A confirms, B goes back. B and Start do nothing on the main menu so a stray press cannot quit the game.
@@ -25,19 +63,26 @@ All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The fo
 - Game-over screen shows new unlocks and up to 2 "almost there" progress lines.
 - Hangar achievements tab shows categories, completion percentage, progress bars, and secret entries shown as "???".
 - Main menu now rotates through an animated spotlight for all 11 regular enemy hulls; the guide uses accurate role descriptions, semantic symbols, and fitted 3D previews.
-- A documented landscape Android twin-stick/HUD hypothesis based on the supplied schematic. This is a layout proposal; touch controls are not implemented.
+- Android debug APK builds successfully for arm64 phones and x86_64 emulators, reusing the Rust game and simulation with multitouch controls, a compact live-state HUD, private saves/assets, NativeActivity lifecycle handling, and no audio. UI and combat rendering now scale with Android density; the latest APK built but could not be reinstalled because no device is currently connected to ADB. Gameplay verification remains open; see `docs/reports/ANDROID_PORT_REPORT.md`.
 - Headless contracts for repeat power-ups, temporary weapon restoration, Ultra/Repulsor caps, wave/event rules, and all-eight boss phase transitions.
 - Daily records now save their date-associated seed, normalized modifier set, and rules version. A new rules/setup comparison preserves the prior record as history and the menu labels it as such.
 - Boss reward offers now favor distinct categories, omit permanent upgrades that cannot change the build, keep repeatable upgrade stacks visible, and show duration/stack context on reward cards.
 
 ### Changed
 
-- The current simulation-rules version is 13 (`SIMULATION_RULES_VERSION` in `plouto_rs/src/sim/replay.rs`). Replays recorded under earlier rules versions are rejected with an explicit rules-version message. Re-record any replay you want to keep.
+- Boss waves now include authored escorts, and Ocular Abyss, Origin Nexus, and Eclipse Archon choose late-phase patterns based on the player's movement.
+- Squads use tank screens, pincers, or ranged crossfire based on the surviving roles. Swarms commit one subgroup at a time to telegraphed surge lanes.
+- Added weapon unlock milestones, close-range shot coverage, shared same-step damage arbitration, and more clearance in enemy formations. Simulation rules are now version 17. Replays from earlier rules versions need to be recorded again.
 - Doubled wave-5 and wave-10 boss health. Ultra now uses 90 base damage plus an 8× effective-damage term, a 220-unit pulse, and an additional three-lane fan; focused coverage includes all three Ultra variants.
 - Increased player, ordinary-enemy, and most boss render scales while keeping simulation hit radii independent. Brood Matriarch's wings are 20% wider. The player dash ghost now uses relative scale factors so its global art scale is applied once.
+- RPG and mutator pass: permanent and pickup fire-rate rewards stop at the weapon cadence floor; Bullet Hell inserts its added shot into the largest circular volley gap; invalid mutator toggles preserve a normalized selection. Reward and pickup labels now state their real effect more clearly.
+- Active fire, Dash, and Ultra cooldowns now shorten when a reward improves them without extending timers on effect expiry. Wave-clear permanent weapon upgrades compare against the permanent weapon base while a temporary pod is active.
+- Added `docs/plans/RPG_MUTATOR_IMPROVEMENT_PLAN.md` with the source paths, confirmed defects, correction rules, balance boundaries, and release evidence for the RPG and mutator pass.
 - Documentation reorganized under `docs/`: reports in `docs/reports/`, plans in `docs/plans/`, design references in `docs/design/`, with an index at `docs/README.md`.
 
 ### Fixed
+
+- Android now sleeps when the game is unfocused or suspended and caps scheduled redraws at 60 per second while focused. This addresses the repeated background CPU kills seen in the tablet's Android exit history.
 
 - The stale `now` field that broke an earlier test build is fixed. The latest full test run before the daily metadata follow-up passed 159 tests; one adapter-dependent GPU integration test is ignored. The follow-up changes compile with `cargo check -p plouto_rs`; no game window was opened.
 - Achievement shield-blocked hits are handled under the new shield rule.

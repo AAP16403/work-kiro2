@@ -13,7 +13,7 @@ use crate::sim::achievements::{
 use crate::sim::daily::{challenge_for_date, normalise_date, DailyResult};
 use crate::sim::mutators::normalize_selection;
 use crate::sim::replay::SIMULATION_RULES_VERSION;
-use crate::sim::skins::{DEFAULT_SKIN_ID, SKINS, UnlockRule};
+use crate::sim::skins::{UnlockRule, DEFAULT_SKIN_ID, SKINS};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DailyEntry {
@@ -195,15 +195,11 @@ fn parse_daily(map: &Map<String, Value>) -> BTreeMap<String, DailyEntry> {
 fn parse_daily_record(entry: &Map<String, Value>) -> Option<DailyRecord> {
     let score = entry.get("score").and_then(value_to_i64)?;
     let wave = entry.get("wave").and_then(value_to_i64).unwrap_or(0);
-    let seed = entry
-        .get("seed")
-        .and_then(Value::as_u64);
+    let seed = entry.get("seed").and_then(Value::as_u64);
     let mutators = entry
         .get("mutators")
         .and_then(Value::as_array)
-        .map(|items| {
-            normalize_selection(items.iter().filter_map(Value::as_str))
-        })
+        .map(|items| normalize_selection(items.iter().filter_map(Value::as_str)))
         .unwrap_or_default();
     let rules_version = entry
         .get("rules_version")
@@ -267,22 +263,47 @@ fn to_json_map(data: &ProgressData) -> Map<String, Value> {
         VERSION_KEY.to_string(),
         Value::Number(data.version.max(PROGRESS_VERSION).into()),
     );
-    map.insert("best_wave".to_string(), Value::Number(data.best_wave.max(0).into()));
-    map.insert("best_score".to_string(), Value::Number(data.best_score.max(0).into()));
-    map.insert("total_kills".to_string(), Value::Number(data.total_kills.max(0).into()));
+    map.insert(
+        "best_wave".to_string(),
+        Value::Number(data.best_wave.max(0).into()),
+    );
+    map.insert(
+        "best_score".to_string(),
+        Value::Number(data.best_score.max(0).into()),
+    );
+    map.insert(
+        "total_kills".to_string(),
+        Value::Number(data.total_kills.max(0).into()),
+    );
     map.insert(
         "bosses_defeated".to_string(),
         Value::Number(data.bosses_defeated.max(0).into()),
     );
-    map.insert("runs_played".to_string(), Value::Number(data.runs_played.max(0).into()));
-    map.insert("daily_runs".to_string(), Value::Number(data.daily_runs.max(0).into()));
+    map.insert(
+        "runs_played".to_string(),
+        Value::Number(data.runs_played.max(0).into()),
+    );
+    map.insert(
+        "daily_runs".to_string(),
+        Value::Number(data.daily_runs.max(0).into()),
+    );
     map.insert(
         "bosses_seen".to_string(),
-        Value::Array(data.bosses_seen.iter().map(|s| Value::String(s.clone())).collect()),
+        Value::Array(
+            data.bosses_seen
+                .iter()
+                .map(|s| Value::String(s.clone()))
+                .collect(),
+        ),
     );
     map.insert(
         "arenas_cleared".to_string(),
-        Value::Array(data.arenas_cleared.iter().map(|s| Value::String(s.clone())).collect()),
+        Value::Array(
+            data.arenas_cleared
+                .iter()
+                .map(|s| Value::String(s.clone()))
+                .collect(),
+        ),
     );
     map.insert(
         "unlocked_skins".to_string(),
@@ -323,7 +344,14 @@ fn to_json_map(data: &ProgressData) -> Map<String, Value> {
             if !entry.history.is_empty() {
                 em.insert(
                     "history".to_string(),
-                    Value::Array(entry.history.iter().map(daily_record_to_json).map(Value::Object).collect()),
+                    Value::Array(
+                        entry
+                            .history
+                            .iter()
+                            .map(daily_record_to_json)
+                            .map(Value::Object)
+                            .collect(),
+                    ),
                 );
             }
             dmap.insert(date.clone(), Value::Object(em));
@@ -335,7 +363,10 @@ fn to_json_map(data: &ProgressData) -> Map<String, Value> {
 
 fn daily_record_to_json(record: &DailyRecord) -> Map<String, Value> {
     let mut map = Map::new();
-    map.insert("score".to_string(), Value::Number(record.score.max(0).into()));
+    map.insert(
+        "score".to_string(),
+        Value::Number(record.score.max(0).into()),
+    );
     map.insert("wave".to_string(), Value::Number(record.wave.max(0).into()));
     if let Some(seed) = record.seed {
         map.insert("seed".to_string(), Value::Number(seed.into()));
@@ -525,7 +556,9 @@ pub fn end_run(run: &RunStats, ctx: &RunContext, path: &Path) -> EndRunSummary {
             &key,
             run.score,
             run.wave,
-            challenge_for_date(&key).ok().map(|challenge| challenge.seed),
+            challenge_for_date(&key)
+                .ok()
+                .map(|challenge| challenge.seed),
             &ctx.mutators,
             Some(SIMULATION_RULES_VERSION),
         )
@@ -576,7 +609,9 @@ fn record_daily_run_with_metadata(
         .then(|| previous.as_ref().map(|old| old.score))
         .flatten();
     let changed = if metadata_matches {
-        previous.as_ref().is_none_or(|old| score > old.score || (score == old.score && wave > old.wave))
+        previous
+            .as_ref()
+            .is_none_or(|old| score > old.score || (score == old.score && wave > old.wave))
     } else {
         true
     };

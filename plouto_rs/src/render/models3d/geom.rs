@@ -10,7 +10,11 @@ pub(crate) struct V3 {
 }
 
 impl V3 {
-    pub(crate) const ZERO: Self = Self { x: 0.0, y: 0.0, z: 0.0 };
+    pub(crate) const ZERO: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
 
     pub(crate) const fn new(x: f32, y: f32, z: f32) -> Self {
         Self { x, y, z }
@@ -30,23 +34,33 @@ impl V3 {
 
     pub(crate) fn normalized(self) -> Self {
         let len = self.dot(self).sqrt();
-        if len > 1e-6 { self * (1.0 / len) } else { Self::new(0.0, 0.0, 1.0) }
+        if len > 1e-6 {
+            self * (1.0 / len)
+        } else {
+            Self::new(0.0, 0.0, 1.0)
+        }
     }
 }
 
 impl std::ops::Add for V3 {
     type Output = Self;
-    fn add(self, rhs: Self) -> Self { Self::new(self.x + rhs.x, self.y + rhs.y, self.z + rhs.z) }
+    fn add(self, rhs: Self) -> Self {
+        Self::new(self.x + rhs.x, self.y + rhs.y, self.z + rhs.z)
+    }
 }
 
 impl std::ops::Sub for V3 {
     type Output = Self;
-    fn sub(self, rhs: Self) -> Self { Self::new(self.x - rhs.x, self.y - rhs.y, self.z - rhs.z) }
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(self.x - rhs.x, self.y - rhs.y, self.z - rhs.z)
+    }
 }
 
 impl std::ops::Mul<f32> for V3 {
     type Output = Self;
-    fn mul(self, rhs: f32) -> Self { Self::new(self.x * rhs, self.y * rhs, self.z * rhs) }
+    fn mul(self, rhs: f32) -> Self {
+        Self::new(self.x * rhs, self.y * rhs, self.z * rhs)
+    }
 }
 
 pub(crate) fn rotate_about_axis(value: V3, axis: V3, angle: f32) -> V3 {
@@ -57,7 +71,11 @@ pub(crate) fn rotate_about_axis(value: V3, axis: V3, angle: f32) -> V3 {
 
 pub(crate) fn ring_plane_basis(normal: V3, spin: f32) -> (V3, V3) {
     let normal = normal.normalized();
-    let guide = if normal.z.abs() > 0.86 { V3::new(0.0, 1.0, 0.0) } else { V3::new(0.0, 0.0, 1.0) };
+    let guide = if normal.z.abs() > 0.86 {
+        V3::new(0.0, 1.0, 0.0)
+    } else {
+        V3::new(0.0, 0.0, 1.0)
+    };
     let u = rotate_about_axis(normal.cross(guide).normalized(), normal, spin);
     let v = rotate_about_axis(normal.cross(u).normalized(), normal, spin);
     (u, v)
@@ -96,7 +114,13 @@ impl Mesh {
         if normal.dot(normal) <= 1e-12 {
             return;
         }
-        self.faces.push(Face { a, b, c, material, bias: 0.0 });
+        self.faces.push(Face {
+            a,
+            b,
+            c,
+            material,
+            bias: 0.0,
+        });
     }
 
     pub(crate) fn with_bias(&mut self, start_idx: usize, bias: f32) {
@@ -105,7 +129,14 @@ impl Mesh {
         }
     }
 
-    pub(crate) fn outward_tri(&mut self, a: V3, mut b: V3, mut c: V3, center: V3, material: Material) {
+    pub(crate) fn outward_tri(
+        &mut self,
+        a: V3,
+        mut b: V3,
+        mut c: V3,
+        center: V3,
+        material: Material,
+    ) {
         let mid = (a + b + c) * (1.0 / 3.0);
         if (b - a).cross(c - a).dot(mid - center) < 0.0 {
             std::mem::swap(&mut b, &mut c);
@@ -113,7 +144,14 @@ impl Mesh {
         self.tri(a, b, c, material);
     }
 
-    pub(crate) fn ellipsoid(&mut self, center: V3, radii: V3, longitude: usize, latitude: usize, material: Material) {
+    pub(crate) fn ellipsoid(
+        &mut self,
+        center: V3,
+        radii: V3,
+        longitude: usize,
+        latitude: usize,
+        material: Material,
+    ) {
         let mut rings = Vec::with_capacity(latitude + 1);
         for lat in 0..=latitude {
             let phi = -PI * 0.5 + PI * lat as f32 / latitude as f32;
@@ -122,11 +160,14 @@ impl Mesh {
             let mut ring = Vec::with_capacity(longitude + 1);
             for lon in 0..=longitude {
                 let theta = TAU * lon as f32 / longitude as f32;
-                ring.push(center + V3::new(
-                    radii.x * cp * theta.cos(),
-                    radii.y * cp * theta.sin(),
-                    radii.z * sp,
-                ));
+                ring.push(
+                    center
+                        + V3::new(
+                            radii.x * cp * theta.cos(),
+                            radii.y * cp * theta.sin(),
+                            radii.z * sp,
+                        ),
+                );
             }
             rings.push(ring);
         }
@@ -146,7 +187,16 @@ impl Mesh {
         self.torus(center, radius, tube, 18, 7, 0, material);
     }
 
-    pub(crate) fn torus(&mut self, center: V3, radius: f32, tube: f32, major_n: usize, minor_n: usize, axis: usize, material: Material) {
+    pub(crate) fn torus(
+        &mut self,
+        center: V3,
+        radius: f32,
+        tube: f32,
+        major_n: usize,
+        minor_n: usize,
+        axis: usize,
+        material: Material,
+    ) {
         let mut rings = Vec::with_capacity(major_n + 1);
         for major in 0..=major_n {
             let a = TAU * major as f32 / major_n as f32;
@@ -156,11 +206,23 @@ impl Mesh {
                 let b = TAU * minor as f32 / minor_n as f32;
                 let (sb, cb) = b.sin_cos();
                 let p = if axis == 0 {
-                    V3::new(tube * sb, (radius + tube * cb) * ca, (radius + tube * cb) * sa)
+                    V3::new(
+                        tube * sb,
+                        (radius + tube * cb) * ca,
+                        (radius + tube * cb) * sa,
+                    )
                 } else if axis == 1 {
-                    V3::new((radius + tube * cb) * ca, tube * sb, (radius + tube * cb) * sa)
+                    V3::new(
+                        (radius + tube * cb) * ca,
+                        tube * sb,
+                        (radius + tube * cb) * sa,
+                    )
                 } else {
-                    V3::new((radius + tube * cb) * ca, (radius + tube * cb) * sa, tube * sb)
+                    V3::new(
+                        (radius + tube * cb) * ca,
+                        (radius + tube * cb) * sa,
+                        tube * sb,
+                    )
                 };
                 ring.push(center + p);
             }
@@ -217,19 +279,55 @@ impl Mesh {
         }
     }
 
-    pub(crate) fn cylinder_z(&mut self, center: V3, radius: f32, z0: f32, z1: f32, segments: usize, material: Material) {
+    pub(crate) fn cylinder_z(
+        &mut self,
+        center: V3,
+        radius: f32,
+        z0: f32,
+        z1: f32,
+        segments: usize,
+        material: Material,
+    ) {
         let vol_center = V3::new(center.x, center.y, (z0 + z1) * 0.5);
         for i in 0..segments {
             let a0 = TAU * i as f32 / segments as f32;
             let a1 = TAU * (i + 1) as f32 / segments as f32;
-            let p0 = V3::new(center.x + radius * a0.cos(), center.y + radius * a0.sin(), z0);
-            let p1 = V3::new(center.x + radius * a1.cos(), center.y + radius * a1.sin(), z0);
-            let p2 = V3::new(center.x + radius * a1.cos(), center.y + radius * a1.sin(), z1);
-            let p3 = V3::new(center.x + radius * a0.cos(), center.y + radius * a0.sin(), z1);
+            let p0 = V3::new(
+                center.x + radius * a0.cos(),
+                center.y + radius * a0.sin(),
+                z0,
+            );
+            let p1 = V3::new(
+                center.x + radius * a1.cos(),
+                center.y + radius * a1.sin(),
+                z0,
+            );
+            let p2 = V3::new(
+                center.x + radius * a1.cos(),
+                center.y + radius * a1.sin(),
+                z1,
+            );
+            let p3 = V3::new(
+                center.x + radius * a0.cos(),
+                center.y + radius * a0.sin(),
+                z1,
+            );
             self.outward_tri(p0, p1, p2, vol_center, material);
             self.outward_tri(p0, p2, p3, vol_center, material);
-            self.outward_tri(V3::new(center.x, center.y, z0), p1, p0, vol_center, material);
-            self.outward_tri(V3::new(center.x, center.y, z1), p3, p2, vol_center, material);
+            self.outward_tri(
+                V3::new(center.x, center.y, z0),
+                p1,
+                p0,
+                vol_center,
+                material,
+            );
+            self.outward_tri(
+                V3::new(center.x, center.y, z1),
+                p3,
+                p2,
+                vol_center,
+                material,
+            );
         }
     }
 }
@@ -242,9 +340,16 @@ pub(crate) fn extruded_plate(
     top: Material,
     sides: Material,
 ) {
-    if outline.len() < 3 { return; }
-    let center_xy = outline.iter().fold((0.0_f32, 0.0_f32), |sum, p| (sum.0 + p.0, sum.1 + p.1));
-    let center_xy = (center_xy.0 / outline.len() as f32, center_xy.1 / outline.len() as f32);
+    if outline.len() < 3 {
+        return;
+    }
+    let center_xy = outline
+        .iter()
+        .fold((0.0_f32, 0.0_f32), |sum, p| (sum.0 + p.0, sum.1 + p.1));
+    let center_xy = (
+        center_xy.0 / outline.len() as f32,
+        center_xy.1 / outline.len() as f32,
+    );
     let top_center = V3::new(center_xy.0, center_xy.1, z_top);
     let bottom_center = V3::new(center_xy.0, center_xy.1, z_bottom);
     let volume_center = V3::new(center_xy.0, center_xy.1, (z_bottom + z_top) * 0.5);
@@ -269,11 +374,16 @@ pub(crate) fn extruded_yz_plate(
     front: Material,
     sides: Material,
 ) {
-    if outline.len() < 3 { return; }
-    let center_yz = outline.iter().fold((0.0_f32, 0.0_f32), |sum, p| {
-        (sum.0 + p.0, sum.1 + p.1)
-    });
-    let center_yz = (center_yz.0 / outline.len() as f32, center_yz.1 / outline.len() as f32);
+    if outline.len() < 3 {
+        return;
+    }
+    let center_yz = outline
+        .iter()
+        .fold((0.0_f32, 0.0_f32), |sum, p| (sum.0 + p.0, sum.1 + p.1));
+    let center_yz = (
+        center_yz.0 / outline.len() as f32,
+        center_yz.1 / outline.len() as f32,
+    );
     let front_center = V3::new(x_front, center_yz.0, center_yz.1);
     let back_center = V3::new(x_back, center_yz.0, center_yz.1);
     let volume_center = V3::new((x_back + x_front) * 0.5, center_yz.0, center_yz.1);
@@ -299,11 +409,16 @@ pub(crate) fn extruded_xz_plate(
     back: Material,
     sides: Material,
 ) {
-    if outline.len() < 3 { return; }
-    let center_xz = outline.iter().fold((0.0_f32, 0.0_f32), |sum, p| {
-        (sum.0 + p.0, sum.1 + p.1)
-    });
-    let center_xz = (center_xz.0 / outline.len() as f32, center_xz.1 / outline.len() as f32);
+    if outline.len() < 3 {
+        return;
+    }
+    let center_xz = outline
+        .iter()
+        .fold((0.0_f32, 0.0_f32), |sum, p| (sum.0 + p.0, sum.1 + p.1));
+    let center_xz = (
+        center_xz.0 / outline.len() as f32,
+        center_xz.1 / outline.len() as f32,
+    );
     let front_center = V3::new(center_xz.0, y_front, center_xz.1);
     let back_center = V3::new(center_xz.0, y_back, center_xz.1);
     let volume_center = V3::new(center_xz.0, (y_back + y_front) * 0.5, center_xz.1);
@@ -332,9 +447,7 @@ pub(crate) fn crystal_xz(
     facets: Material,
 ) {
     let (s, c) = twist.sin_cos();
-    let point = |x: f32, z: f32| {
-        center + V3::new(x * c + z * s, 0.0, -x * s + z * c)
-    };
+    let point = |x: f32, z: f32| center + V3::new(x * c + z * s, 0.0, -x * s + z * c);
     let rim = [
         point(0.0, half_height),
         point(half_width, 0.0),
@@ -345,7 +458,13 @@ pub(crate) fn crystal_xz(
     let back_tip = center - V3::new(0.0, front_dir_y * half_depth, 0.0);
     for i in 0..rim.len() {
         let next = (i + 1) % rim.len();
-        mesh.outward_tri(front_tip, rim[i], rim[next], center, if i % 2 == 0 { front } else { facets });
+        mesh.outward_tri(
+            front_tip,
+            rim[i],
+            rim[next],
+            center,
+            if i % 2 == 0 { front } else { facets },
+        );
         mesh.outward_tri(back_tip, rim[next], rim[i], center, facets);
     }
 }
@@ -370,7 +489,13 @@ pub(crate) fn crystal_yz(
     let back_tip = center - V3::new(front_dir_x * half_depth, 0.0, 0.0);
     for i in 0..rim.len() {
         let next = (i + 1) % rim.len();
-        mesh.outward_tri(front_tip, rim[i], rim[next], center, if i % 2 == 0 { front } else { facets });
+        mesh.outward_tri(
+            front_tip,
+            rim[i],
+            rim[next],
+            center,
+            if i % 2 == 0 { front } else { facets },
+        );
         mesh.outward_tri(back_tip, rim[next], rim[i], center, facets);
     }
 }
@@ -400,14 +525,32 @@ pub(crate) fn crystal_oriented(
     let back_tip = center - normal * half_depth;
     for i in 0..rim.len() {
         let next = (i + 1) % rim.len();
-        mesh.outward_tri(front_tip, rim[i], rim[next], center, if i % 2 == 0 { front } else { facets });
+        mesh.outward_tri(
+            front_tip,
+            rim[i],
+            rim[next],
+            center,
+            if i % 2 == 0 { front } else { facets },
+        );
         mesh.outward_tri(back_tip, rim[next], rim[i], center, facets);
     }
 }
 
-pub(crate) fn tapered_rod(mesh: &mut Mesh, start: V3, end: V3, r0: f32, r1: f32, segments: usize, material: Material) {
+pub(crate) fn tapered_rod(
+    mesh: &mut Mesh,
+    start: V3,
+    end: V3,
+    r0: f32,
+    r1: f32,
+    segments: usize,
+    material: Material,
+) {
     let axis = (end - start).normalized();
-    let guide = if axis.z.abs() > 0.88 { V3::new(0.0, 1.0, 0.0) } else { V3::new(0.0, 0.0, 1.0) };
+    let guide = if axis.z.abs() > 0.88 {
+        V3::new(0.0, 1.0, 0.0)
+    } else {
+        V3::new(0.0, 0.0, 1.0)
+    };
     let u = axis.cross(guide).normalized();
     let v = axis.cross(u).normalized();
     let center = (start + end) * 0.5;
@@ -436,24 +579,60 @@ pub(crate) fn append_flap_plate(
     top: Material,
     sides: Material,
 ) {
-    if outline.len() < 3 { return; }
+    if outline.len() < 3 {
+        return;
+    }
     let (sa, ca) = (angle * side).sin_cos();
     let flap = |x: f32, y: f32, z: f32| {
         let p = V3::new(x, side * y, z) - hinge;
-        V3::new(hinge.x + p.x, hinge.y + p.y * ca - p.z * sa, hinge.z + p.y * sa + p.z * ca)
+        V3::new(
+            hinge.x + p.x,
+            hinge.y + p.y * ca - p.z * sa,
+            hinge.z + p.y * sa + p.z * ca,
+        )
     };
     let top_points: Vec<V3> = outline.iter().map(|p| flap(p.0, p.1, half_depth)).collect();
-    let bottom_points: Vec<V3> = outline.iter().map(|p| flap(p.0, p.1, -half_depth)).collect();
-    let center = (top_points.iter().chain(bottom_points.iter()).copied().fold(V3::ZERO, |sum, p| sum + p))
+    let bottom_points: Vec<V3> = outline
+        .iter()
+        .map(|p| flap(p.0, p.1, -half_depth))
+        .collect();
+    let center = (top_points
+        .iter()
+        .chain(bottom_points.iter())
+        .copied()
+        .fold(V3::ZERO, |sum, p| sum + p))
         * (1.0 / (top_points.len() + bottom_points.len()) as f32);
-    let top_center = top_points.iter().copied().fold(V3::ZERO, |sum, p| sum + p) * (1.0 / top_points.len() as f32);
-    let bottom_center = bottom_points.iter().copied().fold(V3::ZERO, |sum, p| sum + p) * (1.0 / bottom_points.len() as f32);
+    let top_center = top_points.iter().copied().fold(V3::ZERO, |sum, p| sum + p)
+        * (1.0 / top_points.len() as f32);
+    let bottom_center = bottom_points
+        .iter()
+        .copied()
+        .fold(V3::ZERO, |sum, p| sum + p)
+        * (1.0 / bottom_points.len() as f32);
     for i in 0..outline.len() {
         let j = (i + 1) % outline.len();
         mesh.outward_tri(top_center, top_points[i], top_points[j], center, top);
-        mesh.outward_tri(bottom_center, bottom_points[j], bottom_points[i], center, sides);
-        mesh.outward_tri(top_points[i], bottom_points[i], bottom_points[j], center, sides);
-        mesh.outward_tri(top_points[i], bottom_points[j], top_points[j], center, sides);
+        mesh.outward_tri(
+            bottom_center,
+            bottom_points[j],
+            bottom_points[i],
+            center,
+            sides,
+        );
+        mesh.outward_tri(
+            top_points[i],
+            bottom_points[i],
+            bottom_points[j],
+            center,
+            sides,
+        );
+        mesh.outward_tri(
+            top_points[i],
+            bottom_points[j],
+            top_points[j],
+            center,
+            sides,
+        );
     }
 }
 
@@ -467,26 +646,57 @@ pub(crate) fn append_flap_yz_plate(
     front: Material,
     sides: Material,
 ) {
-    if outline.len() < 3 { return; }
+    if outline.len() < 3 {
+        return;
+    }
     let (sa, ca) = (angle * side).sin_cos();
     let flap = |y: f32, z: f32, face: f32| {
         let p = V3::new(0.0, side * y, z) - hinge;
-        V3::new(hinge.x + face * half_depth, hinge.y + p.y * ca - p.z * sa, hinge.z + p.y * sa + p.z * ca)
+        V3::new(
+            hinge.x + face * half_depth,
+            hinge.y + p.y * ca - p.z * sa,
+            hinge.z + p.y * sa + p.z * ca,
+        )
     };
     let front_points: Vec<V3> = outline.iter().map(|p| flap(p.0, p.1, 1.0)).collect();
     let back_points: Vec<V3> = outline.iter().map(|p| flap(p.0, p.1, -1.0)).collect();
-    let center = front_points.iter().chain(&back_points).copied().fold(V3::ZERO, |sum, p| sum + p)
+    let center = front_points
+        .iter()
+        .chain(&back_points)
+        .copied()
+        .fold(V3::ZERO, |sum, p| sum + p)
         * (1.0 / (front_points.len() + back_points.len()) as f32);
-    let front_center = front_points.iter().copied().fold(V3::ZERO, |sum, p| sum + p)
+    let front_center = front_points
+        .iter()
+        .copied()
+        .fold(V3::ZERO, |sum, p| sum + p)
         * (1.0 / front_points.len() as f32);
     let back_center = back_points.iter().copied().fold(V3::ZERO, |sum, p| sum + p)
         * (1.0 / back_points.len() as f32);
     for i in 0..outline.len() {
         let j = (i + 1) % outline.len();
-        mesh.outward_tri(front_center, front_points[i], front_points[j], center, front);
+        mesh.outward_tri(
+            front_center,
+            front_points[i],
+            front_points[j],
+            center,
+            front,
+        );
         mesh.outward_tri(back_center, back_points[j], back_points[i], center, sides);
-        mesh.outward_tri(front_points[i], back_points[i], back_points[j], center, sides);
-        mesh.outward_tri(front_points[i], back_points[j], front_points[j], center, sides);
+        mesh.outward_tri(
+            front_points[i],
+            back_points[i],
+            back_points[j],
+            center,
+            sides,
+        );
+        mesh.outward_tri(
+            front_points[i],
+            back_points[j],
+            front_points[j],
+            center,
+            sides,
+        );
     }
     // A pair of raised veins follows the membrane as it folds, so the wings
     // keep their sculpted, armored look at every attack pose.
@@ -524,7 +734,14 @@ pub(crate) fn append_elliptical_torus_x(
         for minor in 0..=minor_segments {
             let b = TAU * minor as f32 / minor_segments as f32;
             let (sb, cb) = b.sin_cos();
-            ring.push(center + V3::new(tube * sb, (radius_y + tube * cb) * ca, (radius_z + tube * cb) * sa));
+            ring.push(
+                center
+                    + V3::new(
+                        tube * sb,
+                        (radius_y + tube * cb) * ca,
+                        (radius_z + tube * cb) * sa,
+                    ),
+            );
         }
         rings.push(ring);
     }
@@ -562,7 +779,13 @@ pub(crate) fn append_ellipsoid_cap_x(
         rings.push(ring);
     }
     for segment in 0..radial_segments {
-        mesh.outward_tri(tip, rings[0][segment], rings[0][segment + 1], center, material);
+        mesh.outward_tri(
+            tip,
+            rings[0][segment],
+            rings[0][segment + 1],
+            center,
+            material,
+        );
     }
     for step in 0..rings.len().saturating_sub(1) {
         for segment in 0..radial_segments {
@@ -578,7 +801,15 @@ pub(crate) fn append_ellipsoid_cap_x(
 
 /// Rotates a wing-local point about the hinge by the flap angle (`sa`, `ca` are the
 /// sine and cosine of the side-signed flap). Shared by the flyer and swarm wings.
-pub(crate) fn flap_wing_point(hinge_point: V3, side: f32, sa: f32, ca: f32, x: f32, y: f32, z: f32) -> V3 {
+pub(crate) fn flap_wing_point(
+    hinge_point: V3,
+    side: f32,
+    sa: f32,
+    ca: f32,
+    x: f32,
+    y: f32,
+    z: f32,
+) -> V3 {
     let p = V3::new(x, side * y, z) - hinge_point;
     V3::new(
         hinge_point.x + p.x,
@@ -603,9 +834,19 @@ pub(crate) fn append_insect_wing_pair(
 ) {
     for side in [-1.0_f32, 1.0] {
         let hinge_point = V3::new(hinge, side * hinge_span, z);
-        append_flap_plate(mesh, outline, side, hinge_point, flap, thick, Material::ShellLight, edge_material);
+        append_flap_plate(
+            mesh,
+            outline,
+            side,
+            hinge_point,
+            flap,
+            thick,
+            Material::ShellLight,
+            edge_material,
+        );
         let (sa, ca) = (flap * side).sin_cos();
-        let wing_point = |x: f32, y: f32, z: f32| flap_wing_point(hinge_point, side, sa, ca, x, y, z);
+        let wing_point =
+            |x: f32, y: f32, z: f32| flap_wing_point(hinge_point, side, sa, ca, x, y, z);
         detail(mesh, side, &wing_point);
     }
 }

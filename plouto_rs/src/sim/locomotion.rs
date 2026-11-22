@@ -3,7 +3,9 @@ use std::f32::consts::TAU;
 use rayon::prelude::*;
 
 use crate::sim::ai_skill::AiSkill;
-use crate::sim::config::{CROSS_ARM_RATIO, DONUT_INNER_RATIO, MAP_CROSS, MAP_DONUT, PARALLEL_MIN_ENEMIES};
+use crate::sim::config::{
+    CROSS_ARM_RATIO, DONUT_INNER_RATIO, MAP_CROSS, MAP_DONUT, PARALLEL_MIN_ENEMIES,
+};
 use crate::sim::enemy::{Enemy, EnemyRole, EnemySubState};
 use crate::sim::math::{clamp_entity_to_map, perp, Vec2};
 use crate::sim::steer::safe_dir;
@@ -241,7 +243,11 @@ pub fn route_point(
             // Choose tangent side around origin via cross product, tie-broken by spawn_index.
             let cross = from.x * to.y - from.y * to.x;
             let sign = if cross.abs() > 1e-3 {
-                if cross > 0.0 { 1.0 } else { -1.0 }
+                if cross > 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                }
             } else if spawn_index.rem_euclid(2) == 0 {
                 1.0
             } else {
@@ -473,6 +479,12 @@ pub fn integrate_batch(
                 }
                 let o = &snaps[j];
                 let dp = o.pos - s.pos;
+                let distance = d2.sqrt();
+                let min_sep = s.radius + o.radius + 16.0;
+                if distance < min_sep && distance > 1e-4 {
+                    // Crowds moving at the same speed still need clearance.
+                    avoid_steer -= dp / distance * (1.0 - distance / min_sep);
+                }
                 let dv = o.vel - s.vel;
                 let dv2 = dv.length_squared();
                 if dv2 <= 1e-6 {
@@ -481,14 +493,17 @@ pub fn integrate_batch(
                 let t_star = -dp.dot(dv) / dv2;
                 if t_star > 0.0 && t_star < 0.5 {
                     let future_sep = dp + dv * t_star;
-                    let min_sep = s.radius + o.radius + 8.0;
                     let f_len = future_sep.length();
                     if f_len < min_sep {
                         let away = if f_len > 1e-4 {
                             -future_sep / f_len
                         } else {
                             perp(safe_dir(s.vel, s.heading))
-                                * if s.spawn_index.rem_euclid(2) == 0 { 1.0 } else { -1.0 }
+                                * if s.spawn_index.rem_euclid(2) == 0 {
+                                    1.0
+                                } else {
+                                    -1.0
+                                }
                         };
                         let w = (1.0 - t_star / 0.5) * (1.0 - f_len / min_sep);
                         avoid_steer += away * w;
@@ -522,7 +537,8 @@ pub fn integrate_batch(
                     safe_dir(wp - s.pos, intent.dir)
                 } else {
                     let lookahead = s.pos + safe_dir(intent.dir, s.heading) * 90.0;
-                    let wp = route_point(s.pos, lookahead, map_type, room_radius, pad, s.spawn_index);
+                    let wp =
+                        route_point(s.pos, lookahead, map_type, room_radius, pad, s.spawn_index);
                     safe_dir(wp - s.pos, intent.dir)
                 };
                 let mut dir = if let Some(ft) = form_target {
@@ -543,7 +559,8 @@ pub fn integrate_batch(
                     dir = safe_dir(dir + avoid_steer * 0.55, dir);
                 }
                 if kin.weave_amp > 0.0 {
-                    let weave = (s.t * kin.weave_freq + s.seed).sin() * kin.weave_amp * skill.weave_mult;
+                    let weave =
+                        (s.t * kin.weave_freq + s.seed).sin() * kin.weave_amp * skill.weave_mult;
                     dir = safe_dir(dir + perp(dir) * weave, dir);
                 }
                 let arrive_scale = if let Some(tgt) = intent.arrive_target {
@@ -710,7 +727,7 @@ pub fn resolve_enemy_body_overlaps(
                 }
                 let delta = enemies[second].pos - enemies[first].pos;
                 let distance = delta.length();
-                let clearance = enemies[first].radius + enemies[second].radius + 2.0;
+                let clearance = enemies[first].radius + enemies[second].radius + 7.0;
                 if distance >= clearance {
                     continue;
                 }
@@ -718,10 +735,8 @@ pub fn resolve_enemy_body_overlaps(
                 let direction = if distance > 1.0e-5 {
                     delta / distance
                 } else {
-                    let hash = enemies[first]
-                        .id
-                        .wrapping_mul(31)
-                        ^ enemies[second].id.wrapping_mul(17);
+                    let hash =
+                        enemies[first].id.wrapping_mul(31) ^ enemies[second].id.wrapping_mul(17);
                     let angle = (hash % 4096) as f32 * (TAU / 4096.0);
                     Vec2::new(angle.cos(), angle.sin())
                 };

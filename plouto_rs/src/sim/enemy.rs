@@ -152,32 +152,52 @@ pub enum EnemySubState {
     ThunderTeleportIn,
     ThunderWindup,
     ThunderAttack,
+    ThunderCageWindup,
+    ThunderSpiralAttack,
     // Origin Nexus
     WombPulseTelegraph,
+    NexusPhalanxWindup,
+    NexusPhalanxCascade,
+    NexusStakesWindup,
     // Boss Laser
     LaserReposition,
     LaserMoving,
     LaserCharge,
     LaserAttack,
     LaserWingWindup,
+    LaserRefractDeploy,
     // Boss Brute
     BruteChase,
     BruteTelegraph,
     BruteCharge,
     BruteStun,
     BruteRecover,
+    BruteSeismicWindup,
+    BruteBoulderWindup,
     // Eclipse Archon
     EclipseOrbit,
     EclipseCharge,
     EclipseBurst,
     EclipseEscape,
+    EclipseLanceWindup,
+    EclipseTotalityWindup,
+    EclipseTotalityActive,
     // Brood Matriarch
     QueenBroodTelegraph,
     QueenSwarmTelegraph,
     QueenVolleyTelegraph,
+    QueenEggArtilleryWindup,
+    QueenRallyWindup,
+    QueenSwoopWindup,
+    QueenSwoopDash,
     // Forge Warden and Ocular Abyss
     TrapmasterTelegraph,
+    TrapmasterSlagWindup,
+    TrapmasterSummonTelegraph,
     AbyssTelegraph,
+    AbyssCageWindup,
+    AbyssMeteorRain,
+    AbyssScissorWindup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,10 +267,22 @@ pub struct EnemyAi {
     // Tank
     pub brace_t: Option<f32>,
     pub push_t: f32,
+    pub turret_dir: Vec2,
+    pub burst_shots_left: u8,
 
-    // Engineer support pulse
+    // Charger miss-brake
+    pub charge_brake_t: f32,
+
+    // Engineer support pulse & bolt fallback
     pub support_cd: f32,
     pub support_pulse: f32,
+    pub engineer_bolt_mode: bool,
+
+    // Active elite state (Swift Slipstream, Shielded Aegis Recharge, Warden Bulwark Pulse)
+    pub elite_action_cd: f32,
+    pub shield_max: i32,
+    pub shield_regen_idle: f32,
+    pub shield_channel_left: f32,
 
     // Egg sac
     pub hatch_timer: f32,
@@ -266,6 +298,7 @@ pub struct EnemyAi {
     pub persona: BossPersona,
     pub phase: i32,
     pub gun_idx: usize,
+    pub thunder_projectile_cycle: usize,
     pub rage: bool,
     pub move_target: Vec2,
     pub summon_targets: [Vec2; 3],
@@ -321,8 +354,16 @@ impl Default for EnemyAi {
             volley_mode: 0,
             brace_t: None,
             push_t: 0.0,
+            turret_dir: Vec2::new(1.0, 0.0),
+            burst_shots_left: 0,
+            charge_brake_t: 0.0,
             support_cd: 2.2,
             support_pulse: 0.0,
+            engineer_bolt_mode: false,
+            elite_action_cd: 0.0,
+            shield_max: 0,
+            shield_regen_idle: 0.0,
+            shield_channel_left: 0.0,
             hatch_timer: 4.0,
             max_hatch_timer: 4.0,
             telegraph_beam_id: None,
@@ -332,6 +373,7 @@ impl Default for EnemyAi {
             persona: BossPersona::Aggressive,
             phase: 0,
             gun_idx: 0,
+            thunder_projectile_cycle: 0,
             rage: false,
             move_target: Vec2::ZERO,
             summon_targets: [Vec2::ZERO; 3],
@@ -470,20 +512,40 @@ impl Enemy {
             },
             EnemyRole::Boss => match self.ai.sub_state {
                 EnemySubState::ThunderWindup
+                | EnemySubState::ThunderCageWindup
                 | EnemySubState::WombPulseTelegraph
+                | EnemySubState::NexusPhalanxWindup
+                | EnemySubState::NexusStakesWindup
                 | EnemySubState::LaserCharge
                 | EnemySubState::LaserWingWindup
+                | EnemySubState::LaserRefractDeploy
                 | EnemySubState::BruteTelegraph
+                | EnemySubState::BruteSeismicWindup
+                | EnemySubState::BruteBoulderWindup
                 | EnemySubState::EclipseCharge
+                | EnemySubState::EclipseLanceWindup
+                | EnemySubState::EclipseTotalityWindup
                 | EnemySubState::QueenBroodTelegraph
                 | EnemySubState::QueenSwarmTelegraph
                 | EnemySubState::QueenVolleyTelegraph
+                | EnemySubState::QueenEggArtilleryWindup
+                | EnemySubState::QueenRallyWindup
+                | EnemySubState::QueenSwoopWindup
                 | EnemySubState::TrapmasterTelegraph
-                | EnemySubState::AbyssTelegraph => AttackPhase::Windup { frac: 0.5 },
+                | EnemySubState::TrapmasterSlagWindup
+                | EnemySubState::TrapmasterSummonTelegraph
+                | EnemySubState::AbyssTelegraph
+                | EnemySubState::AbyssCageWindup
+                | EnemySubState::AbyssScissorWindup => AttackPhase::Windup { frac: 0.5 },
                 EnemySubState::ThunderAttack
+                | EnemySubState::ThunderSpiralAttack
                 | EnemySubState::LaserAttack
                 | EnemySubState::BruteCharge
-                | EnemySubState::EclipseBurst => AttackPhase::Active,
+                | EnemySubState::EclipseBurst
+                | EnemySubState::EclipseTotalityActive
+                | EnemySubState::QueenSwoopDash
+                | EnemySubState::AbyssMeteorRain
+                | EnemySubState::NexusPhalanxCascade => AttackPhase::Active,
                 EnemySubState::BruteStun | EnemySubState::BruteRecover => AttackPhase::Recover,
                 _ => AttackPhase::Idle,
             },

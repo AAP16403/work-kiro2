@@ -54,12 +54,19 @@ pub const GAME_OVER_REVEAL_S: f32 = 1.0;
 pub const ULTRA_MAX_CHARGES: i32 = 2;
 pub const ULTRA_MAX_CHARGES_HARD_CAP: i32 = 4;
 pub const ULTRA_COOLDOWN: f32 = 10.0;
-pub const ULTRA_DAMAGE_BASE: i32 = 90;
-pub const ULTRA_DAMAGE_MULT: f32 = 8.0;
+pub const ULTRA_DAMAGE_BASE: i32 = 180;
+pub const ULTRA_DAMAGE_MULT: f32 = 14.0;
 pub const ULTRA_BLAST_RADIUS: f32 = 220.0;
-pub const ULTRA_BEAM_THICKNESS: f32 = 16.0;
-pub const ULTRA_BEAM_TTL: f32 = 0.12;
+pub const ULTRA_BEAM_THICKNESS: f32 = 20.0;
+pub const ULTRA_BEAM_TTL: f32 = 0.16;
 pub const ULTRA_BEAM_COLOR: [u8; 3] = [255, 230, 170];
+pub const ULTRA_HOLD_SECONDS: f32 = 0.30;
+pub const ULTRA_WAVE_SPEED: f32 = 640.0;
+pub const ULTRA_WAVE_HALF_WIDTH: f32 = 96.0;
+pub const ULTRA_WAVE_TTL: f32 = 1.65;
+pub const ULTRA_BOSS_TIER1_FRAC: f32 = 0.30;
+pub const ULTRA_BOSS_TIER3_FRAC: f32 = 0.38;
+pub const ULTRA_BOSS_TIER4_FRAC: f32 = 0.67;
 pub const ULTRA_SPAWN_MIN_WAVE: i32 = 4;
 pub const ULTRA_GUARANTEE_WAVE_GAP: i32 = 4;
 pub const ULTRA_WAVE_SPAWN_BASE: f32 = 0.03;
@@ -416,9 +423,10 @@ pub fn enemy_radius(behavior: &str) -> f32 {
 
 pub fn projectile_radius(ptype: &str) -> f32 {
     let base = match ptype {
-        "bomb" => 11.0,
+        "bomb" | "egg_pod" | "slag_boulder" => 11.0,
         "mortar" => 9.2,
-        "missile" => 7.7,
+        "boomerang_lance" => 8.6,
+        "missile" | "spear" => 7.7,
         "plasma" => 6.1,
         "spread" => 5.3,
         _ => 5.0,
@@ -504,7 +512,11 @@ impl RuntimeConfig {
 
     #[inline]
     pub fn motion_factor(&self) -> f32 {
-        if self.reduce_motion { 0.0 } else { 1.0 }
+        if self.reduce_motion {
+            0.0
+        } else {
+            1.0
+        }
     }
 }
 

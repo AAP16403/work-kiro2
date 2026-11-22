@@ -38,7 +38,11 @@ pub(crate) fn rotate_world_model(mut v: V3, pitch: f32, roll: f32, yaw: f32) -> 
 }
 
 pub(crate) fn screen_basis(facing: Vec2) -> ([f32; 2], [f32; 2]) {
-    let f = if facing.length_squared() > 1e-5 { facing.normalized() } else { Vec2::new(1.0, 0.0) };
+    let f = if facing.length_squared() > 1e-5 {
+        facing.normalized()
+    } else {
+        Vec2::new(1.0, 0.0)
+    };
     let sx = (f.x - f.y) * ISO_SCALE_X;
     let sy = (f.x + f.y) * ISO_SCALE_Y;
     let len = sx.hypot(sy).max(1e-5);
@@ -46,7 +50,14 @@ pub(crate) fn screen_basis(facing: Vec2) -> ([f32; 2], [f32; 2]) {
     (forward, [forward[1], -forward[0]])
 }
 
-pub(crate) fn project(v: V3, cx: f32, cy: f32, forward: [f32; 2], right: [f32; 2], scale: f32) -> [f32; 2] {
+pub(crate) fn project(
+    v: V3,
+    cx: f32,
+    cy: f32,
+    forward: [f32; 2],
+    right: [f32; 2],
+    scale: f32,
+) -> [f32; 2] {
     [
         cx + (forward[0] * v.x + right[0] * v.y) * scale,
         cy + (forward[1] * v.x + right[1] * v.y) * scale + v.z * scale * 0.82,
@@ -60,7 +71,14 @@ pub(crate) fn project_world_iso(v: V3, cx: f32, cy: f32, scale: f32) -> [f32; 2]
     ]
 }
 
-pub(crate) fn shade(base: [u8; 3], normal: V3, pitch: f32, roll: f32, yaw: f32, world_iso: bool) -> [u8; 3] {
+pub(crate) fn shade(
+    base: [u8; 3],
+    normal: V3,
+    pitch: f32,
+    roll: f32,
+    yaw: f32,
+    world_iso: bool,
+) -> [u8; 3] {
     let transformed = if world_iso {
         rotate_world_model(normal, pitch, roll, yaw)
     } else {
@@ -70,7 +88,11 @@ pub(crate) fn shade(base: [u8; 3], normal: V3, pitch: f32, roll: f32, yaw: f32, 
     // Overhead isometric key light from top-front-left + warm rim fill
     let light = V3::new(0.28, -0.58, 0.76).normalized();
     let diffuse = n.dot(light).max(0.0);
-    let rim = n.dot(V3::new(-0.45, -0.45, 0.77).normalized()).max(0.0).powi(3) * 0.14;
+    let rim = n
+        .dot(V3::new(-0.45, -0.45, 0.77).normalized())
+        .max(0.0)
+        .powi(3)
+        * 0.14;
     let lower_face = if n.z < -0.25 { 0.82 } else { 1.0 };
     // Keep hull plating below the global bloom threshold; let the small eyes,
     // antenna tip, and engine parts carry the highlights instead of the whole pod.
@@ -112,7 +134,20 @@ pub(crate) fn draw_world_mesh_culled(
     colors: &[[u8; 3]; 8],
     opacity: f32,
 ) {
-    draw_meshes_combined(&[mesh], alpha, center, facing, scale, pitch, roll, yaw, colors, opacity, true, true);
+    draw_meshes_combined(
+        &[mesh],
+        alpha,
+        center,
+        facing,
+        scale,
+        pitch,
+        roll,
+        yaw,
+        colors,
+        opacity,
+        true,
+        true,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -147,7 +182,8 @@ pub(crate) fn draw_meshes_combined(
             0.82 * right[0],
             -0.82 * forward[0],
             forward[0] * right[1] - right[0] * forward[1],
-        ).normalized()
+        )
+        .normalized()
     };
     FACE_SCRATCH.with(|scratch| {
         let mut projected = scratch.borrow_mut();
@@ -181,10 +217,18 @@ pub(crate) fn draw_meshes_combined(
                 if !projected_triangle_is_stable([pa, pb, pc]) {
                     continue;
                 }
-                let color = shade(colors[face.material as usize], normal, pitch, roll, yaw, world_iso);
+                let color = shade(
+                    colors[face.material as usize],
+                    normal,
+                    pitch,
+                    roll,
+                    yaw,
+                    world_iso,
+                );
                 projected.push(ProjectedFace {
                     points: [pa, pb, pc],
-                    depth: ((a.dot(camera_ray) + b.dot(camera_ray) + c.dot(camera_ray)) / 3.0) + face.bias * scale,
+                    depth: ((a.dot(camera_ray) + b.dot(camera_ray) + c.dot(camera_ray)) / 3.0)
+                        + face.bias * scale,
                     color,
                 });
             }
@@ -195,7 +239,9 @@ pub(crate) fn draw_meshes_combined(
             // Keep the actual projected triangle boundaries. SDF coverage
             // already antialiases edges; do not expand narrow facets.
             alpha.triangle(
-                face.points[0], face.points[1], face.points[2],
+                face.points[0],
+                face.points[1],
+                face.points[2],
                 linear_rgba_f(face.color, opacity, 1.0),
             );
         }

@@ -429,12 +429,13 @@ impl BloomPostProcess {
 
         // 4. Composite onto swapchain
         queue.write_buffer(&self.composite_uniform_buf, 0, bytemuck::bytes_of(&params));
-        let bloom_view = self
-            .mips
-            .first()
-            .map(|m| &m.view)
-            .unwrap_or(&self.hdr_view);
-        let bg_comp = self.make_bg(device, &self.hdr_view, bloom_view, &self.composite_uniform_buf);
+        let bloom_view = self.mips.first().map(|m| &m.view).unwrap_or(&self.hdr_view);
+        let bg_comp = self.make_bg(
+            device,
+            &self.hdr_view,
+            bloom_view,
+            &self.composite_uniform_buf,
+        );
         let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("postfx_composite"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

@@ -111,7 +111,10 @@ fn dodge_survives_formation() {
             dodged_upward = true;
         }
     }
-    assert!(dodged_upward, "hard ranged enemy should trigger dodge after reaction window");
+    assert!(
+        dodged_upward,
+        "hard ranged enemy should trigger dodge after reaction window"
+    );
     assert!(
         state.enemies[0].pos.y > 2.0,
         "strafe_sign=-1 must not cancel +y dodge: pos={:?}",
@@ -184,7 +187,14 @@ fn prediction_ignores_dash_spike() {
 
     // Boss contact knockback frame is excluded.
     mem.player_knocked_back = true;
-    let p_kb = build_perception(&state, &mut mem, &input, Vec2::new(-950.0, 400.0), false, dt);
+    let p_kb = build_perception(
+        &state,
+        &mut mem,
+        &input,
+        Vec2::new(-950.0, 400.0),
+        false,
+        dt,
+    );
     assert_eq!(p_kb.smoothed_vel, steady_vel);
 
     // predict_target edge cases: zero speed, player_speed >= proj_speed, and lead_quality.
@@ -231,7 +241,10 @@ fn prediction_ignores_dash_spike() {
             0.0,
         );
         assert!(aim_fast.x.is_finite() && aim_fast.y.is_finite());
-        assert!(aim_fast.y > 0.0, "must lead +y for fast moving target, got {aim_fast:?}");
+        assert!(
+            aim_fast.y > 0.0,
+            "must lead +y for fast moving target, got {aim_fast:?}"
+        );
     }
 
     // 3) lead_quality = 0.0 aims at current pos, lead_quality = 1.0 leads ahead.
@@ -298,7 +311,10 @@ fn iframe_hold_delays_normal_commit() {
             break;
         }
     }
-    assert!(committed_after, "enemy should commit once player i-frames expire");
+    assert!(
+        committed_after,
+        "enemy should commit once player i-frames expire"
+    );
 
     let mut easy_w6 = make_state("easy", 6);
     step(&mut easy_w6, &SimInput::default(), 1.0 / 60.0);
@@ -345,7 +361,11 @@ fn dodge_edge_safe() {
         dir_circle.x < -0.5,
         "dodge near Circle wall must flip inward, got {dir_circle:?}"
     );
-    assert!(arena_inside(edge_enemy.pos + dir_circle * 36.0, room_radius, MAP_CIRCLE));
+    assert!(arena_inside(
+        edge_enemy.pos + dir_circle * 36.0,
+        room_radius,
+        MAP_CIRCLE
+    ));
 
     // 2) Donut inner pit: enemy just outside inner hole at (315, 0) (pit edge at 760*0.38 = 288.8).
     // Bullet at (320, -90) going +y would push lateral escape (-1, 0) INTO the pit, so edge check must flip to (+1, 0).
@@ -375,7 +395,11 @@ fn dodge_edge_safe() {
         dir_donut.x > 0.5,
         "dodge near Donut inner pit must flip outward away from pit, got {dir_donut:?}"
     );
-    assert!(arena_inside(donut_enemy.pos + dir_donut * 36.0, room_radius, MAP_DONUT));
+    assert!(arena_inside(
+        donut_enemy.pos + dir_donut * 36.0,
+        room_radius,
+        MAP_DONUT
+    ));
 }
 
 #[test]
@@ -386,7 +410,11 @@ fn director_is_order_independent_and_weight2_not_deadlocked() {
         off.spawn_index = 0;
         let mut on = Enemy::new(11, Vec2::new(170.0, 0.0), 50, 90.0, "ranged");
         on.spawn_index = 1;
-        let mut enemies = if reverse { vec![on, off] } else { vec![off, on] };
+        let mut enemies = if reverse {
+            vec![on, off]
+        } else {
+            vec![off, on]
+        };
         let mut dir_state = AttackDirectorState::default();
         let mut director = AttackDirector::new(&enemies, 0.0, 1.0);
         for (idx, e) in enemies.iter().enumerate() {
@@ -404,13 +432,11 @@ fn director_is_order_independent_and_weight2_not_deadlocked() {
                 denied_t: 0.0,
                 attack_range: 330.0,
                 dist_to_player: e.pos.x,
+                tactic_bonus: 0.0,
             });
         }
         director.resolve(&mut enemies, &mut dir_state, 1.0, 1.0 / 60.0, 0.0, 1.0);
-        let granted_id = enemies
-            .iter()
-            .find(|e| e.ai.director_granted)
-            .map(|e| e.id);
+        let granted_id = enemies.iter().find(|e| e.ai.director_granted).map(|e| e.id);
         (granted_id, dir_state)
     };
     let (g_fwd, s_fwd) = make_pair(false);
@@ -446,16 +472,34 @@ fn director_is_order_independent_and_weight2_not_deadlocked() {
             denied_t: 0.0,
             attack_range: 320.0,
             dist_to_player: 150.0,
+            tactic_bonus: 0.0,
         });
-        director.resolve(&mut enemies, &mut dir_state, 1.0, 1.0 / 60.0, 0.0, easy_coord);
-        assert!(enemies[0].ai.director_granted, "{role} should commit with boss present on easy");
+        director.resolve(
+            &mut enemies,
+            &mut dir_state,
+            1.0,
+            1.0 / 60.0,
+            0.0,
+            easy_coord,
+        );
+        assert!(
+            enemies[0].ai.director_granted,
+            "{role} should commit with boss present on easy"
+        );
     }
 
     // 3) breathing_room_left reduces budget for 0.60s after hull loss.
     let mut mem = PerceptionMemory::new(100, 980, 620);
     let mut state = SimState::new(RunSetup::default());
     state.player.hp = 85;
-    let p_hit = build_perception(&state, &mut mem, &SimInput::default(), Vec2::ZERO, false, 1.0 / 60.0);
+    let p_hit = build_perception(
+        &state,
+        &mut mem,
+        &SimInput::default(),
+        Vec2::ZERO,
+        false,
+        1.0 / 60.0,
+    );
     assert!((p_hit.breathing_room_left - 0.60).abs() < 1e-5);
     let crowd: Vec<Enemy> = (0..12)
         .map(|i| Enemy::new(100 + i, Vec2::new(200.0, 0.0), 50, 90.0, "ranged"))
@@ -501,6 +545,7 @@ fn formation_front_faces_crowd_and_single_centered() {
     let p = full_screen_perception(Vec2::ZERO);
     let skill = ai_skill("normal", 1);
 
+    let squad_ctx = plouto_rs::sim::tactics::SquadContext::default();
     let single_slots = compute_formation_targets(
         &mut single,
         &mut spawn_count,
@@ -508,6 +553,7 @@ fn formation_front_faces_crowd_and_single_centered() {
         "normal",
         &p,
         &skill,
+        &squad_ctx,
         760.0,
         MAP_CIRCLE,
         1.0 / 60.0,
@@ -537,6 +583,7 @@ fn formation_front_faces_crowd_and_single_centered() {
         "normal",
         &p,
         &skill,
+        &squad_ctx,
         760.0,
         MAP_CIRCLE,
         1.0 / 60.0,
@@ -566,8 +613,14 @@ fn donut_routes_around_hole() {
         0,
     );
     assert!(wp.x.is_finite() && wp.y.is_finite());
-    assert!(wp.length() >= pit_r - 0.5, "waypoint entered Donut pit: {wp:?}");
-    assert!(wp.y.abs() > 20.0, "waypoint did not detour tangentially: {wp:?}");
+    assert!(
+        wp.length() >= pit_r - 0.5,
+        "waypoint entered Donut pit: {wp:?}"
+    );
+    assert!(
+        wp.y.abs() > 20.0,
+        "waypoint did not detour tangentially: {wp:?}"
+    );
 
     // Zero-length & origin degenerate inputs must never return NaN.
     let wp_same = route_point(
@@ -667,7 +720,9 @@ fn easy_vs_hard_skill_and_determinism() {
             state.player.time_slow_until = 2.5;
             state.max_enemies = 40;
 
-            let roles = ["chaser", "ranged", "sniper", "charger", "spitter", "flyer", "tank", "engineer"];
+            let roles = [
+                "chaser", "ranged", "sniper", "charger", "spitter", "flyer", "tank", "engineer",
+            ];
             for i in 0..(PARALLEL_MIN_ENEMIES + 12) {
                 let ang = (i as f32) * TAU / ((PARALLEL_MIN_ENEMIES + 12) as f32);
                 let role = roles[i % roles.len()];
@@ -692,6 +747,7 @@ fn easy_vs_hard_skill_and_determinism() {
                     boost_held: f % 40 < 10,
                     dash_pressed: f == 45,
                     ultra_pressed: false,
+                    ultra_held: false,
                 };
                 step(&mut state, &input, dt);
             }
@@ -717,7 +773,11 @@ fn easy_vs_hard_skill_and_determinism() {
         map_type: MAP_DONUT.to_string(),
         ..RunSetup::default()
     });
-    let mut clean_rec = Recorder::from_state(&clean_state, clean_state.perception_mem.view_w, clean_state.perception_mem.view_h);
+    let mut clean_rec = Recorder::from_state(
+        &clean_state,
+        clean_state.perception_mem.view_w,
+        clean_state.perception_mem.view_h,
+    );
     for f in 0..300usize {
         let t = f as f32 * dt;
         let input = SimInput {
@@ -727,6 +787,7 @@ fn easy_vs_hard_skill_and_determinism() {
             boost_held: f % 60 < 15,
             dash_pressed: f == 60 || f == 180,
             ultra_pressed: false,
+            ultra_held: false,
         };
         clean_rec.push_frame_with_state(&input, &clean_state);
         step(&mut clean_state, &input, dt);

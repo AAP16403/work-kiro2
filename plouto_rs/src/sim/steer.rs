@@ -1,14 +1,11 @@
 use std::f32::consts::PI;
 
 use crate::sim::ai_skill::AiSkill;
-use crate::sim::config::{
-    DONUT_INNER_RATIO, MAP_DONUT, PLAYER_SPEED, ROOM_RADIUS_DEFAULT,
-};
+use crate::sim::config::{DONUT_INNER_RATIO, MAP_DONUT, PLAYER_SPEED, ROOM_RADIUS_DEFAULT};
 use crate::sim::enemy::{assign_run_keys, unit_order_bias, Enemy, EnemyRole, EnemySubState};
-use crate::sim::math::{
-    arena_edge_normal, arena_inside, clamp_entity_to_map, perp, Vec2,
-};
+use crate::sim::math::{arena_edge_normal, arena_inside, clamp_entity_to_map, perp, Vec2};
 use crate::sim::perception::Perception;
+use crate::sim::tactics::{SquadContext, SquadPermutation};
 
 /// Persistent Formation v2 state stored on `SimState` and hashed in replays.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -260,6 +257,7 @@ pub fn compute_formation_targets(
     difficulty: &str,
     perception: &Perception,
     skill: &AiSkill,
+    squad: &SquadContext,
     room_radius: f32,
     map_type: &str,
     enemy_dt: f32,
@@ -342,9 +340,18 @@ pub fn compute_formation_targets(
     let mut g_ranged: Vec<usize> = Vec::new();
     let mut g_sniper: Vec<usize> = Vec::new();
     let mut g_support: Vec<usize> = Vec::new();
+    let mut g_strike_right = Vec::new();
+    let mut g_ranged_right = Vec::new();
+    let mut g_sniper_right = Vec::new();
+    let mut g_spitter_right = Vec::new();
 
     for (idx, e) in enemies.iter_mut().enumerate() {
         if e.is_dead || e.hp <= 0 || !is_coordinated_role(e.role) {
+            continue;
+        }
+        // Healer elites (mender) always drop into the protected support backline instead of rushing.
+        if e.is_elite && e.elite_affix == "mender" {
+            g_support.push(idx);
             continue;
         }
         match e.role {
@@ -363,6 +370,39 @@ pub fn compute_formation_targets(
             EnemyRole::Sniper => g_sniper.push(idx),
             EnemyRole::Engineer => g_support.push(idx),
             EnemyRole::Swarm | EnemyRole::EggSac | EnemyRole::Boss => {}
+        }
+    }
+
+    // Keep each wing stable under movement. A different enemy mix changes the
+    // formation only when there are enough units to give both wings a purpose.
+    let screen = squad.has(SquadPermutation::PhalanxScreen)
+        || (!g_wall.is_empty()
+            && g_ranged.len() + g_spitter.len() + g_sniper.len() + g_support.len() >= 2);
+    let pincer = (!screen && g_strike.len() >= 4) || squad.has(SquadPermutation::FlushAndFire);
+    let crossfire = !screen
+        && (g_ranged.len() + g_spitter.len() + g_sniper.len() >= 3
+            || squad.has(SquadPermutation::KillboxCrossfire));
+    if pincer {
+        g_strike.sort_unstable_by_key(|&i| enemies[i].spawn_index);
+        let mut index = 0;
+        g_strike.retain(|&member| {
+            index += 1;
+            if index % 2 == 0 {
+                g_strike_right.push(member);
+                false
+            } else {
+                true
+            }
+        });
+    }
+    if crossfire {
+        for (first, second) in [
+            (&mut g_ranged, &mut g_ranged_right),
+            (&mut g_sniper, &mut g_sniper_right),
+            (&mut g_spitter, &mut g_spitter_right),
+        ] {
+            first.sort_unstable_by_key(|&i| enemies[i].spawn_index);
+            *second = first.split_off(first.len().div_ceil(2));
         }
     }
 
@@ -401,10 +441,23 @@ pub fn compute_formation_targets(
                 .then_with(|| a.2.cmp(&b.2))
         });
 
-        let effective_arc = base_arc_deg.to_radians() * ((n as f32) / compact_c.max(1.0)).min(1.0);
+        let spacing = keyed
+            .iter()
+            .map(|&(_, _, _, idx)| enemies[idx].radius * 2.0 + 12.0)
+            .fold(0.0_f32, f32::max);
+        let arc_limit = base_arc_deg.to_radians();
+        let slots_per_row = (arc_limit * ring_radius / spacing).floor().max(1.0) as usize;
+        let effective_arc = arc_limit * ((n as f32) / compact_c.max(1.0)).min(1.0);
         for (slot_i, (_, _, _, idx)) in keyed.into_iter().enumerate() {
-            let frac = (slot_i as f32 + 0.5) / (n as f32) - 0.5;
-            let rel_ang = frac * effective_arc;
+            let row = slot_i / slots_per_row;
+            let col = slot_i % slots_per_row;
+            let row_count = (n - row * slots_per_row).min(slots_per_row);
+            let radius = ring_radius + row as f32 * spacing;
+            let arc = effective_arc
+                .max(row_count as f32 * spacing / radius)
+                .min(arc_limit);
+            let frac = (col as f32 + 0.5) / row_count as f32 - 0.5;
+            let rel_ang = frac * arc;
             let slot_ang = center_ang + rel_ang;
             let e = &mut enemies[idx];
             e.ai.formation_slot_ang = Some(rel_ang);
@@ -412,7 +465,7 @@ pub fn compute_formation_targets(
                 e.pos,
                 anchor,
                 slot_ang,
-                ring_radius,
+                radius,
                 e.radius + 6.0,
                 room_radius,
                 map_type,
@@ -422,16 +475,157 @@ pub fn compute_formation_targets(
         }
     };
 
-    let flank_offset = prof.flank_offset_deg.to_radians();
-    assign_group(g_wall, "wall", base_ang, 48.0, 105.0 * k, 3.0);
-    assign_group(g_strike, "strike", base_ang, prof.front_arc_deg, 130.0 * k, 5.0);
-    assign_group(g_flank_left, "flank", base_ang + flank_offset, 58.0, 140.0 * k, 3.0);
-    assign_group(g_flank_right, "flank", base_ang - flank_offset, 58.0, 140.0 * k, 3.0);
-    assign_group(g_mid, "mid", base_ang + 25.0_f32.to_radians(), 72.0, 160.0 * k, 3.0);
-    assign_group(g_spitter, "back", base_ang, 92.0, 175.0 * k, 4.0);
-    assign_group(g_ranged, "back", base_ang, prof.back_arc_deg, 190.0 * k, 4.0);
-    assign_group(g_support, "support", base_ang - 25.0_f32.to_radians(), 68.0, 215.0 * k, 3.0);
-    assign_group(g_sniper, "back", base_ang, 100.0, 260.0 * k, 3.0);
+    let flank_offset = if squad.has(SquadPermutation::HighLowPinch) {
+        132.0_f32.to_radians()
+    } else {
+        prof.flank_offset_deg.to_radians()
+    };
+    let strike_offset = if pincer { 52.0_f32.to_radians() } else { 0.0 };
+    let gun_offset = if crossfire {
+        42.0_f32.to_radians()
+    } else {
+        0.0
+    };
+    let screen_depth = if screen { 26.0 } else { 0.0 };
+    let pin_depth = if squad.has(SquadPermutation::PinAndPelt) {
+        32.0
+    } else {
+        0.0
+    };
+    // Tank blocks the player's active movement heading when moving (PhalanxScreen / wall blocking).
+    let wall_ang = if perception.intent_vel.length_squared() > 25.0 {
+        let intent_dir = perception.intent_vel.normalized();
+        let blended = safe_dir(formation.axis * 0.5 + intent_dir * 0.5, formation.axis);
+        blended.y.atan2(blended.x)
+    } else {
+        base_ang
+    };
+    let mid_offset = if squad.has(SquadPermutation::ZoneDenialGrid) {
+        28.0_f32.to_radians()
+    } else {
+        25.0_f32.to_radians()
+    };
+    assign_group(
+        g_wall,
+        "wall",
+        wall_ang,
+        if screen { 62.0 } else { 48.0 },
+        105.0 * k,
+        3.0,
+    );
+    assign_group(
+        g_strike,
+        "strike",
+        base_ang + strike_offset,
+        if pincer { 48.0 } else { prof.front_arc_deg },
+        130.0 * k,
+        5.0,
+    );
+    assign_group(
+        g_strike_right,
+        "strike",
+        base_ang - strike_offset,
+        48.0,
+        130.0 * k,
+        3.0,
+    );
+    assign_group(
+        g_flank_left,
+        "flank",
+        base_ang + flank_offset,
+        58.0,
+        140.0 * k,
+        3.0,
+    );
+    assign_group(
+        g_flank_right,
+        "flank",
+        base_ang - flank_offset,
+        58.0,
+        140.0 * k,
+        3.0,
+    );
+    assign_group(g_mid, "mid", base_ang + mid_offset, 72.0, 160.0 * k, 3.0);
+    assign_group(
+        g_spitter,
+        "back",
+        base_ang - gun_offset,
+        92.0,
+        (175.0 + screen_depth) * k,
+        4.0,
+    );
+    assign_group(
+        g_ranged,
+        "back",
+        base_ang + gun_offset,
+        if crossfire { 54.0 } else { prof.back_arc_deg },
+        (190.0 + screen_depth + pin_depth) * k,
+        4.0,
+    );
+    assign_group(
+        g_ranged_right,
+        "back",
+        base_ang - gun_offset,
+        50.0,
+        (206.0 + pin_depth) * k,
+        3.0,
+    );
+    assign_group(
+        g_support,
+        "support",
+        base_ang - mid_offset,
+        68.0,
+        220.0 * k,
+        3.0,
+    );
+    assign_group(
+        g_spitter_right,
+        "back",
+        base_ang + gun_offset,
+        50.0,
+        175.0 * k,
+        3.0,
+    );
+    assign_group(
+        g_sniper,
+        "back",
+        base_ang - gun_offset,
+        100.0,
+        (260.0 + screen_depth + pin_depth) * k,
+        3.0,
+    );
+    assign_group(
+        g_sniper_right,
+        "back",
+        base_ang + gun_offset,
+        50.0,
+        (260.0 + pin_depth) * k,
+        3.0,
+    );
+
+    // Tactical escort overrides:
+    // - MobileBastion: Engineers anchor 76u behind the nearest Tank (inside shield-pulse range).
+    // - Warden elites: shadow the highest-threat regular VIP to keep it inside their 170u ward aura.
+    for (idx, e) in enemies.iter().enumerate() {
+        if e.is_dead || e.hp <= 0 || !is_coordinated_role(e.role) {
+            continue;
+        }
+        if e.role == EnemyRole::Engineer && squad.has(SquadPermutation::MobileBastion) {
+            if let Some(tpos) = squad.tank_anchor_pos {
+                let away = safe_dir(tpos - perception.player_pos, formation.axis);
+                let bastion_pt =
+                    clamp_entity_to_map(tpos + away * 76.0, room_radius, e.radius + 6.0, map_type);
+                out[idx] = Some((bastion_pt, "support"));
+            }
+        } else if e.is_elite && e.elite_affix == "warden" {
+            if let Some(vpos) = squad.priority_vip_pos {
+                let away = safe_dir(vpos - perception.player_pos, formation.axis);
+                let escort_pt =
+                    clamp_entity_to_map(vpos + away * 52.0, room_radius, e.radius + 6.0, map_type);
+                out[idx] = Some((escort_pt, "support"));
+            }
+        }
+    }
 
     out
 }
@@ -469,6 +663,7 @@ mod tests {
         let p = test_perception(Vec2::ZERO);
         let skill = ai_skill("normal", 1);
 
+        let squad = SquadContext::default();
         let targets = compute_formation_targets(
             &mut enemies,
             &mut spawn_count,
@@ -476,13 +671,17 @@ mod tests {
             "normal",
             &p,
             &skill,
+            &squad,
             760.0,
             "circle",
             1.0 / 60.0,
         );
         let (target, role) = targets[0].expect("ranged should get formation slot");
         assert_eq!(role, "back");
-        assert!(form.axis.x > 0.9, "axis must point from player toward crowd");
+        assert!(
+            form.axis.x > 0.9,
+            "axis must point from player toward crowd"
+        );
         assert!((target.x - 190.0).abs() < 2.0 && target.y.abs() < 2.0);
     }
 
@@ -518,6 +717,7 @@ mod tests {
         let p = test_perception(Vec2::ZERO);
         let skill = ai_skill("normal", 1);
 
+        let squad = SquadContext::default();
         let regular_slots = compute_formation_targets(
             &mut regular,
             &mut base_count,
@@ -525,6 +725,7 @@ mod tests {
             "normal",
             &p,
             &skill,
+            &squad,
             760.0,
             "circle",
             1.0 / 60.0,
@@ -536,6 +737,7 @@ mod tests {
             "normal",
             &p,
             &skill,
+            &squad,
             760.0,
             "circle",
             1.0 / 60.0,
@@ -550,7 +752,10 @@ mod tests {
             );
         }
         for i in 3..with_specials.len() {
-            assert!(expanded_slots[i].is_none(), "swarm and egg_sac must not receive regular formation slots");
+            assert!(
+                expanded_slots[i].is_none(),
+                "swarm and egg_sac must not receive regular formation slots"
+            );
         }
     }
 
@@ -565,6 +770,7 @@ mod tests {
         let p = test_perception(Vec2::ZERO);
         let skill = ai_skill("normal", 1);
 
+        let squad = SquadContext::default();
         let targets = compute_formation_targets(
             &mut enemies,
             &mut spawn_count,
@@ -572,12 +778,16 @@ mod tests {
             "normal",
             &p,
             &skill,
+            &squad,
             760.0,
             "circle",
             1.0 / 60.0,
         );
         let t0 = targets[0].unwrap().0;
         let t1 = targets[1].unwrap().0;
-        assert!(t0.y < t1.y, "slot assignment must preserve angular order to prevent crossing");
+        assert!(
+            t0.y < t1.y,
+            "slot assignment must preserve angular order to prevent crossing"
+        );
     }
 }

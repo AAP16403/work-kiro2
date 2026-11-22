@@ -96,7 +96,12 @@ fn main() -> ExitCode {
         }
         println!(
             "Replay frames={} wave={} score={} expected={} actual={} match={}",
-            res.frames_run, res.final_wave, res.final_score, res.expected_hash, res.actual_hash, res.matches
+            res.frames_run,
+            res.final_wave,
+            res.final_score,
+            res.expected_hash,
+            res.actual_hash,
+            res.matches
         );
         if let Some(frame) = res.first_mismatch_frame {
             eprintln!("First replay divergence at frame {frame}.");

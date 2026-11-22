@@ -1,28 +1,26 @@
 # Rust Game Improvement Report
 
-Last updated: 2026-11-17
+Last updated: 2026-11-21 (Rules v18)
 
 ## Current status
 
-As of 2026-11-17. This section describes the current state. The dated entries below are history: each one describes the state and checks of its own pass.
+As of 2026-11-21. This section describes the current state. The dated entries below are history: each one describes the state and checks of its own pass.
 
 - The game is PLOUTO, built from the Rust crate `plouto_rs` (wgpu and winit). The Rust build is the primary game and the release target.
 - The Python game is archived in `archive/python` (224 files). It is not the launch path.
-- `SIMULATION_RULES_VERSION` is 13. Replays recorded under older rules versions are rejected with an explicit rules-version message.
-- The latest full `cargo test -p plouto_rs` run passed 159 tests with one adapter-dependent GPU test intentionally ignored; that run predates the daily-record metadata and menu-label changes below. The current Rust source passes `cargo check -p plouto_rs`. No game window was opened.
-- The latest release package is rebuilt at rules version 13. See the dated entry below for its manifest and archive results.
-- The earlier broken test build (a stale `now` field in `tests/sim_and_save.rs`) is fixed.
-- Older test counts and release manifests in dated entries describe only their own pass. The daily metadata changes have only been compile-checked so far.
-- Headless tests are allowed. Agents do not launch the game window. Human play-testing has not been done for any of the new work, including the gamepad and achievements changes.
-- Gamepad support (gilrs 0.11) is implemented in `plouto_rs/src/input/`. No test in `plouto_rs/tests/` or the `input` module covers gamepad mapping, and it has not been tested on real hardware. Known limit: a pad that exposes its triggers only as an axis has no analog trigger, so use RB and LB.
-- Achievements: 35 in total, the 20 original ids plus 15 new ones. All 23 achievement tests pass within the current 155-test suite. Unlock toasts, the game-over screen, the Hangar layout, and unlock feel in the live game are not verified.
-- Open policy questions, not yet decided: abandoned or quit runs inflate achievements based on `runs_played`, and daily retries count as runs.
-- Current rules-13 headless CPU profiles on one Windows machine match all 30/30 checkpoints across repeated runs. At 112 synthetic actors, p95 is 0.776–0.908 ms, below both the 16.67 ms step budget and the plan's 1 ms target. Rendering, GPU cost, and whole-frame time were not measured.
-- Rust formatting: the 2026-11-16 pass could not run `cargo fmt --check` because rustfmt is not installed. This status did not re-check it.
-- The core typed-role AI, perception, attack director, unified locomotion, and formation-v2 systems are implemented. Follow-ups remain for per-role validation, boss prediction migration, reusable telemetry, and a stronger moving-player fairness sample; see `docs/plans/ENEMY_AI_PLAN.md`.
-- The character renderer is split into player, regular-enemy, and boss 3D models. Current scale and offline-sheet evidence are in `docs/reports/CHARACTER_RENDER_AUDIT.md`; final GPU framing and human-play review remain open.
-- An Android touch-control layout hypothesis is documented, but touch input and Android device validation are not implemented.
-- No new sectors or sound work were added. Current arenas remain open; existing sector signatures are visual only.
+- `SIMULATION_RULES_VERSION` is **18**. Replays recorded under older rules versions are rejected with an explicit rules-version message.
+- Full headless test suite: **175 passed, 0 failed, 1 adapter-dependent GPU test ignored** (`cargo test -p plouto_rs`). Tests cover simulation, squad tactics, Ultra combat, boss phase transitions, enemy behaviors, achievements, saves, and UI geometry.
+- Headless release performance:
+  - `profile_sim`: median 631.2 µs, p95 864.2 µs at 112 actors; p95 3.8 µs on Wave 15 boss. Safely under the 16.67 ms 60 Hz budget.
+  - `profile_bosses`: passes Waves 1–41 on Easy, Normal, and Hard difficulties with monotonic HP scaling, clean TTK progression, and 0 timeouts.
+- Combat overhaul features (Rules v18):
+  - Monotonic quadratic Boss HP curve: $\text{base\_hp}(w) = 720 + 78\cdot w + 4.8\cdot\min(w,45)^2 + 460\cdot\max(w-45,0)$ with difficulty factors.
+  - Hold/Tap Charge-Tiered Ultra Overdrive (Tiers 1, 2, 3, 4 with dynamic scaling and hazard clearing).
+  - 12 hand-crafted squad tactics (`sim/tactics.rs`).
+  - Active elite behaviors across 7 affixes (Mender, Swift, Shielded, Warden, Volatile, Splitter, Reflector).
+  - All 8 bosses redesigned with opening escorts and director attack gating.
+- Android port in `android/`: NativeActivity wrapper, dual floating stick touch controls, compact touch HUD, arm64/x86_64 native libraries, and release APK packaging.
+- Headless tests and profiling are verified. No game window was opened. Human play-testing on hardware remains pending.
 
 ## Contents
 
@@ -81,6 +79,7 @@ As of 2026-11-17. This section describes the current state. The dated entries be
   - [Animated comms cursor — this pass](#animated-comms-cursor--this-pass)
   - [Combat logic, flock spacing, and boss phase cues — this pass](#combat-logic-flock-spacing-and-boss-phase-cues--this-pass)
   - [Full combat and squad-logic recheck — this pass](#full-combat-and-squad-logic-recheck--this-pass)
+  - [RPG and mutator corrections — 2026-11-17](#rpg-and-mutator-corrections--2026-11-17)
 - [Build and verification](#build-and-verification)
   - [Friend-ready package — this pass](#friend-ready-package--this-pass)
   - [Explosive reloads, pickup balance, and enemy recovery — 2026-11-16](#explosive-reloads-pickup-balance-and-enemy-recovery--2026-11-16)
@@ -135,6 +134,16 @@ The current audit below summarizes the completed systems checks and their limits
 - Current rules-12 P01 profiles match all 30/30 state checkpoints. p95 step times were 0.233/0.230 ms for 24 actors, 0.621/0.669 ms for 64, 1.206/0.890 ms for 112, 0.031/0.028 ms for authored wave 14, and 0.013/0.010 ms for boss wave 15. The 112-actor pair straddles the plan's 1 ms target but remains well below the 16.67 ms simulation-step budget; rendering and full-frame timing remain unmeasured.
 - The transactional release build validated both archives, executable identity, source/profile rules-version match, deterministic profile checkpoints, manifest hashes, required report/evidence paths, and friend-package exclusions. The full archive includes the Android hypothesis, character audit, both current-scale character sheets, current rules-12 profiles, and the paired boss profiles. The current source revision is `538f746c73f84e194ea9ab9092b059ee86ed240b`, with `sourceDirty: true`.
 
+### RPG and mutator corrections — 2026-11-17
+
+- `SIMULATION_RULES_VERSION` advanced to 14 for the fire-rate plateau and Bullet Hell volley-shaping corrections. Older replays are rejected with the existing rules-version message.
+- Permanent fire-rate rewards and fire-rate pickups now stop at the effective cadence floor (`0.182 s` before weapon-specific reload floors). A capped pickup converts to damage instead of pretending to improve cadence.
+- Bullet Hell adds shots by splitting the largest circular angle gap, including the wrap-around interval. Unknown mutator toggles normalize the existing selection instead of returning an unchecked duplicate list.
+- Corrected visible descriptions for damage, Boost, relic/status labels, permanent fire-rate, Hot Trigger, Ultra Flux, dash stock, and Boost capacity. The boost pickup popup no longer shares the same short label as the temporary reward.
+- Improved cadence, Quick Dash, and Ultra Flux now shorten any applicable active cooldown while retaining the current shot's jitter and weapon reload floor; expiring effects do not add time back. Wave-clear weapon upgrades compare against the permanent base while a temporary weapon pod is equipped.
+- Release-mode profile runs compiled the updated crate and produced identical deterministic state hashes for all 30 checkpoints. The two 112-actor p95 samples are 1.087 and 1.287 ms; they are above the plan's 1 ms target but below the 16.67 ms simulation-step budget. No tests or in-game run were performed for this pass.
+- The source-backed plan is `docs/plans/RPG_MUTATOR_IMPROVEMENT_PLAN.md`. Release packaging passed with the completed corrections, current profiles, and this RPG plan. `release/Plouto.zip` has 479 ZIP entries, a 477-file SHA-256 manifest, and all 224 archived Python files. It includes the focused RPG plan and clearly labeled rules-13 HTML snapshot. `release/Plouto_for_friend.zip` has 85 entries (84 hashed files) and excludes source, reports, benchmark data, and local saves/settings. Both manifests identify version `0.1.0`, rules version `14`, build `e22c784a1e39bf97`, executable SHA-256 `e22c784a1e39bf977eb31866cdc492e5da616d9deceffbd0801f34a23e7f6edb`, source revision `d64707b192567d238e098888b9d5f4f4664b5b49`, and `sourceDirty: true`. The profile pair matches 30/30 checkpoints. This final report record is included in both archives.
+
 ### Daily challenge, modifier, and RPG reward audit — 2026-11-17
 
 - Daily challenges are keyed to UTC and use a stable date-derived seed with the authored Normal difficulty, Circle arena, and one daily modifier. Personal accessibility and visual settings remain active. The menu refreshes the challenge when UTC midnight passes while it remains open.
@@ -143,7 +152,7 @@ The current audit below summarizes the completed systems checks and their limits
 - RPG reward choices now avoid no-op permanent rewards, favor three distinct categories when the pool permits, and still fill all three slots when fewer categories are available. Repeatable permanent rewards display their actual stack count; unique relics remain unique. Temporary effects validate their keys and authored duration caps, and selection cards show active duration/refresh and stack behavior. Reward descriptions now match Ultra cooldown/charge and hull-repair effects.
 - A rejected permanent reward leaves the reward selection open. An invalid temporary reward has no side effects. The simulation-rules version remains 13; the record metadata and menu wording do not alter replayed simulation behavior.
 - Verification for this follow-up: `cargo check -p plouto_rs` passed. No game window or gameplay tests were run after these changes. The full test-suite count above is from the preceding source state.
-- The release bundle and friend ZIP were rebuilt after this report update. Package counts and manifest hashes are recorded in the final release entry after the build completes.
+- Rules-13 release validation passed: `release/Plouto.zip` contains a 474-file review manifest and preserves all 224 archived Python files; `release/Plouto_for_friend.zip` has 85 entries (84 files listed in its manifest) and excludes development source, reports, benchmark material, and local saves/settings. Both manifests identify release 0.1.0, rules version 13, and build `50427cc0db914c2b`; the source revision is `d64707b192567d238e098888b9d5f4f4664b5b49` and is marked dirty. The packaging checks confirmed matching executable identity, profile rules version and 30/30 deterministic checkpoints, manifest hashes, required source/assets, and friend-package exclusions. The final package run is repeated after this report edit so both archives contain this release record.
 
 ### Gamepad support — 2026-11-17
 

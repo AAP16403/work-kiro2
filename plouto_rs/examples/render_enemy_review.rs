@@ -213,7 +213,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .filter(|instance| instance.kind == 4)
             .map(copy_instance)
             .collect();
-        views.push(EnemyView { label, center, instances });
+        views.push(EnemyView {
+            label,
+            center,
+            instances,
+        });
     }
     if let Some(parent) = std::path::Path::new(&output).parent() {
         std::fs::create_dir_all(parent)?;

@@ -6,6 +6,9 @@ use crate::sim::config::{
 };
 use crate::sim::rng::SimRng;
 
+/// Player fire-rate values below this point all hit the effective cadence clamp.
+pub const PLAYER_FIRE_RATE_EFFECTIVE_FLOOR: f32 = PLAYER_FIRE_RATE * FIRE_RATE_RATIO_MIN;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WeaponDef {
     pub key: &'static str,
@@ -221,12 +224,17 @@ pub fn get_weapon(key: &str) -> Weapon {
 }
 
 pub fn try_get_weapon(key: &str) -> Option<Weapon> {
-    WEAPONS.iter().find(|weapon| weapon.key == key).map(Into::into)
+    WEAPONS
+        .iter()
+        .find(|weapon| weapon.key == key)
+        .map(Into::into)
 }
 
 pub fn get_weapon_pool_for_wave(wave: i32) -> &'static [&'static str] {
-    if wave <= 2 {
+    if wave <= 1 {
         &["basic"]
+    } else if wave == 2 {
+        &["basic", "heavy"]
     } else if wave <= 4 {
         &["basic", "rapid", "spread"]
     } else if wave <= 6 {
@@ -239,8 +247,10 @@ pub fn get_weapon_pool_for_wave(wave: i32) -> &'static [&'static str] {
 }
 
 fn pool_weights_for_wave(wave: i32) -> &'static [f32] {
-    if wave <= 2 {
+    if wave <= 1 {
         &[1.0]
+    } else if wave == 2 {
+        &[0.35, 0.65]
     } else if wave <= 4 {
         &[0.5, 0.25, 0.25]
     } else if wave <= 6 {
@@ -268,6 +278,19 @@ pub fn is_weapon_upgrade(current: Option<&Weapon>, candidate: &Weapon) -> bool {
         None => true,
         Some(cur) => candidate.rank > cur.rank,
     }
+}
+
+/// The next permanent weapon unlocks at a known wave. Advance a single
+/// rank so an early lucky pickup cannot skip the rest of the loadout.
+pub fn permanent_weapon_unlock(current: &Weapon, next_wave: i32) -> Option<Weapon> {
+    const UNLOCK_WAVES: [i32; 7] = [2, 3, 5, 7, 9, 12, 16];
+    WEAPONS
+        .iter()
+        .skip(1)
+        .zip(UNLOCK_WAVES)
+        .filter(|(weapon, wave)| weapon.rank > current.rank && next_wave >= *wave)
+        .min_by_key(|(weapon, _)| weapon.rank)
+        .map(|(weapon, _)| weapon.into())
 }
 
 pub fn get_upgrade_key_for_wave(

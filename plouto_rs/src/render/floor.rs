@@ -153,8 +153,20 @@ impl ParallaxStarfield {
         enabled: bool,
     ) {
         // Deep space two-tone background gradient
-        alpha_batch.rect(0.0, view_h * 0.45, view_w, view_h * 0.55, linear_rgba(BG_TOP, 255, 1.0));
-        alpha_batch.rect(0.0, 0.0, view_w, view_h * 0.50, linear_rgba(BG_BOT, 255, 1.0));
+        alpha_batch.rect(
+            0.0,
+            view_h * 0.45,
+            view_w,
+            view_h * 0.55,
+            linear_rgba(BG_TOP, 255, 1.0),
+        );
+        alpha_batch.rect(
+            0.0,
+            0.0,
+            view_w,
+            view_h * 0.50,
+            linear_rgba(BG_BOT, 255, 1.0),
+        );
         // Soft atmospheric horizon nebula glow behind arena center
         let ci = combat_intensity.clamp(0.0, 1.0);
         add_batch.ellipse_glow(
@@ -269,7 +281,12 @@ impl FloorGeometryCache {
     }
 
     fn rebuild(&mut self, map_type: &str, sector: i32, room_radius: f32, seed: u64) {
-        let key = (map_type.to_string(), sector, room_radius.round() as i32, seed);
+        let key = (
+            map_type.to_string(),
+            sector,
+            room_radius.round() as i32,
+            seed,
+        );
         if self.cached_key == key {
             return;
         }
@@ -286,7 +303,12 @@ impl FloorGeometryCache {
         let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0xF100_4C0D);
 
         // Helper to push clipped world segment pieces inside arena bounds
-        let push_clipped = |a: Vec2, b: Vec2, color: [u8; 3], alpha: u8, thickness: f32, dst: &mut Vec<CachedSeg>| {
+        let push_clipped = |a: Vec2,
+                            b: Vec2,
+                            color: [u8; 3],
+                            alpha: u8,
+                            thickness: f32,
+                            dst: &mut Vec<CachedSeg>| {
             let steps = 28usize;
             let mut seg_start: Option<Vec2> = None;
             for i in 0..=steps {
@@ -299,7 +321,13 @@ impl FloorGeometryCache {
                         let prev_t = (i - 1) as f32 / steps as f32;
                         let e = a + (b - a) * prev_t;
                         if (e - s).length_squared() > 9.0 {
-                            dst.push(CachedSeg { a: s, b: e, alpha, thickness, color });
+                            dst.push(CachedSeg {
+                                a: s,
+                                b: e,
+                                alpha,
+                                thickness,
+                                color,
+                            });
                         }
                         seg_start = None;
                     }
@@ -308,7 +336,13 @@ impl FloorGeometryCache {
             }
             if let Some(s) = seg_start {
                 if (b - s).length_squared() > 9.0 {
-                    dst.push(CachedSeg { a: s, b, alpha, thickness, color });
+                    dst.push(CachedSeg {
+                        a: s,
+                        b,
+                        alpha,
+                        thickness,
+                        color,
+                    });
                 }
             }
         };
@@ -326,9 +360,27 @@ impl FloorGeometryCache {
             let fine = idx % 2 != 0;
             let al = if fine { 18 } else { 42 };
             let th = if fine { 1.0 } else { 1.5 };
-            let col = if fine { palette.grid_fine } else { palette.grid_bold };
-            push_clipped(Vec2::new(v, -span), Vec2::new(v, span), col, al, th, &mut self.grid_lines);
-            push_clipped(Vec2::new(-span, v), Vec2::new(span, v), col, al, th, &mut self.grid_lines);
+            let col = if fine {
+                palette.grid_fine
+            } else {
+                palette.grid_bold
+            };
+            push_clipped(
+                Vec2::new(v, -span),
+                Vec2::new(v, span),
+                col,
+                al,
+                th,
+                &mut self.grid_lines,
+            );
+            push_clipped(
+                Vec2::new(-span, v),
+                Vec2::new(span, v),
+                col,
+                al,
+                th,
+                &mut self.grid_lines,
+            );
             v += step * 0.5;
             idx += 1;
         }
@@ -381,7 +433,11 @@ impl FloorGeometryCache {
         // 4. Circuit traces & pulse nodes
         for i in 0..12 {
             let ang = (i as f32 / 12.0) * TAU;
-            let d0 = if map_type == MAP_DONUT { r * (DONUT_INNER_RATIO + 0.05) } else { r * 0.36 };
+            let d0 = if map_type == MAP_DONUT {
+                r * (DONUT_INNER_RATIO + 0.05)
+            } else {
+                r * 0.36
+            };
             let d1 = r * rng.gen_range(0.62..0.88);
             let p0 = Vec2::new(ang.cos() * d0, ang.sin() * d0);
             let p1 = Vec2::new(ang.cos() * d1, ang.sin() * d1);
@@ -438,7 +494,8 @@ impl FloorGeometryCache {
                 let inner_r = r * DONUT_INNER_RATIO;
                 for i in 0..8 {
                     let ang = (i as f32 / 8.0) * TAU;
-                    self.beacons.push(Vec2::new(ang.cos() * inner_r, ang.sin() * inner_r));
+                    self.beacons
+                        .push(Vec2::new(ang.cos() * inner_r, ang.sin() * inner_r));
                 }
             }
         }
@@ -561,16 +618,34 @@ impl FloorGeometryCache {
                     to_scr(Vec2::new(-r, w)),
                     to_scr(Vec2::new(-w, w)),
                 ];
-                alpha_batch.polyline_closed(&cross_outline, 6.0, linear_rgba(palette.edge, 85, 1.0));
+                alpha_batch.polyline_closed(
+                    &cross_outline,
+                    6.0,
+                    linear_rgba(palette.edge, 85, 1.0),
+                );
                 add_batch.polyline_closed(&cross_outline, 2.8, rim_rgba);
             }
             MAP_DONUT => {
-                alpha_batch.ellipse(cx, cy, iso_rx * 1.02, iso_ry * 1.02, 0.0, linear_rgba(palette.edge, 70, 1.0));
+                alpha_batch.ellipse(
+                    cx,
+                    cy,
+                    iso_rx * 1.02,
+                    iso_ry * 1.02,
+                    0.0,
+                    linear_rgba(palette.edge, 70, 1.0),
+                );
                 alpha_batch.ellipse(cx, cy, iso_rx, iso_ry, 0.0, floor_col);
                 add_batch.ring(cx, cy, iso_rx, iso_ry, 3.0, rim_rgba);
             }
             _ => {
-                alpha_batch.ellipse(cx, cy, iso_rx * 1.02, iso_ry * 1.02, 0.0, linear_rgba(palette.edge, 70, 1.0));
+                alpha_batch.ellipse(
+                    cx,
+                    cy,
+                    iso_rx * 1.02,
+                    iso_ry * 1.02,
+                    0.0,
+                    linear_rgba(palette.edge, 70, 1.0),
+                );
                 alpha_batch.ellipse(cx, cy, iso_rx, iso_ry, 0.0, floor_col);
                 add_batch.ring(cx, cy, iso_rx, iso_ry, 3.0, rim_rgba);
             }
@@ -578,8 +653,16 @@ impl FloorGeometryCache {
 
         // 2. Subtle structural floor panels
         for pts in &self.panel_pts {
-            let q = [to_scr(pts[0]), to_scr(pts[1]), to_scr(pts[2]), to_scr(pts[3])];
-            alpha_batch.polygon(&q, linear_rgba(mix_rgb([38, 46, 58], palette.edge, 0.18), 115, 1.0));
+            let q = [
+                to_scr(pts[0]),
+                to_scr(pts[1]),
+                to_scr(pts[2]),
+                to_scr(pts[3]),
+            ];
+            alpha_batch.polygon(
+                &q,
+                linear_rgba(mix_rgb([38, 46, 58], palette.edge, 0.18), 115, 1.0),
+            );
             alpha_batch.polyline_closed(
                 &q,
                 1.2,
@@ -591,21 +674,42 @@ impl FloorGeometryCache {
         for seg in &self.grid_lines {
             let a = to_scr(seg.a);
             let b = to_scr(seg.b);
-            alpha_batch.line(a[0], a[1], b[0], b[1], seg.thickness, linear_rgba(seg.color, seg.alpha, 1.0));
+            alpha_batch.line(
+                a[0],
+                a[1],
+                b[0],
+                b[1],
+                seg.thickness,
+                linear_rgba(seg.color, seg.alpha, 1.0),
+            );
         }
 
         // 4. Cracks
         for seg in &self.cracks {
             let a = to_scr(seg.a);
             let b = to_scr(seg.b);
-            alpha_batch.line(a[0], a[1], b[0], b[1], seg.thickness, linear_rgba(seg.color, seg.alpha, 1.0));
+            alpha_batch.line(
+                a[0],
+                a[1],
+                b[0],
+                b[1],
+                seg.thickness,
+                linear_rgba(seg.color, seg.alpha, 1.0),
+            );
         }
 
         // 5. Circuit lines & pulsing nodes
         for seg in &self.circuits {
             let a = to_scr(seg.a);
             let b = to_scr(seg.b);
-            add_batch.line(a[0], a[1], b[0], b[1], seg.thickness, linear_rgba(seg.color, seg.alpha, 1.15));
+            add_batch.line(
+                a[0],
+                a[1],
+                b[0],
+                b[1],
+                seg.thickness,
+                linear_rgba(seg.color, seg.alpha, 1.15),
+            );
         }
         for node in &self.nodes {
             let p = to_scr(node.pos);
@@ -640,8 +744,22 @@ impl FloorGeometryCache {
             );
         } else {
             // Subtle center reactor ring & harmonic scalloped trim
-            alpha_batch.ellipse(cx, cy, seal_rx * 0.85, seal_ry * 0.85, 0.0, linear_rgba([24, 30, 40], 110, 1.0));
-            alpha_batch.ring(cx, cy, seal_rx, seal_ry, 2.0, linear_rgba(palette.core, 55, 1.0));
+            alpha_batch.ellipse(
+                cx,
+                cy,
+                seal_rx * 0.85,
+                seal_ry * 0.85,
+                0.0,
+                linear_rgba([24, 30, 40], 110, 1.0),
+            );
+            alpha_batch.ring(
+                cx,
+                cy,
+                seal_rx,
+                seal_ry,
+                2.0,
+                linear_rgba(palette.core, 55, 1.0),
+            );
             let wave_segs = 64;
             let mut prev_pt: Option<[f32; 2]> = None;
             let mut first_pt = [0.0; 2];
@@ -653,12 +771,26 @@ impl FloorGeometryCache {
                     first_pt = wp;
                 }
                 if let Some(pp) = prev_pt {
-                    add_batch.line(pp[0], pp[1], wp[0], wp[1], 1.4, linear_rgba(palette.core, 48, 1.1));
+                    add_batch.line(
+                        pp[0],
+                        pp[1],
+                        wp[0],
+                        wp[1],
+                        1.4,
+                        linear_rgba(palette.core, 48, 1.1),
+                    );
                 }
                 prev_pt = Some(wp);
             }
             if let Some(pp) = prev_pt {
-                add_batch.line(pp[0], pp[1], first_pt[0], first_pt[1], 1.4, linear_rgba(palette.core, 48, 1.1));
+                add_batch.line(
+                    pp[0],
+                    pp[1],
+                    first_pt[0],
+                    first_pt[1],
+                    1.4,
+                    linear_rgba(palette.core, 48, 1.1),
+                );
             }
             // Inner reactor glow node
             let core_pulse = 0.5 + 0.5 * (motion_t * 1.6).sin();
@@ -690,6 +822,5 @@ impl FloorGeometryCache {
                 linear_rgba(palette.beacon_glow, (45.0 + 60.0 * blink) as u8, 1.3),
             );
         }
-
     }
 }

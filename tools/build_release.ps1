@@ -41,8 +41,10 @@ function Assert-FullArchive([string]$ArchivePath, [string]$ExecutableHash, [obje
         }
         foreach ($required in @(
             'Plouto.exe', 'Plouto-Open-Arena.exe', 'README.md', 'docs/plans/GAME_IMPROVEMENT_PLAN.md',
+            'docs/plans/NEXT_STEPS.md', 'docs/plans/RPG_MUTATOR_IMPROVEMENT_PLAN.md',
             'docs/reports/GAME_IMPROVEMENT_REPORT.md', 'MANIFEST.json', 'Cargo.toml', 'Cargo.lock',
             'plouto_rs/Cargo.toml', 'plouto_rs/src/main.rs', 'archive/python/ARCHIVE_INFO.md',
+            'docs/design/POWERUPS_RPG_MUTATORS.html',
             'benchmarks/profile_sim_baseline.json', 'benchmarks/profile_sim_repeat.json'
         )) {
             if (-not $entryMap.ContainsKey($required)) {
@@ -229,11 +231,13 @@ try {
     Copy-Item -LiteralPath (Join-Path $workspace 'laser-gun_38685.ico') -Destination (Join-Path $stageBundle 'laser-gun_38685.ico')
     foreach ($document in @(
         'README.md', 'docs/README.md', 'docs/plans/GAME_IMPROVEMENT_PLAN.md', 'docs/plans/ENEMY_AI_PLAN.md',
+        'docs/plans/NEXT_STEPS.md', 'docs/plans/RPG_MUTATOR_IMPROVEMENT_PLAN.md',
         'docs/reports/GAME_IMPROVEMENT_REPORT.md', 'docs/reports/ENEMY_AND_BOSS_OVERHAUL_REPORT.md',
-        'docs/reports/CHARACTER_RENDER_AUDIT.md', 'docs/reports/CHANGELOG.md',
+        'docs/reports/CHARACTER_RENDER_AUDIT.md', 'docs/reports/APP_ICON_REPORT.md', 'docs/reports/CHANGELOG.md',
         'docs/design/ENEMY_BEHAVIOR_SHEETS.md', 'docs/design/WEAPON_OUTPUT_LEDGER.md', 'docs/design/SIMULATION_CLOCKS.md',
         'docs/design/LEVEL_DESIGN_AND_DIFFICULTY.md', 'docs/design/CHARACTER_ART_SPECIFICATIONS.md',
         'docs/design/ANIMATION_STATE_MAP.md', 'docs/design/ACHIEVEMENTS.md', 'docs/design/GAMEPAD.md',
+        'docs/design/POWERUPS_RPG_MUTATORS.html',
         'docs/design/ANDROID_LAYOUT_HYPOTHESIS.md'
     )) {
         # Documents keep their docs/ folder structure inside the bundle.

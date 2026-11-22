@@ -1,7 +1,7 @@
 use crate::sim::config::{
-    BOOST_OVERDRIVE_SECONDS, CHAIN_DURATION, HOMING_DURATION, MAGNET_DURATION, MAGNET_PULL_MULT,
-    MAGNET_RADIUS_MULT, RICOCHET_DURATION, SHIELD_MAX, TIME_SLOW_DURATION, TIME_SLOW_SCALE,
-    LASER_PICKUP_SECONDS, VORTEX_PICKUP_SECONDS,
+    BOOST_OVERDRIVE_SECONDS, CHAIN_DURATION, HOMING_DURATION, LASER_PICKUP_SECONDS,
+    MAGNET_DURATION, MAGNET_PULL_MULT, MAGNET_RADIUS_MULT, RICOCHET_DURATION, SHIELD_MAX,
+    TIME_SLOW_DURATION, TIME_SLOW_SCALE, VORTEX_PICKUP_SECONDS,
 };
 use crate::sim::drone::DRONE_DURATION;
 use crate::sim::math::{round_countdown, Vec2};
@@ -10,7 +10,7 @@ use crate::sim::rng::SimRng;
 use crate::sim::specials::{ChainSystem, RepulsorSystem};
 use crate::sim::weapons::{
     get_weapon_for_wave, is_weapon_upgrade, try_get_weapon, weapon_min_cooldown,
-    weapon_pickup_seconds, Weapon,
+    weapon_pickup_seconds, Weapon, PLAYER_FIRE_RATE_EFFECTIVE_FLOOR,
 };
 
 #[derive(Debug, Clone)]
@@ -74,27 +74,114 @@ pub struct PowerupDefinition {
 /// Keep `rare` aligned with the preserved Python-era rare pickup set; art tier
 /// is a separate classification used by the guide's emblem frame.
 pub const POWERUP_DEFINITIONS: &[PowerupDefinition] = &[
-    PowerupDefinition { key: "heal", rare: false, duration: PickupDuration::None, stack_policy: PickupStackPolicy::ImmediateOrConvert },
-    PowerupDefinition { key: "shield", rare: false, duration: PickupDuration::None, stack_policy: PickupStackPolicy::ImmediateOrConvert },
-    PowerupDefinition { key: "damage", rare: false, duration: PickupDuration::None, stack_policy: PickupStackPolicy::ImmediateOrConvert },
-    PowerupDefinition { key: "speed", rare: false, duration: PickupDuration::None, stack_policy: PickupStackPolicy::ImmediateOrConvert },
-    PowerupDefinition { key: "firerate", rare: false, duration: PickupDuration::None, stack_policy: PickupStackPolicy::ImmediateOrConvert },
-    PowerupDefinition { key: "boost", rare: false, duration: PickupDuration::Fixed(BOOST_OVERDRIVE_SECONDS), stack_policy: PickupStackPolicy::RefreshDuration },
-    PowerupDefinition { key: "weapon", rare: true, duration: PickupDuration::WeaponClass, stack_policy: PickupStackPolicy::ReplaceTemporary },
-    PowerupDefinition { key: "drone", rare: true, duration: PickupDuration::Fixed(DRONE_DURATION), stack_policy: PickupStackPolicy::RefreshDuration },
-    PowerupDefinition { key: "magnet", rare: false, duration: PickupDuration::Fixed(MAGNET_DURATION), stack_policy: PickupStackPolicy::RefreshDuration },
-    PowerupDefinition { key: "ricochet", rare: false, duration: PickupDuration::Fixed(RICOCHET_DURATION), stack_policy: PickupStackPolicy::RefreshDuration },
-    PowerupDefinition { key: "homing", rare: true, duration: PickupDuration::Fixed(HOMING_DURATION), stack_policy: PickupStackPolicy::RefreshDuration },
-    PowerupDefinition { key: "chain", rare: true, duration: PickupDuration::Fixed(CHAIN_DURATION), stack_policy: PickupStackPolicy::RefreshDuration },
-    PowerupDefinition { key: "repulsor", rare: false, duration: PickupDuration::None, stack_policy: PickupStackPolicy::AddCharge },
-    PowerupDefinition { key: "laser", rare: true, duration: PickupDuration::Fixed(LASER_PICKUP_SECONDS), stack_policy: PickupStackPolicy::RefreshDuration },
-    PowerupDefinition { key: "vortex", rare: true, duration: PickupDuration::Fixed(VORTEX_PICKUP_SECONDS), stack_policy: PickupStackPolicy::RefreshDuration },
-    PowerupDefinition { key: "time_slow", rare: true, duration: PickupDuration::Fixed(TIME_SLOW_DURATION), stack_policy: PickupStackPolicy::RefreshDuration },
-    PowerupDefinition { key: "ultra", rare: true, duration: PickupDuration::None, stack_policy: PickupStackPolicy::AddCharge },
+    PowerupDefinition {
+        key: "heal",
+        rare: false,
+        duration: PickupDuration::None,
+        stack_policy: PickupStackPolicy::ImmediateOrConvert,
+    },
+    PowerupDefinition {
+        key: "shield",
+        rare: false,
+        duration: PickupDuration::None,
+        stack_policy: PickupStackPolicy::ImmediateOrConvert,
+    },
+    PowerupDefinition {
+        key: "damage",
+        rare: false,
+        duration: PickupDuration::None,
+        stack_policy: PickupStackPolicy::ImmediateOrConvert,
+    },
+    PowerupDefinition {
+        key: "speed",
+        rare: false,
+        duration: PickupDuration::None,
+        stack_policy: PickupStackPolicy::ImmediateOrConvert,
+    },
+    PowerupDefinition {
+        key: "firerate",
+        rare: false,
+        duration: PickupDuration::None,
+        stack_policy: PickupStackPolicy::ImmediateOrConvert,
+    },
+    PowerupDefinition {
+        key: "boost",
+        rare: false,
+        duration: PickupDuration::Fixed(BOOST_OVERDRIVE_SECONDS),
+        stack_policy: PickupStackPolicy::RefreshDuration,
+    },
+    PowerupDefinition {
+        key: "weapon",
+        rare: true,
+        duration: PickupDuration::WeaponClass,
+        stack_policy: PickupStackPolicy::ReplaceTemporary,
+    },
+    PowerupDefinition {
+        key: "drone",
+        rare: true,
+        duration: PickupDuration::Fixed(DRONE_DURATION),
+        stack_policy: PickupStackPolicy::RefreshDuration,
+    },
+    PowerupDefinition {
+        key: "magnet",
+        rare: false,
+        duration: PickupDuration::Fixed(MAGNET_DURATION),
+        stack_policy: PickupStackPolicy::RefreshDuration,
+    },
+    PowerupDefinition {
+        key: "ricochet",
+        rare: false,
+        duration: PickupDuration::Fixed(RICOCHET_DURATION),
+        stack_policy: PickupStackPolicy::RefreshDuration,
+    },
+    PowerupDefinition {
+        key: "homing",
+        rare: true,
+        duration: PickupDuration::Fixed(HOMING_DURATION),
+        stack_policy: PickupStackPolicy::RefreshDuration,
+    },
+    PowerupDefinition {
+        key: "chain",
+        rare: true,
+        duration: PickupDuration::Fixed(CHAIN_DURATION),
+        stack_policy: PickupStackPolicy::RefreshDuration,
+    },
+    PowerupDefinition {
+        key: "repulsor",
+        rare: false,
+        duration: PickupDuration::None,
+        stack_policy: PickupStackPolicy::AddCharge,
+    },
+    PowerupDefinition {
+        key: "laser",
+        rare: true,
+        duration: PickupDuration::Fixed(LASER_PICKUP_SECONDS),
+        stack_policy: PickupStackPolicy::RefreshDuration,
+    },
+    PowerupDefinition {
+        key: "vortex",
+        rare: true,
+        duration: PickupDuration::Fixed(VORTEX_PICKUP_SECONDS),
+        stack_policy: PickupStackPolicy::RefreshDuration,
+    },
+    PowerupDefinition {
+        key: "time_slow",
+        rare: true,
+        duration: PickupDuration::Fixed(TIME_SLOW_DURATION),
+        stack_policy: PickupStackPolicy::RefreshDuration,
+    },
+    PowerupDefinition {
+        key: "ultra",
+        rare: true,
+        duration: PickupDuration::None,
+        stack_policy: PickupStackPolicy::AddCharge,
+    },
 ];
 
 pub fn powerup_definition(kind: &str) -> Option<&'static PowerupDefinition> {
-    POWERUP_DEFINITIONS.iter().find(|definition| definition.key == kind)
+    POWERUP_DEFINITIONS
+        .iter()
+        .find(|definition| definition.key == kind)
 }
 
 pub fn powerup_duration_seconds(kind: &str, weapon: Option<&Weapon>) -> Option<f32> {
@@ -125,12 +212,20 @@ pub fn timed_powerup_states(player: &Player) -> Vec<TimedPowerupState> {
         ("boost", player.infinite_boost_until),
     ] {
         if let Some(duration) = powerup_duration_seconds(kind, None) {
-            states.push(TimedPowerupState { kind, until, duration });
+            states.push(TimedPowerupState {
+                kind,
+                until,
+                duration,
+            });
         }
     }
     if player.weapon_base.is_some() {
         if let Some(duration) = powerup_duration_seconds("weapon", Some(&player.current_weapon)) {
-            states.push(TimedPowerupState { kind: "weapon", until: player.weapon_until, duration });
+            states.push(TimedPowerupState {
+                kind: "weapon",
+                until: player.weapon_until,
+                duration,
+            });
         }
     }
     states
@@ -226,7 +321,7 @@ pub fn powerup_popup_name(kind: &str, weapon_name: Option<&str>) -> String {
         "laser" => "LASER".to_string(),
         "vortex" => "VORTEX".to_string(),
         "ultra" => "ULTRA +1".to_string(),
-        "boost" => "OVERDRIVE".to_string(),
+        "boost" => "BOOST OVERDRIVE".to_string(),
         "drone" => "DRONE".to_string(),
         "ricochet" => "RICOCHET".to_string(),
         "homing" => "HOMING".to_string(),
@@ -280,7 +375,7 @@ pub fn apply_powerup(
             player.speed += 15.0;
         }
         "firerate" => {
-            let next_rate = (player.fire_rate - 0.04).max(0.16).min(player.fire_rate);
+            let next_rate = (player.fire_rate - 0.04).max(PLAYER_FIRE_RATE_EFFECTIVE_FLOOR);
             if next_rate < player.fire_rate {
                 player.fire_rate = next_rate;
             } else {
@@ -321,17 +416,20 @@ pub fn apply_powerup(
         }
         "boost" => {
             player.boost_energy = player.boost_max_energy;
-            player.infinite_boost_until = time + powerup_duration_seconds("boost", None).unwrap_or(0.0);
+            player.infinite_boost_until =
+                time + powerup_duration_seconds("boost", None).unwrap_or(0.0);
             player.shield = (player.shield + 20).min(SHIELD_MAX);
         }
         "ricochet" => {
-            player.ricochet_until = time + powerup_duration_seconds("ricochet", None).unwrap_or(0.0);
+            player.ricochet_until =
+                time + powerup_duration_seconds("ricochet", None).unwrap_or(0.0);
         }
         "homing" => {
             player.homing_until = time + powerup_duration_seconds("homing", None).unwrap_or(0.0);
         }
         "time_slow" => {
-            player.time_slow_until = time + powerup_duration_seconds("time_slow", None).unwrap_or(0.0);
+            player.time_slow_until =
+                time + powerup_duration_seconds("time_slow", None).unwrap_or(0.0);
             extra_cue = Some("time_slow_on");
         }
         "magnet" => {
@@ -350,7 +448,12 @@ pub fn apply_powerup(
                 .as_deref()
                 .and_then(try_get_weapon)
                 .unwrap_or_else(|| get_weapon_for_wave(wave, rng));
-            if !is_weapon_upgrade(Some(&player.current_weapon), &candidate) {
+            let current = &player.current_weapon;
+            let sidegrade = player.weapon_base.is_none()
+                && wave >= 7
+                && candidate.key != current.key
+                && candidate.rank >= current.rank - 2;
+            if !is_weapon_upgrade(Some(current), &candidate) && !sidegrade {
                 sound = PickupSound::Normal;
                 if player.shield < SHIELD_MAX {
                     player.shield = (player.shield + 20).min(SHIELD_MAX);
@@ -370,7 +473,8 @@ pub fn apply_powerup(
                 weapon_label = Some(candidate.name.clone());
                 player.current_weapon = candidate;
                 player.weapon_until = time
-                    + powerup_duration_seconds("weapon", Some(&player.current_weapon)).unwrap_or(0.0);
+                    + powerup_duration_seconds("weapon", Some(&player.current_weapon))
+                        .unwrap_or(0.0);
             }
         }
         _ => {}
@@ -381,8 +485,7 @@ pub fn apply_powerup(
         extra_cue,
         repulsor_fired,
         popup_text: Some(
-            popup_override
-                .unwrap_or_else(|| powerup_popup_name(&pu.kind, weapon_label.as_deref())),
+            popup_override.unwrap_or_else(|| powerup_popup_name(&pu.kind, weapon_label.as_deref())),
         ),
     }
 }
@@ -424,7 +527,11 @@ pub fn powerup_timing_description(kind: &str) -> Option<String> {
             .iter()
             .map(|definition| {
                 let weapon = Weapon::from(definition);
-                format!("{} {}s", weapon.name, weapon_pickup_seconds(&weapon).round() as i32)
+                format!(
+                    "{} {}s",
+                    weapon.name,
+                    weapon_pickup_seconds(&weapon).round() as i32
+                )
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -492,7 +599,10 @@ mod tests {
                 _ => false,
             };
             assert!(changed, "{kind} pickup produced no effect");
-            assert!(outcome.popup_text.is_some(), "{kind} pickup has no feedback");
+            assert!(
+                outcome.popup_text.is_some(),
+                "{kind} pickup has no feedback"
+            );
         }
     }
 

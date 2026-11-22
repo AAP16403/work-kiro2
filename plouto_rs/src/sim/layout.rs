@@ -21,7 +21,13 @@ fn difficulty_layout_mult(difficulty: &str) -> f32 {
     }
 }
 
-pub fn generate_obstacles(seed: u64, segment: i32, room_radius: f32, difficulty: &str, map_type: &str) -> Vec<Obstacle> {
+pub fn generate_obstacles(
+    seed: u64,
+    segment: i32,
+    room_radius: f32,
+    difficulty: &str,
+    map_type: &str,
+) -> Vec<Obstacle> {
     let derived = seed.wrapping_add((segment as i64 as u64).wrapping_mul(1337));
     let mut rng = SimRng::new(derived);
     let r = room_radius;
@@ -103,12 +109,22 @@ pub fn generate_obstacles(seed: u64, segment: i32, room_radius: f32, difficulty:
             let base_r = 56.0_f32.min(r * 0.12);
             let arm = r * 0.56;
             for ang in [0.0, FRAC_PI_2, PI, 3.0 * FRAC_PI_2] {
-                try_place(&mut obstacles, Vec2::new(ang.cos() * arm, ang.sin() * arm), base_r, "pillar");
+                try_place(
+                    &mut obstacles,
+                    Vec2::new(ang.cos() * arm, ang.sin() * arm),
+                    base_r,
+                    "pillar",
+                );
             }
             for _ in 0..4 {
                 let ang = rng.range_f32(0.0, TAU);
                 let mag = rng.range_f32(r * 0.30, max_place_r);
-                try_place(&mut obstacles, Vec2::new(ang.cos(), ang.sin()) * mag, 34.0_f32.min(r * 0.08), "crystal");
+                try_place(
+                    &mut obstacles,
+                    Vec2::new(ang.cos(), ang.sin()) * mag,
+                    34.0_f32.min(r * 0.08),
+                    "crystal",
+                );
             }
         }
         "ring" => {
@@ -126,7 +142,12 @@ pub fn generate_obstacles(seed: u64, segment: i32, room_radius: f32, difficulty:
             for _ in 0..3 {
                 let ang = rng.range_f32(0.0, TAU);
                 let mag = rng.range_f32(r * 0.25, max_place_r);
-                try_place(&mut obstacles, Vec2::new(ang.cos(), ang.sin()) * mag, 28.0_f32.min(r * 0.07), "crate");
+                try_place(
+                    &mut obstacles,
+                    Vec2::new(ang.cos(), ang.sin()) * mag,
+                    28.0_f32.min(r * 0.07),
+                    "crate",
+                );
             }
         }
         "lanes" => {
@@ -139,21 +160,34 @@ pub fn generate_obstacles(seed: u64, segment: i32, room_radius: f32, difficulty:
                 let ang = rng.range_f32(0.0, TAU);
                 let mag = rng.range_f32(r * 0.28, r * 0.58);
                 let kind = if rng.f32() < 0.5 { "crate" } else { "crystal" };
-                try_place(&mut obstacles, Vec2::new(ang.cos(), ang.sin()) * mag, 30.0_f32.min(r * 0.08), kind);
+                try_place(
+                    &mut obstacles,
+                    Vec2::new(ang.cos(), ang.sin()) * mag,
+                    30.0_f32.min(r * 0.08),
+                    kind,
+                );
             }
         }
         "cluster" => {
             let cx = rng.range_f32(-r * 0.25, r * 0.25);
             let cy = rng.range_f32(-r * 0.25, r * 0.25);
             for _ in 0..6 {
-                let p = Vec2::new(cx + rng.range_f32(-120.0, 120.0), cy + rng.range_f32(-120.0, 120.0));
+                let p = Vec2::new(
+                    cx + rng.range_f32(-120.0, 120.0),
+                    cy + rng.range_f32(-120.0, 120.0),
+                );
                 let kind = if rng.f32() < 0.5 { "pillar" } else { "crate" };
                 try_place(&mut obstacles, p, 42.0_f32.min(r * 0.11), kind);
             }
             for _ in 0..3 {
                 let ang = rng.range_f32(0.0, TAU);
                 let mag = rng.range_f32(r * 0.35, r * 0.6);
-                try_place(&mut obstacles, Vec2::new(ang.cos(), ang.sin()) * mag, 26.0_f32.min(r * 0.07), "crystal");
+                try_place(
+                    &mut obstacles,
+                    Vec2::new(ang.cos(), ang.sin()) * mag,
+                    26.0_f32.min(r * 0.07),
+                    "crystal",
+                );
             }
         }
         "petals" => {
@@ -229,13 +263,18 @@ pub fn generate_obstacles(seed: u64, segment: i32, room_radius: f32, difficulty:
                 } else {
                     "crate"
                 };
-                let pr = if kind == "pillar" { 44.0_f32.min(r * 0.11) } else { 28.0_f32.min(r * 0.075) };
+                let pr = if kind == "pillar" {
+                    44.0_f32.min(r * 0.11)
+                } else {
+                    28.0_f32.min(r * 0.075)
+                };
                 try_place(&mut obstacles, p, pr, kind);
             }
         }
     }
 
-    let target = (((6.0 + (segment as f32) * 2.0) * mult + (r / 320.0)) as i32).clamp(6, 18) as usize;
+    let target =
+        (((6.0 + (segment as f32) * 2.0) * mult + (r / 320.0)) as i32).clamp(6, 18) as usize;
     let mut tries = 0;
     while obstacles.len() < target && tries < 800 {
         tries += 1;
@@ -254,7 +293,12 @@ pub fn generate_obstacles(seed: u64, segment: i32, room_radius: f32, difficulty:
     obstacles
 }
 
-pub fn resolve_circle_obstacles(pos: Vec2, radius: f32, obstacles: &[Obstacle], iterations: usize) -> Vec2 {
+pub fn resolve_circle_obstacles(
+    pos: Vec2,
+    radius: f32,
+    obstacles: &[Obstacle],
+    iterations: usize,
+) -> Vec2 {
     let mut p = pos;
     for _ in 0..iterations.max(1) {
         let mut moved = false;
@@ -265,7 +309,11 @@ pub fn resolve_circle_obstacles(pos: Vec2, radius: f32, obstacles: &[Obstacle], 
             if len >= r {
                 continue;
             }
-            let (nx, ny) = if len <= 1e-6 { (1.0, 0.0) } else { (d.x / len, d.y / len) };
+            let (nx, ny) = if len <= 1e-6 {
+                (1.0, 0.0)
+            } else {
+                (d.x / len, d.y / len)
+            };
             let push = r - len;
             p.x += nx * push;
             p.y += ny * push;

@@ -546,8 +546,21 @@ fn dodge_imminent_meteor_zones(state: &mut SimState, dt: f32) {
         }
         let move_dir = steer_clear_of_obstacles(enemy, escape.normalized(), obstacles);
         let speed_factor = 0.35 + 0.35 * urgency;
-        enemy.pos += move_dir * (enemy.speed * speed_factor * dt);
-        enemy.vel = move_dir * (enemy.speed * speed_factor);
+        // Do not write pos here: locomotion already integrated this tick, and a direct
+        // displacement would snap ranged-type enemies. Instead slew vel toward the escape
+        // velocity by at most accel * dt, so the next integration moves the enemy with it.
+        let desired_vel = move_dir * (enemy.speed * speed_factor);
+        // Same 18x-speed-per-second rate as the committed-move accel floor in locomotion.rs.
+        // Reaches full escape speed in a few ticks, close to the old one-tick snap, without
+        // the snap itself.
+        let max_dv = enemy.speed * 18.0 * dt;
+        let delta_v = desired_vel - enemy.vel;
+        let dv_len = delta_v.length();
+        enemy.vel = if dv_len <= max_dv || dv_len <= 1.0e-6 {
+            desired_vel
+        } else {
+            enemy.vel + delta_v * (max_dv / dv_len)
+        };
     }
 }
 

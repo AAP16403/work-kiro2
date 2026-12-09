@@ -1,6 +1,7 @@
 use std::f32::consts::TAU;
 
 use crate::input::glyphs::{self, InputDevice};
+use crate::render::icons::{draw_icon, draw_input_glyph_pill, draw_title_crest, IconId};
 use crate::render::sdf::{linear_rgba, linear_rgba_f, mix_rgb, SdfBatch};
 use crate::render::text::{AlignX, AlignY, FontId, FontPack, TextBatch};
 use crate::save::progress::DailyEntry;
@@ -22,7 +23,7 @@ use crate::sim::mutators::{
 use crate::sim::rpg::{
     category_color, reward_category, ActiveTempReward, PermRewardDef, TempRewardDef,
 };
-use crate::sim::skins::SKINS;
+use crate::sim::skins::{DEFAULT_PALETTE, SKINS};
 use crate::ui::hud::format_score_commas;
 use crate::ui::theme::{
     draw_button, draw_chip, draw_panel, draw_slider, pt_px, ui_logical_dimensions, ui_scale,
@@ -616,30 +617,17 @@ impl MenuScreen {
             true,
         );
 
-        // Small animated navigation crest; the two orbital paths pause cleanly for reduced motion.
-        let crest_y = l.title_y + 49.0 * s;
-        let crest_spin = if reduce_motion { 0.0 } else { self.t * 0.45 };
-        ui_add.ellipse(
+        // Live 3D spinning Pod Title Crest above PLOUTO title!
+        let crest_y = l.title_y + 54.0 * s;
+        draw_title_crest(
             l.cx,
             crest_y,
-            15.0 * s,
-            6.0 * s,
-            crest_spin,
-            linear_rgba([95, 190, 255], 150, 1.25),
-        );
-        ui_add.ellipse(
-            l.cx,
-            crest_y,
-            15.0 * s,
-            6.0 * s,
-            crest_spin + 1.05,
-            linear_rgba([160, 125, 255], 115, 1.2),
-        );
-        ui_add.circle(
-            l.cx,
-            crest_y,
-            3.3 * s,
-            linear_rgba([225, 248, 255], 235, 1.7),
+            24.0 * s,
+            self.t,
+            reduce_motion,
+            DEFAULT_PALETTE,
+            ui_alpha,
+            ui_add,
         );
 
         let diff_title = match difficulty {
@@ -665,7 +653,15 @@ impl MenuScreen {
             );
         }
 
-        // Buttons
+        // Buttons with leading vector action icons
+        let nav_icons = [
+            (IconId::NavPlay, [95, 185, 255]),
+            (IconId::NavDaily, [150, 150, 255]),
+            (IconId::NavHangar, [115, 185, 235]),
+            (IconId::NavSettings, [115, 165, 220]),
+            (IconId::NavGuide, [110, 170, 210]),
+            (IconId::NavQuit, [200, 70, 90]),
+        ];
         let btn_px = pt_px(16.0, s, 11.5);
         for (i, b) in self.buttons.iter().enumerate() {
             let eased = menu_button_progress(self.intro_t, i, reduce_motion);
@@ -674,6 +670,20 @@ impl MenuScreen {
             let entry_rect =
                 menu_button_entry_rect(l.btn_rects[i], s, self.intro_t, i, reduce_motion);
             draw_button(ui_alpha, ui_text, entry_rect, &entry_style, btn_px, s);
+            if let Some(&(icon_id, tint)) = nav_icons.get(i) {
+                draw_icon(
+                    icon_id,
+                    entry_rect.x + 22.0 * s,
+                    entry_rect.y + entry_rect.h * 0.5,
+                    9.0 * s,
+                    tint,
+                    eased,
+                    self.t,
+                    reduce_motion,
+                    ui_alpha,
+                    ui_add,
+                );
+            }
         }
 
         // Daily summary badge right below buttons / above mutators
@@ -757,7 +767,7 @@ impl MenuScreen {
             );
         }
 
-        // Mutators chip row
+        // Mutators chip row with live 3D spinning mutator crystals!
         let mult = combined_score_multiplier(selected_mutators);
         let chip_px = pt_px(10.5, s, 8.5);
         for (i, m) in MUTATORS.iter().enumerate() {
@@ -779,6 +789,20 @@ impl MenuScreen {
                     s,
                     chip_eased,
                 );
+                if let Some(mut_icon) = IconId::from_mutator(m.id) {
+                    draw_icon(
+                        mut_icon,
+                        chip_rect.x + 15.0 * s,
+                        chip_rect.y + chip_rect.h * 0.5,
+                        8.2 * s,
+                        if active { GOLD } else { ACCENT },
+                        chip_eased,
+                        self.t + i as f32 * 0.5,
+                        reduce_motion || !active,
+                        ui_alpha,
+                        ui_add,
+                    );
+                }
             }
         }
 
@@ -833,19 +857,63 @@ impl MenuScreen {
             true,
         );
 
-        // Bottom control hint strip
-        ui_text.draw(
-            glyphs::controls_hint(self.input_device),
-            FontId::Regular,
-            pt_px(10.5, s, 8.5),
-            l.cx,
-            16.0 * s,
-            AlignX::Center,
-            AlignY::Center,
-            MUTED,
-            210,
-            true,
-        );
+        // Bottom visual control glyph bar (keycaps / Xbox buttons / touch sticks + concise actions)
+        let foot_items: &[(IconId, &str, &str, [u8; 3])] = match self.input_device {
+            InputDevice::Gamepad => &[
+                (IconId::InPadLs, "LS", "MOVE", ACCENT),
+                (IconId::InPadRs, "RS", "AIM", ACCENT),
+                (IconId::InPadA, "A", "DASH", [78, 224, 138]),
+                (IconId::InPadLtRt, "LT", "BOOST", [255, 155, 55]),
+                (IconId::InPadY, "Y", "ULTRA", GOLD),
+                (IconId::InPadStart, "", "PAUSE", MUTED),
+            ],
+            InputDevice::Touch => &[
+                (IconId::InTouchSticks, "", "STICKS", ACCENT),
+                (IconId::AbDash, "", "DASH", [105, 218, 252]),
+                (IconId::AbBoost, "", "BOOST", [255, 145, 45]),
+                (IconId::AbUltraBeam, "", "ULTRA", GOLD),
+            ],
+            InputDevice::KeyboardMouse => &[
+                (IconId::InWasd, "WASD", "MOVE", ACCENT),
+                (IconId::InLmb, "", "FIRE", ACCENT),
+                (IconId::InSpace, "SPC", "DASH", [100, 220, 255]),
+                (IconId::InShift, "SHF", "BOOST", [255, 155, 55]),
+                (IconId::InQ, "Q", "ULTRA", GOLD),
+                (IconId::InEsc, "ESC", "MENU", MUTED),
+            ],
+        };
+        let step_w = ((w - 40.0 * s) / foot_items.len() as f32).min(118.0 * s);
+        let start_fx = l.cx - step_w * (foot_items.len() as f32 - 1.0) * 0.5;
+        let fy = 16.0 * s;
+        for (i, &(icon_id, key_lbl, act_lbl, col)) in foot_items.iter().enumerate() {
+            let ix = start_fx + i as f32 * step_w;
+            draw_input_glyph_pill(
+                icon_id,
+                key_lbl,
+                ix - 18.0 * s,
+                fy,
+                10.5 * s,
+                col,
+                self.t,
+                reduce_motion,
+                ui_alpha,
+                ui_add,
+                ui_text,
+            );
+            ui_text.draw(
+                act_lbl,
+                FontId::Bold,
+                pt_px(9.5, s, 8.0),
+                ix - 3.0 * s,
+                fy,
+                AlignX::Left,
+                AlignY::Center,
+                MUTED,
+                220,
+                false,
+            );
+        }
+        let _ = glyphs::controls_hint(self.input_device);
     }
 }
 
@@ -1023,6 +1091,7 @@ pub struct SettingsScreen {
     has_pointer: bool,
     focus_idx: Option<SettingsFocus>,
     back_btn: ButtonStyle,
+    t: f32,
 }
 
 impl Default for SettingsScreen {
@@ -1042,10 +1111,14 @@ impl SettingsScreen {
             has_pointer: false,
             focus_idx: Some(SettingsFocus::Difficulty),
             back_btn: ButtonStyle::new("Back to Menu", [85, 110, 150], ACCENT),
+            t: 0.0,
         }
     }
 
     pub fn update(&mut self, dt: f32, view_w: u32, view_h: u32) {
+        if !self.settings.reduced_motion {
+            self.t += dt;
+        }
         let l = self.layout(view_w, view_h);
         let hov = self.has_pointer
             && l.back_btn
@@ -1641,7 +1714,14 @@ impl SettingsScreen {
         }
     }
 
-    pub fn draw(&self, ui_alpha: &mut SdfBatch, ui_text: &mut TextBatch, view_w: u32, view_h: u32) {
+    pub fn draw(
+        &self,
+        ui_alpha: &mut SdfBatch,
+        ui_add: &mut SdfBatch,
+        ui_text: &mut TextBatch,
+        view_w: u32,
+        view_h: u32,
+    ) {
         let l = self.layout(view_w, view_h);
         let s = l.s;
         let w = view_w as f32;
@@ -1737,7 +1817,7 @@ impl SettingsScreen {
             }
         };
 
-        // Left column
+        // Left column: Difficulty Chevrons & 3D Spinning Arena Shapes!
         draw_sec(
             ui_text,
             l.left_x,
@@ -1759,6 +1839,23 @@ impl SettingsScreen {
                 chip_px,
                 s,
                 1.0,
+            );
+            let dcol = match *id {
+                "easy" => SUCCESS,
+                "hard" => [200, 70, 90],
+                _ => ACCENT,
+            };
+            draw_icon(
+                IconId::from_difficulty(id),
+                l.diff_btns[i].x + 15.0 * s,
+                l.diff_btns[i].y + l.diff_btns[i].h * 0.5,
+                7.5 * s,
+                dcol,
+                1.0,
+                self.t,
+                self.settings.reduced_motion,
+                ui_alpha,
+                ui_add,
             );
         }
 
@@ -1783,6 +1880,18 @@ impl SettingsScreen {
                 chip_px,
                 s,
                 1.0,
+            );
+            draw_icon(
+                IconId::from_arena(id),
+                l.map_btns[i].x + 16.0 * s,
+                l.map_btns[i].y + l.map_btns[i].h * 0.5,
+                10.5 * s,
+                if active { [100, 220, 255] } else { ACCENT },
+                1.0,
+                self.t,
+                self.settings.reduced_motion || (!active && !hov),
+                ui_alpha,
+                ui_add,
             );
         }
 
@@ -2072,6 +2181,41 @@ impl SettingsScreen {
             pt_px(14.5, s, 10.5),
             s,
         );
+        draw_icon(
+            IconId::NavBack,
+            l.back_btn.x + 20.0 * s,
+            l.back_btn.y + l.back_btn.h * 0.5,
+            8.0 * s,
+            ACCENT,
+            1.0,
+            self.t,
+            self.settings.reduced_motion,
+            ui_alpha,
+            ui_add,
+        );
+        // Leading Settings icons on Accessibility & Gameplay chips
+        for (rect, icon_id, col) in [
+            (l.btn_auto, IconId::SetAutofire, SUCCESS),
+            (l.btn_pod, IconId::SetPodStyle, [100, 220, 255]),
+            (l.btn_shake, IconId::SetShake, ACCENT),
+            (l.btn_fx, IconId::SetFx, SUCCESS),
+            (l.btn_motion, IconId::SetMotion, GOLD),
+            (l.btn_colorblind, IconId::SetColorblind, GOLD),
+            (l.btn_contrast, IconId::SetContrast, GOLD),
+        ] {
+            draw_icon(
+                icon_id,
+                rect.x + 12.0 * s,
+                rect.y + rect.h * 0.5,
+                6.5 * s,
+                col,
+                0.92,
+                self.t,
+                self.settings.reduced_motion,
+                ui_alpha,
+                ui_add,
+            );
+        }
         if let Some(rect) = self.focused_rect(&l) {
             let pad_x = 3.0 * s;
             let pad_y = if rect.h <= 14.0 * s { 8.0 * s } else { 2.0 * s };
@@ -3110,6 +3254,20 @@ impl GuideScreen {
                         )
                     {
                         // Extra enemy-guide entries use semantic symbols instead of letter codes.
+                    } else if let Some(guide_icon) = IconId::from_guide_key(entry.key) {
+                        // Replace legacy "MV"/"BS"/"CB"/"HG"/"DY"/"AR"/"RL"/"EV"/"MT" circles with 3D/SDF icons!
+                        draw_icon(
+                            guide_icon,
+                            icon_x,
+                            icon_y,
+                            13.5 * s,
+                            entry.accent,
+                            1.0,
+                            self.t + i as f32 * 0.5,
+                            self.reduce_motion,
+                            ui_alpha,
+                            ui_add,
+                        );
                     } else {
                         ui_alpha.circle(
                             icon_x,
@@ -3336,7 +3494,15 @@ impl PauseScreen {
         (r_res, r_quit, s)
     }
 
-    pub fn draw(&self, ui_alpha: &mut SdfBatch, ui_text: &mut TextBatch, view_w: u32, view_h: u32) {
+    pub fn draw(
+        &self,
+        ui_alpha: &mut SdfBatch,
+        ui_add: &mut SdfBatch,
+        ui_text: &mut TextBatch,
+        view_w: u32,
+        view_h: u32,
+        reduce_motion: bool,
+    ) {
         let (r_res, r_quit, s) = Self::rects(view_w, view_h);
         let w = view_w as f32;
         let h = view_h as f32;
@@ -3352,11 +3518,23 @@ impl PauseScreen {
         );
         draw_panel(ui_alpha, p, 12.0 * s, 1.8, PANEL, 230, ACCENT, 95, 8.0 * s);
 
+        draw_icon(
+            IconId::HudPause,
+            w * 0.5 - 78.0 * s,
+            r_res.y + r_res.h + 44.0 * s,
+            11.5 * s,
+            ACCENT,
+            1.0,
+            0.0,
+            reduce_motion,
+            ui_alpha,
+            ui_add,
+        );
         ui_text.draw_hdr(
             "PAUSED",
             FontId::Head,
             pt_px(28.0, s, 18.0),
-            w * 0.5,
+            w * 0.5 + 10.0 * s,
             r_res.y + r_res.h + 44.0 * s,
             AlignX::Center,
             AlignY::Center,
@@ -3368,6 +3546,30 @@ impl PauseScreen {
         let bpx = pt_px(15.5, s, 11.0);
         draw_button(ui_alpha, ui_text, r_res, &self.btn_resume, bpx, s);
         draw_button(ui_alpha, ui_text, r_quit, &self.btn_quit, bpx, s);
+        draw_icon(
+            IconId::NavResume,
+            r_res.x + 22.0 * s,
+            r_res.y + r_res.h * 0.5,
+            8.5 * s,
+            [100, 220, 255],
+            1.0,
+            0.0,
+            reduce_motion,
+            ui_alpha,
+            ui_add,
+        );
+        draw_icon(
+            IconId::NavQuit,
+            r_quit.x + 22.0 * s,
+            r_quit.y + r_quit.h * 0.5,
+            8.5 * s,
+            [200, 70, 90],
+            1.0,
+            0.0,
+            reduce_motion,
+            ui_alpha,
+            ui_add,
+        );
 
         ui_text.draw(
             "ESC resume  |  UP/DOWN + ENTER choose",
@@ -3783,22 +3985,38 @@ impl BossRewardScreen {
                 linear_rgba_f(card.accent, ea, 1.0),
             );
 
-            // Key badge [1]/[2]/[3]
-            let bs = 30.0 * s;
-            let bx = r.x + 18.0 * s;
-            let by = r.y + (r.h - bs) * 0.5;
+            // 3D spinning Reward / Relic emblem centerpiece + small corner [1]/[2]/[3] slot key
+            let icon_cx = r.x + 48.0 * s;
+            let icon_cy = r.y + r.h * 0.5;
+            if let Some(reward_icon) = IconId::from_reward_key(card.key) {
+                draw_icon(
+                    reward_icon,
+                    icon_cx,
+                    icon_cy,
+                    22.0 * s,
+                    card.accent,
+                    ea,
+                    self.t + i as f32 * 0.55,
+                    reduce_motion,
+                    ui_alpha,
+                    ui_add,
+                );
+            }
+            let bs = 20.0 * s;
+            let bx = r.x + 12.0 * s;
+            let by = r.y + r.h - bs - 8.0 * s;
             ui_alpha.panel(
                 bx,
                 by,
                 bs,
                 bs,
-                6.0 * s,
-                linear_rgba_f(card.accent, ea * 0.9, 1.0),
+                5.0 * s,
+                linear_rgba_f(card.accent, ea * 0.88, 1.0),
             );
             ui_text.draw(
                 format!("{}", i + 1),
                 FontId::Head,
-                pt_px(14.0, s, 10.5),
+                pt_px(11.0, s, 9.0),
                 bx + bs * 0.5,
                 by + bs * 0.5,
                 AlignX::Center,
@@ -3808,8 +4026,8 @@ impl BossRewardScreen {
                 false,
             );
 
-            let text_x = bx + bs + 14.0 * s;
-            let max_desc_w = (r.w - (text_x - r.x) - 120.0 * s).max(120.0);
+            let text_x = r.x + 86.0 * s;
+            let max_desc_w = (r.w - (text_x - r.x) - 124.0 * s).max(110.0);
             ui_text.draw(
                 card.title,
                 FontId::Bold,
@@ -3836,7 +4054,20 @@ impl BossRewardScreen {
                 false,
             );
 
-            // Category + Tag right column
+            // Category Seal icon + label & stack/active tag right column
+            let cat_icon = IconId::from_category(card.category);
+            draw_icon(
+                cat_icon,
+                r.x + r.w - 92.0 * s,
+                r.y + r.h * 0.68,
+                7.8 * s,
+                card.accent,
+                ea,
+                self.t,
+                reduce_motion,
+                ui_alpha,
+                ui_add,
+            );
             ui_text.draw(
                 card.category,
                 FontId::Bold,
@@ -4090,6 +4321,7 @@ impl GameOverScreen {
     pub fn draw(
         &self,
         ui_alpha: &mut SdfBatch,
+        ui_add: &mut SdfBatch,
         ui_text: &mut TextBatch,
         view_w: u32,
         view_h: u32,
@@ -4156,7 +4388,7 @@ impl GameOverScreen {
             true,
         );
 
-        // 3. New High badge
+        // 3. New High badge + Crown icon
         if self.is_new_high {
             let a_nh = self.stage(0.45, 0.75);
             let wob = if reduce_motion {
@@ -4164,12 +4396,25 @@ impl GameOverScreen {
             } else {
                 4.0 * s * (self.reveal_t * 6.0).sin()
             };
+            let crown_y = cy + 30.0 * s + wob - (1.0 - a_nh) * rise;
+            draw_icon(
+                IconId::HudNewHigh,
+                cx - 94.0 * s,
+                crown_y,
+                10.5 * s,
+                [255, 224, 100],
+                a_nh,
+                self.reveal_t,
+                reduce_motion,
+                ui_alpha,
+                ui_add,
+            );
             ui_text.draw_hdr(
                 "NEW HIGH SCORE!",
                 FontId::Head,
                 pt_px(15.5, s, 11.5),
-                cx,
-                cy + 30.0 * s + wob - (1.0 - a_nh) * rise,
+                cx + 8.0 * s,
+                crown_y,
                 AlignX::Center,
                 AlignY::Center,
                 [255, 224, 100],
@@ -4299,6 +4544,30 @@ impl GameOverScreen {
         let bpx = pt_px(15.5, s, 11.5);
         draw_button(ui_alpha, ui_text, rr, &self.btn_retry, bpx, s);
         draw_button(ui_alpha, ui_text, rm, &self.btn_menu, bpx, s);
+        draw_icon(
+            IconId::NavRetry,
+            rr.x + 22.0 * s,
+            rr.y + rr.h * 0.5,
+            8.5 * s,
+            SUCCESS,
+            a_btn,
+            self.reveal_t,
+            reduce_motion,
+            ui_alpha,
+            ui_add,
+        );
+        draw_icon(
+            IconId::NavBack,
+            rm.x + 22.0 * s,
+            rm.y + rm.h * 0.5,
+            8.5 * s,
+            ACCENT,
+            a_btn,
+            self.reveal_t,
+            reduce_motion,
+            ui_alpha,
+            ui_add,
+        );
 
         let _ = TAU;
     }
@@ -4527,5 +4796,43 @@ mod guide_tests {
             .unwrap();
         assert!(nexus.what.contains("a point ahead of the boss"));
         assert!(!nexus.what.contains("zone between ships"));
+    }
+
+    #[test]
+    fn basics_systems_and_mutator_guide_entries_resolve_to_semantic_icons() {
+        let mut entries = GuideScreen::basics_entries();
+        entries.extend(GuideScreen::systems_entries());
+
+        let expected_keys = [
+            "move",
+            "boost",
+            "combo",
+            "hangar",
+            "daily",
+            "arena_shapes",
+            "run_relics",
+            "events",
+        ];
+        for key in expected_keys
+            .iter()
+            .copied()
+            .chain(MUTATORS.iter().map(|m| m.id))
+        {
+            assert!(
+                entries.iter().any(|entry| entry.key == key),
+                "missing guide entry for {key}"
+            );
+            let icon_id = crate::render::icons::IconId::from_guide_key(key)
+                .unwrap_or_else(|| panic!("guide key {key} must map to an IconId"));
+            let mut alpha = SdfBatch::default();
+            let mut add = SdfBatch::default();
+            crate::render::icons::draw_icon(
+                icon_id, 40.0, 40.0, 18.0, ACCENT, 1.0, 0.5, false, &mut alpha, &mut add,
+            );
+            assert!(
+                !alpha.instances.is_empty() || !add.instances.is_empty(),
+                "guide key {key} icon {icon_id:?} must emit geometry instead of text fallback"
+            );
+        }
     }
 }

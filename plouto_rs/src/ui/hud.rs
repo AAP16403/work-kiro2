@@ -668,34 +668,19 @@ impl AnimatedComms {
 
         let icon_x = x + 17.0 * s;
         let icon_y = y + panel_h * 0.5;
-        sdf.ring(
+        let speaker_icon = crate::render::icons::IconId::from_comms_speaker(line.speaker);
+        crate::render::icons::draw_icon(
+            speaker_icon,
             icon_x,
             icon_y,
-            8.5 * s,
-            8.5 * s,
-            1.2 * s,
-            linear_rgba(line.color, (220.0 * alpha) as u8, 1.0),
+            9.5 * s,
+            line.color,
+            alpha,
+            pulse_t,
+            reduce_motion,
+            sdf,
+            add,
         );
-        let pulse = if reduce_motion {
-            0.0
-        } else {
-            (pulse_t * 6.5).sin().abs()
-        };
-        sdf.circle(
-            icon_x,
-            icon_y,
-            (2.7 + pulse * 1.2) * s,
-            linear_rgba([235, 255, 255], (245.0 * alpha) as u8, 1.0),
-        );
-        if !reduce_motion {
-            add.glow(
-                icon_x,
-                icon_y,
-                (8.0 + pulse * 2.0) * s,
-                1.8,
-                linear_rgba(line.color, (95.0 * alpha) as u8, 1.25),
-            );
-        }
         let meter_x = x + panel_w - 16.0 * s;
         for i in 0..3 {
             let phase = if reduce_motion {
@@ -1254,151 +1239,27 @@ impl HudState {
 
             let icon_x = bx + 17.0 * s;
             let icon_y = start_y + badge_h * 0.5;
-            let core = mix_rgb(col, [255, 255, 255], 0.62);
-            match *key {
-                "relic_graviton" => {
-                    sdf.ring(
+            if let Some(relic_icon) = crate::render::icons::IconId::from_reward_key(key) {
+                crate::render::icons::draw_icon(
+                    relic_icon,
+                    icon_x,
+                    icon_y,
+                    8.5 * s,
+                    col,
+                    1.0,
+                    self.pulse_t + idx as f32 * 0.7,
+                    state.runtime.reduce_motion,
+                    sdf,
+                    add,
+                );
+                if flash > 0.0 && !state.runtime.reduce_motion {
+                    add.glow(
                         icon_x,
                         icon_y,
-                        7.0 * s,
-                        3.0 * s,
-                        1.0 * s,
-                        linear_rgba(col, 235, 1.0),
+                        (10.0 + flash * 7.0) * s,
+                        2.0,
+                        linear_rgba(col, (70.0 + flash * 110.0) as u8, 1.3),
                     );
-                    sdf.ring(
-                        icon_x,
-                        icon_y,
-                        3.0 * s,
-                        7.0 * s,
-                        0.8 * s,
-                        linear_rgba(col, 175, 1.0),
-                    );
-                    let orbit_t = if state.runtime.reduce_motion {
-                        0.0
-                    } else {
-                        self.pulse_t * 1.5
-                    };
-                    let ox = icon_x + orbit_t.cos() * 6.2 * s;
-                    let oy = icon_y + orbit_t.sin() * 2.6 * s;
-                    sdf.circle(icon_x, icon_y, 2.0 * s, linear_rgba(core, 250, 1.0));
-                    sdf.circle(ox, oy, 1.55 * s, linear_rgba([255, 255, 255], 255, 1.0));
-                    if !state.runtime.reduce_motion {
-                        add.glow(ox, oy, 5.0 * s, 1.8, linear_rgba(col, 120, 1.25));
-                    }
-                }
-                "relic_soul_rivet" => {
-                    let beat = if state.runtime.reduce_motion {
-                        1.0
-                    } else {
-                        1.0 + 0.10 * (self.pulse_t * 4.0).sin().max(0.0)
-                    };
-                    let r = 6.2 * s * beat;
-                    let shield = [
-                        [icon_x, icon_y - r],
-                        [icon_x + r * 0.84, icon_y - r * 0.45],
-                        [icon_x + r * 0.72, icon_y + r * 0.48],
-                        [icon_x, icon_y + r],
-                        [icon_x - r * 0.72, icon_y + r * 0.48],
-                        [icon_x - r * 0.84, icon_y - r * 0.45],
-                    ];
-                    sdf.polyline_closed(&shield, 1.15 * s, linear_rgba(col, 245, 1.0));
-                    sdf.line(
-                        icon_x,
-                        icon_y - 3.6 * s,
-                        icon_x,
-                        icon_y + 3.6 * s,
-                        1.0 * s,
-                        linear_rgba(core, 245, 1.0),
-                    );
-                    sdf.line(
-                        icon_x - 3.0 * s,
-                        icon_y,
-                        icon_x + 3.0 * s,
-                        icon_y,
-                        1.0 * s,
-                        linear_rgba(core, 245, 1.0),
-                    );
-                    if flash > 0.0 && !state.runtime.reduce_motion {
-                        add.glow(
-                            icon_x,
-                            icon_y,
-                            (10.0 + flash * 7.0) * s,
-                            2.0,
-                            linear_rgba(col, (70.0 + flash * 110.0) as u8, 1.3),
-                        );
-                    }
-                }
-                "relic_aegis_relay" => {
-                    let r = 7.0 * s;
-                    let shield = [
-                        [icon_x, icon_y - r],
-                        [icon_x + r * 0.82, icon_y - r * 0.42],
-                        [icon_x + r * 0.7, icon_y + r * 0.48],
-                        [icon_x, icon_y + r],
-                        [icon_x - r * 0.7, icon_y + r * 0.48],
-                        [icon_x - r * 0.82, icon_y - r * 0.42],
-                    ];
-                    sdf.polyline_closed(&shield, 1.1 * s, linear_rgba(col, 245, 1.0));
-                    sdf.ring(
-                        icon_x,
-                        icon_y,
-                        3.0 * s,
-                        3.0 * s,
-                        1.0 * s,
-                        linear_rgba(core, 235, 1.0),
-                    );
-                    let orbit = if state.runtime.reduce_motion {
-                        0.0
-                    } else {
-                        self.pulse_t * 3.0
-                    };
-                    let spark_x = icon_x + orbit.cos() * 3.0 * s;
-                    let spark_y = icon_y + orbit.sin() * 2.0 * s;
-                    sdf.circle(
-                        spark_x,
-                        spark_y,
-                        1.2 * s,
-                        linear_rgba([255, 255, 255], 255, 1.0),
-                    );
-                    if !state.runtime.reduce_motion {
-                        add.glow(spark_x, spark_y, 4.8 * s, 1.9, linear_rgba(col, 115, 1.3));
-                    }
-                }
-                _ => {
-                    let shard = [
-                        [icon_x, icon_y - 7.0 * s],
-                        [icon_x + 5.4 * s, icon_y - 1.0 * s],
-                        [icon_x + 2.8 * s, icon_y + 6.6 * s],
-                        [icon_x - 3.7 * s, icon_y + 5.2 * s],
-                        [icon_x - 6.0 * s, icon_y - 2.5 * s],
-                    ];
-                    sdf.polygon(&shard, linear_rgba(col, 165, 1.0));
-                    sdf.polyline_closed(&shard, 1.05 * s, linear_rgba(core, 250, 1.0));
-                    sdf.line(
-                        icon_x - 3.5 * s,
-                        icon_y - 2.4 * s,
-                        icon_x + 3.2 * s,
-                        icon_y + 3.7 * s,
-                        0.9 * s,
-                        linear_rgba([255, 255, 255], 230, 1.0),
-                    );
-                    if !state.runtime.reduce_motion {
-                        let glint = self.pulse_t * 2.0 + idx as f32;
-                        let gx = icon_x + glint.sin() * 3.0 * s;
-                        sdf.circle(
-                            gx,
-                            icon_y - 3.0 * s,
-                            1.1 * s,
-                            linear_rgba([255, 255, 255], 255, 1.0),
-                        );
-                        add.glow(
-                            gx,
-                            icon_y - 3.0 * s,
-                            4.4 * s,
-                            1.8,
-                            linear_rgba(col, 110, 1.3),
-                        );
-                    }
                 }
             }
 
@@ -1579,23 +1440,24 @@ impl HudState {
         let bar_w = 96.0 * d;
         let value_x = panel.x + panel.w - 9.0 * d;
         let draw_bar = |sdf: &mut SdfBatch,
+                        add: &mut SdfBatch,
                         text: &mut TextBatch,
                         y: f32,
-                        label: &str,
+                        icon: crate::render::icons::IconId,
                         value: String,
                         frac: f32,
                         color: [u8; 3]| {
-            text.draw(
-                label,
-                FontId::Bold,
-                text_px(10.0),
-                panel.x + 9.0 * d,
+            crate::render::icons::draw_icon(
+                icon,
+                panel.x + 24.0 * d,
                 y + 5.5 * d,
-                AlignX::Left,
-                AlignY::Center,
-                MUTED,
-                245,
-                false,
+                9.5 * d,
+                color,
+                0.96,
+                self.pulse_t,
+                rm,
+                sdf,
+                add,
             );
             sdf.panel(
                 bar_x,
@@ -1630,9 +1492,10 @@ impl HudState {
         };
         draw_bar(
             sdf,
+            add,
             text,
             panel.y + 36.0 * d,
-            "HULL",
+            crate::render::icons::IconId::HudHull,
             format!("{}/{}", state.player.hp.max(0), state.player.max_hp),
             self.hp_anim,
             if self.hp_anim < 0.3 {
@@ -1645,9 +1508,10 @@ impl HudState {
         );
         draw_bar(
             sdf,
+            add,
             text,
             panel.y + 14.0 * d,
-            "SHLD",
+            crate::render::icons::IconId::HudShield,
             state.player.shield.to_string(),
             self.shield_anim,
             [84, 176, 232],
@@ -1655,12 +1519,23 @@ impl HudState {
 
         let hud_x = panel.x + panel.w + 12.0 * d;
         let score_room = (w - safe - hud_x - 155.0 * d).max(60.0 * d);
-        let score_title = format!("WAVE {:02}", state.wave);
+        crate::render::icons::draw_icon(
+            crate::render::icons::IconId::HudWave,
+            hud_x + 9.0 * d,
+            top - 16.0 * d,
+            8.5 * d,
+            ACCENT,
+            0.96,
+            self.pulse_t,
+            rm,
+            sdf,
+            add,
+        );
         text.draw(
-            score_title,
-            FontId::Bold,
+            format!("{:02}", state.wave),
+            FontId::Head,
             text_px(13.0),
-            hud_x,
+            hud_x + 24.0 * d,
             top - 16.0 * d,
             AlignX::Left,
             AlignY::Center,
@@ -1668,16 +1543,28 @@ impl HudState {
             255,
             true,
         );
+        crate::render::icons::draw_icon(
+            crate::render::icons::IconId::HudScore,
+            hud_x + 9.0 * d,
+            top - 39.0 * d,
+            8.5 * d,
+            GOLD,
+            0.96,
+            self.pulse_t,
+            rm,
+            sdf,
+            add,
+        );
         text.draw(
             fonts.fit_text(
-                FontId::Bold,
+                FontId::Head,
                 text_px(13.0),
-                &format!("SCORE {}", format_score_commas(state.score.score)),
-                score_room,
+                &format_score_commas(state.score.score),
+                (score_room - 24.0 * d).max(40.0 * d),
             ),
-            FontId::Bold,
+            FontId::Head,
             text_px(13.0),
-            hud_x,
+            hud_x + 24.0 * d,
             top - 39.0 * d,
             AlignX::Left,
             AlignY::Center,
@@ -1708,18 +1595,24 @@ impl HudState {
             190,
             0.0,
         );
-        sdf.circle(
+        crate::render::icons::draw_icon(
+            if state.auto_shoot {
+                crate::render::icons::IconId::HudAutoOn
+            } else {
+                crate::render::icons::IconId::HudAutoOff
+            },
             auto_rect.x + 15.0 * d,
             auto_rect.y + auto_rect.h * 0.5,
-            4.0 * d,
-            linear_rgba(auto_col, 255, 1.0),
+            8.5 * d,
+            auto_col,
+            1.0,
+            self.pulse_t,
+            rm,
+            sdf,
+            add,
         );
         text.draw(
-            if state.auto_shoot {
-                "AUTO ON"
-            } else {
-                "AUTO OFF"
-            },
+            if state.auto_shoot { "AUTO" } else { "MANUAL" },
             FontId::Bold,
             text_px(10.0),
             auto_rect.x + 28.0 * d,
@@ -1744,11 +1637,28 @@ impl HudState {
         } else {
             weapon
         };
+        crate::render::icons::draw_icon(
+            crate::render::icons::IconId::from_weapon(&state.player.current_weapon.key),
+            weapon_x + 10.0 * d,
+            auto_rect.y + auto_rect.h * 0.59,
+            10.5 * d,
+            weapon_color,
+            1.0,
+            self.pulse_t,
+            rm,
+            sdf,
+            add,
+        );
         text.draw(
-            fonts.fit_text(FontId::Bold, text_px(11.0), &weapon_label, weapon_room),
+            fonts.fit_text(
+                FontId::Bold,
+                text_px(11.0),
+                &weapon_label,
+                (weapon_room - 24.0 * d).max(32.0 * d),
+            ),
             FontId::Bold,
             text_px(11.0),
-            weapon_x,
+            weapon_x + 24.0 * d,
             auto_rect.y + auto_rect.h * 0.59,
             AlignX::Left,
             AlignY::Center,
@@ -2151,25 +2061,25 @@ impl HudState {
         let bar_h = 11.0 * s;
 
         let draw_bar = |sdf: &mut SdfBatch,
+                        add: &mut SdfBatch,
                         text: &mut TextBatch,
                         y: f32,
-                        label: &str,
+                        icon: crate::render::icons::IconId,
                         val_text: String,
                         frac: f32,
                         fill_col: [u8; 3],
-                        bg_col: [u8; 3],
-                        label_col: [u8; 3]| {
-            text.draw(
-                label,
-                FontId::Regular,
-                pt_px(9.5, s, 8.0),
-                panel.x + 11.0 * s,
+                        bg_col: [u8; 3]| {
+            crate::render::icons::draw_icon(
+                icon,
+                panel.x + 24.0 * s,
                 y + bar_h * 0.5,
-                AlignX::Left,
-                AlignY::Center,
-                label_col,
-                225,
-                false,
+                9.5 * s,
+                fill_col,
+                0.96,
+                self.pulse_t,
+                rm,
+                sdf,
+                add,
             );
             sdf.panel(
                 bar_x,
@@ -2227,25 +2137,25 @@ impl HudState {
         };
         draw_bar(
             sdf,
+            add_batch,
             text,
             panel.y + panel_h - 24.0 * s,
-            "HULL",
+            crate::render::icons::IconId::HudHull,
             format!("{}/{}", state.player.hp.max(0), state.player.max_hp),
             self.hp_anim,
             hp_col,
             [38, 42, 54],
-            MUTED,
         );
         draw_bar(
             sdf,
+            add_batch,
             text,
             panel.y + panel_h - 46.0 * s,
-            "SHIELD",
+            crate::render::icons::IconId::HudShield,
             format!("{}", state.player.shield),
             self.shield_anim,
             [84, 176, 232],
             [32, 42, 58],
-            MUTED,
         );
         // Weapon & Skin chips on bottom of health panel
         let wpn_name = state.player.current_weapon.name.to_ascii_uppercase();
@@ -2283,23 +2193,29 @@ impl HudState {
             wpn_chip.w - 12.0 * s,
             s,
         );
-        sdf.circle(
-            wpn_chip.x + 9.0 * s,
-            chip_y + chip_h * 0.5,
-            3.5 * s,
-            linear_rgba(wpn_col, 245, 1.0),
+        crate::render::icons::draw_icon(
+            crate::render::icons::IconId::from_weapon(&state.player.current_weapon.key),
+            wpn_chip.x + 12.0 * s,
+            chip_y + chip_h * 0.5 + 1.0 * s,
+            9.5 * s,
+            wpn_col,
+            1.0,
+            self.pulse_t,
+            rm,
+            sdf,
+            add_batch,
         );
         let fitted_wpn = fonts.fit_text(
             FontId::Bold,
             pt_px(9.5, s, 8.0),
             &wpn_label,
-            wpn_chip.w - 20.0 * s,
+            wpn_chip.w - 28.0 * s,
         );
         text.draw(
             fitted_wpn,
             FontId::Bold,
             pt_px(9.5, s, 8.0),
-            wpn_chip.x + 17.0 * s,
+            wpn_chip.x + 24.0 * s,
             chip_y + chip_h * 0.5,
             AlignX::Left,
             AlignY::Center,
@@ -2361,7 +2277,7 @@ impl HudState {
             3.0 * s,
         );
 
-        let wave_title = format!("WAVE {}", state.wave);
+        let wave_title = format!("{}", state.wave);
         let alive_enemies = state.enemies.iter().filter(|e| !e.is_dead).count();
         let meta_txt = if is_daily_run(state.daily_date.as_deref()) {
             format!("{} LEFT  ·  DAILY", alive_enemies)
@@ -2373,6 +2289,18 @@ impl HudState {
             )
         };
         let title_y = wave_rect.y + wave_h - 16.0 * s;
+        crate::render::icons::draw_icon(
+            crate::render::icons::IconId::HudWave,
+            w * 0.5 - 28.0 * s,
+            title_y,
+            9.5 * s,
+            ACCENT,
+            0.96,
+            self.pulse_t,
+            rm,
+            sdf,
+            add_batch,
+        );
         if contrast {
             draw_contrast_plate(
                 sdf,
@@ -2380,7 +2308,7 @@ impl HudState {
                 &wave_title,
                 FontId::Head,
                 pt_px(18.0, s, 12.0),
-                w * 0.5,
+                w * 0.5 + 10.0 * s,
                 title_y,
                 AlignX::Center,
                 s,
@@ -2390,7 +2318,7 @@ impl HudState {
             wave_title,
             FontId::Head,
             pt_px(18.0, s, 12.0),
-            w * 0.5,
+            w * 0.5 + 10.0 * s,
             title_y,
             AlignX::Center,
             AlignY::Center,
@@ -2506,17 +2434,17 @@ impl HudState {
 
         let rx = score_rect.x + score_rect.w - 12.0 * s;
         let score_str = format_score_commas(state.score.score);
-        text.draw(
-            "SCORE",
-            FontId::Regular,
-            pt_px(9.5, s, 8.0),
-            score_rect.x + 12.0 * s,
-            score_rect.y + score_h - 14.0 * s,
-            AlignX::Left,
-            AlignY::Center,
-            [214, 200, 160],
-            220,
-            false,
+        crate::render::icons::draw_icon(
+            crate::render::icons::IconId::HudScore,
+            score_rect.x + 20.0 * s,
+            score_rect.y + score_h - 22.0 * s,
+            10.5 * s,
+            GOLD,
+            0.96,
+            self.pulse_t,
+            rm,
+            sdf,
+            add_batch,
         );
         if contrast {
             draw_contrast_plate(
@@ -2544,11 +2472,23 @@ impl HudState {
             true,
         );
         if state.score.combo > 1.001 {
-            let combo_str = format!("x{:.2} COMBO", state.score.combo);
+            crate::render::icons::draw_icon(
+                crate::render::icons::IconId::HudCombo,
+                score_rect.x + 20.0 * s,
+                score_rect.y + 13.0 * s,
+                8.0 * s,
+                [255, 190, 80],
+                0.95,
+                self.pulse_t,
+                rm,
+                sdf,
+                add_batch,
+            );
+            let combo_str = format!("x{:.2}", state.score.combo);
             text.draw(
                 combo_str,
                 FontId::Bold,
-                pt_px(10.0, s, 8.5),
+                pt_px(10.5, s, 8.5),
                 rx,
                 score_rect.y + 13.0 * s,
                 AlignX::Right,
@@ -2594,11 +2534,11 @@ impl HudState {
             }
         }
 
-        // Achievement / Daily Toast under Score panel
+        // Achievement / Daily Toast under Score panel (with 3D spinning ToastUnlock chalice!)
         if let Some(toast) = &self.toasts.current {
             let ta = self.toasts.alpha(rm);
             if ta > 0.02 {
-                let tw = score_w.max(220.0 * s);
+                let tw = (score_w + 38.0 * s).max(246.0 * s);
                 let th = 48.0 * s;
                 let tx = w - margin - tw;
                 let ty = score_rect.y - 10.0 * s - th;
@@ -2614,16 +2554,25 @@ impl HudState {
                     (210.0 * ta) as u8,
                     2.5 * s,
                 );
+                crate::render::icons::draw_icon(
+                    crate::render::icons::IconId::ToastUnlock,
+                    tx + 24.0 * s,
+                    ty + th * 0.5,
+                    14.5 * s,
+                    GOLD,
+                    ta,
+                    self.pulse_t,
+                    rm,
+                    sdf,
+                    add_batch,
+                );
+                let text_x = tx + 46.0 * s;
+                let text_max_w = (tw - 54.0 * s).max(80.0 * s);
                 text.draw_hdr(
-                    fonts.fit_text(
-                        FontId::Head,
-                        pt_px(10.5, s, 8.5),
-                        &toast.title,
-                        tw - 18.0 * s,
-                    ),
+                    fonts.fit_text(FontId::Head, pt_px(10.5, s, 8.5), &toast.title, text_max_w),
                     FontId::Head,
                     pt_px(10.5, s, 8.5),
-                    tx + 10.0 * s,
+                    text_x,
                     ty + th - 15.0 * s,
                     AlignX::Left,
                     AlignY::Center,
@@ -2636,11 +2585,11 @@ impl HudState {
                         FontId::Regular,
                         pt_px(9.5, s, 8.0),
                         &toast.subtitle,
-                        tw - 18.0 * s,
+                        text_max_w,
                     ),
                     FontId::Regular,
                     pt_px(9.5, s, 8.0),
-                    tx + 10.0 * s,
+                    text_x,
                     ty + 14.0 * s,
                     AlignX::Left,
                     AlignY::Center,
@@ -2688,24 +2637,39 @@ impl HudState {
                 3.0 * s,
             );
 
-            let compact = bw < 270.0 * s;
-            let mut title = boss_title(&boss.behavior);
-            if boss.ai.rage && !compact {
-                title.push_str("  [ENRAGED]");
-            }
-            let title_px = pt_px(10.5, s, 8.5);
-            let title_width = if compact {
-                bw - 90.0 * s
-            } else {
-                bw - 144.0 * s
+            let (persona_icon, persona_color) = match boss.ai.persona {
+                BossPersona::Aggressive => {
+                    (crate::render::icons::IconId::BossAggro, [255, 150, 125])
+                }
+                BossPersona::Cautious => {
+                    (crate::render::icons::IconId::BossCautious, [135, 205, 255])
+                }
+                BossPersona::Trickster => {
+                    (crate::render::icons::IconId::BossTrickster, [210, 155, 255])
+                }
             };
+            crate::render::icons::draw_icon(
+                persona_icon,
+                frame_rect.x + 15.0 * s,
+                by + bh + 12.0 * s,
+                8.5 * s,
+                persona_color,
+                0.98,
+                self.pulse_t,
+                rm,
+                sdf,
+                add_batch,
+            );
+            let title = boss_title(&boss.behavior);
+            let title_px = pt_px(10.5, s, 8.5);
+            let title_width = (bw - 88.0 * s).max(48.0 * s);
             text.draw(
-                fonts.fit_text(FontId::Head, title_px, &title, title_width.max(48.0 * s)),
+                fonts.fit_text(FontId::Head, title_px, &title, title_width),
                 FontId::Head,
                 title_px,
-                bx + bw * 0.5,
+                frame_rect.x + 28.0 * s,
                 by + bh + 12.0 * s,
-                AlignX::Center,
+                AlignX::Left,
                 AlignY::Center,
                 if boss.ai.rage {
                     [255, 130, 100]
@@ -2715,49 +2679,48 @@ impl HudState {
                 250,
                 true,
             );
-            let phase_label = match (compact, self.boss_phase) {
-                (true, 0) => "PHASE I",
-                (true, 1) => "PHASE II",
-                (true, _) => "PHASE III",
-                (false, 0) => "PHASE I / III",
-                (false, 1) => "PHASE II / III",
-                (false, _) => "PHASE III / III",
-            };
-            text.draw(
-                phase_label,
-                FontId::Bold,
-                pt_px(8.0, s, 7.0),
-                frame_rect.x + 8.0 * s,
-                by + bh + 12.0 * s,
-                AlignX::Left,
-                AlignY::Center,
-                if self.boss_phase >= 2 {
-                    [255, 160, 125]
-                } else {
-                    [208, 176, 202]
-                },
-                225,
-                false,
-            );
-            if !compact {
-                let (persona_label, persona_color) = match boss.ai.persona {
-                    BossPersona::Aggressive => ("AGGRESSIVE", [255, 150, 125]),
-                    BossPersona::Cautious => ("CAUTIOUS", [135, 205, 255]),
-                    BossPersona::Trickster => ("TRICKSTER", [210, 155, 255]),
-                };
-                text.draw(
-                    persona_label,
-                    FontId::Bold,
-                    pt_px(7.5, s, 6.5),
-                    frame_rect.x + frame_rect.w - 8.0 * s,
-                    by + bh + 12.0 * s,
-                    AlignX::Right,
-                    AlignY::Center,
-                    persona_color,
-                    225,
-                    false,
+            // 3 compact phase pips + enraged warning glyph (replaces verbose "PHASE II / III [ENRAGED]")
+            let pip_end_x =
+                frame_rect.x + frame_rect.w - if boss.ai.rage { 26.0 * s } else { 10.0 * s };
+            for phase in 0..3 {
+                let active_pip = phase <= self.boss_phase as usize;
+                let px = pip_end_x - (2 - phase) as f32 * 14.0 * s - 10.0 * s;
+                sdf.panel(
+                    px,
+                    by + bh + 9.5 * s,
+                    10.5 * s,
+                    4.5 * s,
+                    2.2 * s,
+                    linear_rgba(
+                        if active_pip {
+                            if boss.ai.rage {
+                                [255, 105, 85]
+                            } else {
+                                [255, 145, 185]
+                            }
+                        } else {
+                            [45, 52, 72]
+                        },
+                        240,
+                        1.0,
+                    ),
                 );
             }
+            if boss.ai.rage {
+                crate::render::icons::draw_icon(
+                    crate::render::icons::IconId::BossEnraged,
+                    frame_rect.x + frame_rect.w - 14.0 * s,
+                    by + bh + 12.0 * s,
+                    8.5 * s,
+                    [255, 85, 70],
+                    0.98,
+                    self.pulse_t,
+                    rm,
+                    sdf,
+                    add_batch,
+                );
+            }
+            let compact = bw < 270.0 * s;
             if bw >= 170.0 * s {
                 if let Some(action_label) = boss_action_label(boss) {
                     let row_y = by + bh + 12.0 * s;
@@ -3277,6 +3240,7 @@ fn draw_ability_cluster(
         };
         draw_ability_icon(
             sdf,
+            add,
             center,
             11.0 * scale,
             icon_color,
@@ -3284,12 +3248,14 @@ fn draw_ability_cluster(
             ultra_variant,
             hold_tier,
             infinite_boost,
+            pulse_t,
+            reduce_motion,
         );
 
         let value = match kind {
-            1 if infinite_boost => "∞".to_string(),
+            1 if infinite_boost => String::new(),
             1 if boost_energy <= 0.12 => {
-                format!("LOW {}%", (boost_energy * 100.0).round() as i32)
+                format!("{}%", (boost_energy * 100.0).round() as i32)
             }
             1 => format!("{}%", (boost_energy * 100.0).round() as i32),
             2 if holding && hold_tier == 4 => "CATACLYSM".to_string(),
@@ -3338,6 +3304,7 @@ fn draw_ability_cluster(
 #[allow(clippy::too_many_arguments)]
 fn draw_ability_icon(
     sdf: &mut SdfBatch,
+    add: &mut SdfBatch,
     center: [f32; 2],
     size: f32,
     color: [u8; 3],
@@ -3345,178 +3312,41 @@ fn draw_ability_icon(
     variant: usize,
     hold_tier: i32,
     infinite_boost: bool,
+    time: f32,
+    reduce_motion: bool,
 ) {
-    let x = center[0];
-    let y = center[1] + size * 0.25;
-    let line = 1.6 * (size / 11.0).max(0.75);
-    if kind == 0 {
-        for lane in [-1.0, 0.0, 1.0] {
-            let yy = y + lane * size * 0.34;
-            sdf.line(
-                x - size * 0.70,
-                yy,
-                x - size * 0.08,
-                yy,
-                line,
-                linear_rgba(color, 245, 1.0),
-            );
-        }
-        sdf.line(
-            x - size * 0.18,
-            y - size * 0.60,
-            x + size * 0.58,
-            y,
-            line,
-            linear_rgba(color, 245, 1.0),
-        );
-        sdf.line(
-            x + size * 0.58,
-            y,
-            x - size * 0.18,
-            y + size * 0.60,
-            line,
-            linear_rgba(color, 245, 1.0),
-        );
+    let icon_id = if kind == 0 {
+        crate::render::icons::IconId::AbDash
     } else if kind == 1 {
         if infinite_boost {
-            let loop_points = [
-                [x - size * 0.72, y],
-                [x - size * 0.35, y + size * 0.52],
-                [x, y],
-                [x + size * 0.35, y - size * 0.52],
-                [x + size * 0.72, y],
-            ];
-            let reverse_points = [
-                [x - size * 0.72, y],
-                [x - size * 0.35, y - size * 0.52],
-                [x, y],
-                [x + size * 0.35, y + size * 0.52],
-                [x + size * 0.72, y],
-            ];
-            for points in [&loop_points, &reverse_points] {
-                for segment in points.windows(2) {
-                    sdf.line(
-                        segment[0][0],
-                        segment[0][1],
-                        segment[1][0],
-                        segment[1][1],
-                        line,
-                        linear_rgba(color, 245, 1.0),
-                    );
-                }
-            }
+            crate::render::icons::IconId::AbBoostInf
         } else {
-            let points = [
-                [x + size * 0.18, y + size * 0.72],
-                [x - size * 0.42, y - size * 0.05],
-                [x - size * 0.04, y - size * 0.05],
-                [x - size * 0.20, y - size * 0.72],
-                [x + size * 0.48, y + size * 0.16],
-                [x + size * 0.10, y + size * 0.16],
-            ];
-            for segment in points.windows(2) {
-                sdf.line(
-                    segment[0][0],
-                    segment[0][1],
-                    segment[1][0],
-                    segment[1][1],
-                    line,
-                    linear_rgba(color, 245, 1.0),
-                );
-            }
+            crate::render::icons::IconId::AbBoost
         }
     } else if hold_tier == 3 {
-        for row in [-0.35, 0.35] {
-            let yy = y + size * row;
-            let points = [
-                [x - size * 0.72, yy],
-                [x - size * 0.36, yy + size * 0.22],
-                [x, yy],
-                [x + size * 0.36, yy + size * 0.22],
-                [x + size * 0.72, yy],
-            ];
-            for segment in points.windows(2) {
-                sdf.line(
-                    segment[0][0],
-                    segment[0][1],
-                    segment[1][0],
-                    segment[1][1],
-                    line,
-                    linear_rgba(color, 245, 1.0),
-                );
-            }
-        }
+        crate::render::icons::IconId::AbUltraWave
     } else if hold_tier == 4 {
-        for (dx, dy) in [
-            (-0.7, 0.0),
-            (0.7, 0.0),
-            (0.0, -0.7),
-            (0.0, 0.7),
-            (-0.5, -0.5),
-            (0.5, 0.5),
-            (-0.5, 0.5),
-            (0.5, -0.5),
-        ] {
-            sdf.line(
-                x + dx * size * 0.25,
-                y + dy * size * 0.25,
-                x + dx * size * 0.78,
-                y + dy * size * 0.78,
-                line,
-                linear_rgba(color, 245, 1.0),
-            );
-        }
-        sdf.circle(x, y, size * 0.15, linear_rgba(color, 245, 1.0));
+        crate::render::icons::IconId::AbUltraCataclysm
     } else if variant == 0 {
-        sdf.line(
-            x - size * 0.72,
-            y - size * 0.42,
-            x + size * 0.72,
-            y + size * 0.42,
-            line,
-            linear_rgba(color, 245, 1.0),
-        );
-        sdf.line(
-            x - size * 0.15,
-            y - size * 0.65,
-            x + size * 0.72,
-            y + size * 0.22,
-            line * 0.8,
-            linear_rgba(color, 210, 1.0),
-        );
+        crate::render::icons::IconId::AbUltraBeam
     } else if variant == 1 {
-        for angle in [-0.48, 0.0, 0.48] {
-            let end_y = y + angle * size;
-            sdf.line(
-                x - size * 0.72,
-                y,
-                x + size * 0.72,
-                end_y,
-                line,
-                linear_rgba(color, 245, 1.0),
-            );
-        }
+        crate::render::icons::IconId::AbUltraTri
     } else {
-        sdf.circle(x, y, size * 0.18, linear_rgba(color, 245, 1.0));
-        sdf.arc(
-            x,
-            y,
-            size * 0.46,
-            line,
-            -0.8,
-            1.6,
-            linear_rgba(color, 245, 1.0),
-        );
-        sdf.arc(
-            x,
-            y,
-            size * 0.72,
-            line,
-            2.35,
-            1.6,
-            linear_rgba(color, 215, 1.0),
-        );
-    }
+        crate::render::icons::IconId::AbUltraShock
+    };
+    let y = center[1] + size * 0.22;
+    crate::render::icons::draw_icon(
+        icon_id,
+        center[0],
+        y,
+        size * 0.96,
+        color,
+        0.98,
+        time,
+        reduce_motion,
+        sdf,
+        add,
+    );
 }
 
 fn boss_action_label(boss: &crate::sim::enemy::Enemy) -> Option<&'static str> {

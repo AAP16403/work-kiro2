@@ -228,18 +228,24 @@ fn prediction_ignores_dash_spike() {
             intent_vel: Vec2::new(0.0, speed),
             ..full_screen_perception(Vec2::new(240.0, 0.0))
         };
-        let aim_fast = predict_target(
-            Vec2::ZERO,
-            200.0,
-            &mut shooter,
-            &p_fast,
-            &skill,
-            dt,
-            760.0,
-            MAP_CIRCLE,
-            &mut rng,
-            0.0,
-        );
+        // The aim ramps over 0.12 s of enemy time after a retarget, so let it settle
+        // (12 ticks at 1/60 s) before checking the converged lead.
+        let mut aim_fast = Vec2::ZERO;
+        for _ in 0..12 {
+            shooter.ai.retarget_left = 0.0;
+            aim_fast = predict_target(
+                Vec2::ZERO,
+                200.0,
+                &mut shooter,
+                &p_fast,
+                &skill,
+                dt,
+                760.0,
+                MAP_CIRCLE,
+                &mut rng,
+                0.0,
+            );
+        }
         assert!(aim_fast.x.is_finite() && aim_fast.y.is_finite());
         assert!(
             aim_fast.y > 0.0,

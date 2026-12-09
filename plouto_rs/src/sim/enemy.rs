@@ -232,6 +232,12 @@ pub struct EnemyAi {
     pub heading: Vec2,
     pub accel_vec: Vec2,
     pub last_seen_intent: Vec2,
+    /// Intent shown before the latest snapshot, and the enemy seconds left in the ramp from it
+    /// to `last_seen_intent` (aim steps ease instead of jumping). `aim_intent_ready` stays false
+    /// until the first snapshot, which is taken without a ramp.
+    pub aim_intent_prev: Vec2,
+    pub aim_intent_blend_t: f32,
+    pub aim_intent_ready: bool,
     pub retarget_left: f32,
     pub aimed_at_t: f32,
     pub director_granted: bool,
@@ -243,6 +249,9 @@ pub struct EnemyAi {
     pub sub_state: EnemySubState,
     pub state_timer: Option<f32>,
     pub sub_timer: f32,
+    /// Full length of the active windup in the same remaining-time units as `sub_timer`,
+    /// so `attack_phase()` fractions start at 0 for every volley, including follow-up shots.
+    pub windup_span: f32,
 
     // Chaser lunge
     pub lunge_cd: Option<f32>,
@@ -250,6 +259,12 @@ pub struct EnemyAi {
     pub lunge_windup: f32,
     pub lunge_dir: Vec2,
     pub orbit_sign: Option<f32>,
+    /// Orbit flip ramp: tangential weight multiplier in [0, 1]; `orbit_flip_pending` means the
+    /// weight is easing to zero before `orbit_sign` swaps and eases back in.
+    pub orbit_gain: f32,
+    pub orbit_flip_pending: bool,
+    /// Enemy seconds left in the post-lunge pursuit ease-in (0 = none).
+    pub post_lunge_t: f32,
 
     // Charger / Flyer / Brute dash & charge
     pub charger_dashing: bool,
@@ -330,6 +345,9 @@ impl Default for EnemyAi {
             heading: Vec2::new(1.0, 0.0),
             accel_vec: Vec2::ZERO,
             last_seen_intent: Vec2::ZERO,
+            aim_intent_prev: Vec2::ZERO,
+            aim_intent_blend_t: 0.0,
+            aim_intent_ready: false,
             retarget_left: 0.0,
             aimed_at_t: 0.0,
             director_granted: false,
@@ -338,11 +356,15 @@ impl Default for EnemyAi {
             sub_state: EnemySubState::None,
             state_timer: None,
             sub_timer: 0.0,
+            windup_span: 1.0,
             lunge_cd: None,
             lunge_t: 0.0,
             lunge_windup: 0.0,
             lunge_dir: Vec2::new(1.0, 0.0),
             orbit_sign: None,
+            orbit_gain: 1.0,
+            orbit_flip_pending: false,
+            post_lunge_t: 0.0,
             charger_dashing: false,
             charge_target: Vec2::ZERO,
             charge_dir: Vec2::new(1.0, 0.0),
@@ -482,7 +504,7 @@ impl Enemy {
             },
             EnemyRole::Ranged => match self.ai.sub_state {
                 EnemySubState::RangedWindup => AttackPhase::Windup {
-                    frac: (1.0 - self.ai.sub_timer / 0.34).clamp(0.0, 1.0),
+                    frac: (1.0 - self.ai.sub_timer / self.ai.windup_span.max(1e-3)).clamp(0.0, 1.0),
                 },
                 _ => AttackPhase::Idle,
             },
@@ -494,7 +516,7 @@ impl Enemy {
             },
             EnemyRole::Engineer => match self.ai.sub_state {
                 EnemySubState::EngineerWindup => AttackPhase::Windup {
-                    frac: (1.0 - self.ai.sub_timer / 0.54).clamp(0.0, 1.0),
+                    frac: (1.0 - self.ai.sub_timer / self.ai.windup_span.max(1e-3)).clamp(0.0, 1.0),
                 },
                 _ => AttackPhase::Idle,
             },
@@ -506,7 +528,7 @@ impl Enemy {
             },
             EnemyRole::Tank => match self.ai.sub_state {
                 EnemySubState::TankWindup => AttackPhase::Windup {
-                    frac: (1.0 - self.ai.sub_timer / 0.48).clamp(0.0, 1.0),
+                    frac: (1.0 - self.ai.sub_timer / self.ai.windup_span.max(1e-3)).clamp(0.0, 1.0),
                 },
                 _ => AttackPhase::Idle,
             },

@@ -3,11 +3,9 @@ use std::f32::consts::TAU;
 use rayon::prelude::*;
 
 use crate::sim::ai_skill::AiSkill;
-use crate::sim::config::{
-    CROSS_ARM_RATIO, DONUT_INNER_RATIO, MAP_CROSS, MAP_DONUT, PARALLEL_MIN_ENEMIES,
-};
+use crate::sim::config::{CROSS_ARM_RATIO, MAP_CROSS, MAP_DONUT, PARALLEL_MIN_ENEMIES};
 use crate::sim::enemy::{Enemy, EnemyRole, EnemySubState};
-use crate::sim::math::{clamp_entity_to_map, perp, Vec2};
+use crate::sim::math::{clamp_entity_to_map, donut_pit_radius, perp, Vec2};
 use crate::sim::steer::safe_dir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +216,19 @@ pub fn kinematics_for_role(role: EnemyRole) -> Kinematics {
     }
 }
 
+/// Closest approach of the segment a->b to the origin (the Donut pit centre).
+#[inline]
+fn segment_origin_clearance(a: Vec2, b: Vec2) -> f32 {
+    let seg = b - a;
+    let seg_len2 = seg.length_squared();
+    let t = if seg_len2 <= 1e-6 {
+        0.0
+    } else {
+        ((-a).dot(seg) / seg_len2).clamp(0.0, 1.0)
+    };
+    (a + seg * t).length()
+}
+
 /// Arena-aware waypoint routing for Donut (pit tangent) and Cross (arm hub).
 pub fn route_point(
     from: Vec2,
@@ -229,7 +240,8 @@ pub fn route_point(
 ) -> Vec2 {
     match map_type {
         MAP_DONUT => {
-            let pit_r = room_radius * DONUT_INNER_RATIO + pad + 8.0;
+            // Same pit radius as wall clamping and steering (shared helper, no extra margin).
+            let pit_r = donut_pit_radius(room_radius, pad);
             let seg = to - from;
             let seg_len2 = seg.length_squared();
             if seg_len2 <= 1e-6 {
@@ -254,9 +266,45 @@ pub fn route_point(
                 -1.0
             };
             let from_dir = safe_dir(from, Vec2::new(1.0, 0.0));
-            let tangent = perp(from_dir) * sign;
-            let mid_dir = safe_dir(from_dir + tangent * 0.9, tangent);
-            clamp_entity_to_map(mid_dir * (pit_r + 22.0), room_radius, pad, map_type)
+            // Waypoint on the pit ring (pit_r + 22), rotated from the enemy's bearing by
+            // `side * offset`. Both legs (from -> waypoint and waypoint -> to) must clear the
+            // pit, so the first leg is checked as well as the second.
+            let ring_wp = |side: f32, offset: f32| {
+                let (s, c) = (side * offset).sin_cos();
+                let dir = Vec2::new(
+                    from_dir.x * c - from_dir.y * s,
+                    from_dir.x * s + from_dir.y * c,
+                );
+                clamp_entity_to_map(dir * (pit_r + 22.0), room_radius, pad, map_type)
+            };
+            // Deterministic search over both sides and increasing angular offsets (0 = radial).
+            // The first leg (from -> waypoint) is what the enemy actually steps along this tick,
+            // so it must clear the pit. The second leg is re-planned next tick, so a candidate
+            // whose second leg also clears is preferred, but not required.
+            const OFFSETS: [f32; 9] = [0.0, 0.15, 0.4, 0.7, 1.0, 1.4, 1.8, 2.2, 2.6];
+            let mut best: Option<Vec2> = None;
+            let mut best_second = f32::MIN;
+            for side in [sign, -sign] {
+                for offset in OFFSETS {
+                    let wp = ring_wp(side, offset);
+                    if segment_origin_clearance(from, wp) < pit_r {
+                        continue;
+                    }
+                    let second = segment_origin_clearance(wp, to);
+                    if second >= pit_r {
+                        return wp;
+                    }
+                    if second > best_second {
+                        best_second = second;
+                        best = Some(wp);
+                    }
+                }
+            }
+            // No candidate has a clear first leg (the enemy is deep against the pit): head
+            // straight out and let the next tick re-plan.
+            best.unwrap_or_else(|| {
+                clamp_entity_to_map(from_dir * (pit_r + 40.0), room_radius, pad, map_type)
+            })
         }
         MAP_CROSS => {
             let w = (room_radius * CROSS_ARM_RATIO - pad).max(room_radius * 0.25);
@@ -265,8 +313,10 @@ pub fn route_point(
             let to_vert_arm = to.y.abs() > w;
             let to_horiz_arm = to.x.abs() > w;
             if (in_vert_arm && to_horiz_arm) || (in_horiz_arm && to_vert_arm) {
+                // Leave the current arm through the hub-square point nearest the enemy, so the
+                // first leg stays inside the hub. Re-planned each tick, so the next tick goes direct.
                 let hub_r = (w * 0.6).max(16.0);
-                Vec2::new(to.x.clamp(-hub_r, hub_r), to.y.clamp(-hub_r, hub_r))
+                Vec2::new(from.x.clamp(-hub_r, hub_r), from.y.clamp(-hub_r, hub_r))
             } else {
                 to
             }
@@ -567,7 +617,9 @@ pub fn integrate_batch(
                     if kin.arrive_slow_r > 1e-3 {
                         let d = (tgt - s.pos).length();
                         if d < kin.arrive_slow_r {
-                            (d / kin.arrive_slow_r).clamp(0.18, 1.0)
+                            // Smoothstep ramp from the 0.18 floor at the target up to full speed at arrive_slow_r.
+                            let u = (d / kin.arrive_slow_r).clamp(0.0, 1.0);
+                            0.18 + 0.82 * (u * u * (3.0 - 2.0 * u))
                         } else {
                             1.0
                         }
@@ -790,6 +842,7 @@ pub fn resolve_enemy_body_overlaps(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::config::DONUT_INNER_RATIO;
 
     #[test]
     fn route_point_avoids_donut_pit_and_cross_corners() {

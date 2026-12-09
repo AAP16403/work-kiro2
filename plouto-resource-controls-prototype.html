@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PLOUTO · Resource control study</title>
+<title>PLOUTO · Control and Tactics Studio</title>
 <style id="host-tokens"></style>
 <style>
 :root{color-scheme:dark;--arena:rgb(5,10,17);--panel:rgb(10,19,29);--panel-2:rgb(13,25,37);--line:var(--host-line,rgba(128,177,198,.19));--text:var(--host-fg,rgb(231,242,249));--muted:var(--host-muted,rgb(128,153,169));--soft:rgb(69,94,110);--dash:rgb(105,218,252);--boost:rgb(255,145,45);--ultra:rgb(255,230,170);--beam:rgb(255,230,170);--tri:rgb(255,112,150);--shock:rgb(188,152,255);--tier3:rgb(105,244,255);--tier4:rgb(255,212,95);--danger:rgb(255,106,125);--good:rgb(107,231,181);--radius:14px}
@@ -149,13 +149,103 @@ h1{font-size:24px;line-height:1.15;letter-spacing:-.025em;margin:0 0 8px;font-we
 @media(max-width:820px){.page{padding:22px 16px 28px}.preview-grid{grid-template-columns:1fr}.desktop-stage,.touch-stage{min-height:190px}.control-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){.page{padding:18px 12px 24px}.desktop-rail{grid-template-columns:1fr 1fr}.ultra-chip{grid-column:1/-1;justify-content:center}.desktop-stage{padding:12px}.touch-button{width:63px;height:63px}.touch-boost-ring{width:59px;height:59px}.control-grid{grid-template-columns:1fr 1fr}.control-grid .wide{grid-column:1/-1}.signal-map{grid-template-columns:1fr}.intro{font-size:13px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+
+.view-tabs{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:18px 0 20px;padding-bottom:14px;border-bottom:1px solid var(--line)}
+.view-tabs .button[aria-pressed=true]{color:var(--dash);border-color:rgba(105,218,252,.52);background:rgba(105,218,252,.1)}
+.view-hint{color:var(--muted);font-size:11px;margin-left:4px}
+#resource-study[hidden],#enemy-sketch[hidden]{display:none!important}
+.study-title{font-size:16px;margin:8px 0 4px;font-weight:650}.study-summary{font-size:12px;color:var(--muted);margin:0 0 14px}
+#enemy-sketch{--ink:var(--dash);color:var(--text)}
+.sketch-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;margin:4px 0 16px}
+.sketch-heading h2{font-size:18px;line-height:1.2;margin:0 0 5px}
+.sketch-heading p{color:var(--muted);margin:0;max-width:720px}
+.sketch-meta{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:12px 0}
+.sketch-meta label{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:11px}
+.sketch-meta input{width:min(360px,70vw);border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text);padding:7px 9px}
+.sketch-toolbar{border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:11px 0}
+.sketch-tool-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.sketch-tool-row+.sketch-tool-row{margin-top:9px}
+.sketch-tool-label{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-right:3px}
+.sketch-btn{border:1px solid var(--line);background:var(--panel-2);color:var(--muted);border-radius:7px;padding:6px 9px;font-size:11px;cursor:pointer}
+.sketch-btn:hover{border-color:rgba(105,218,252,.5);color:var(--text)}
+.sketch-btn[aria-pressed=true]{color:var(--text);border-color:rgba(105,218,252,.55);background:rgba(105,218,252,.1)}
+.sketch-ink{width:22px;height:22px;border-radius:50%;border:1px solid var(--line);background:var(--swatch);cursor:pointer;padding:0}
+.sketch-ink[aria-pressed=true]{outline:2px solid var(--text);outline-offset:2px}
+.sketch-layout{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:12px;align-items:start;margin-top:14px}
+.sketch-stage,.sketch-inspector{background:var(--panel);border:1px solid var(--line);border-radius:10px;min-width:0}
+.sketch-stage{overflow:hidden}
+.sketch-stage-head{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 11px;border-bottom:1px solid var(--line);color:var(--muted);font-size:10px}
+.sketch-svg-wrap{width:100%;aspect-ratio:1.6;min-height:300px}
+#sketch-svg{display:block;width:100%;height:100%;background:var(--arena);touch-action:none;cursor:crosshair;outline:none}
+#sketch-svg:focus-visible{outline:2px solid var(--dash);outline-offset:-2px}
+.sketch-inspector{padding:13px}
+.sketch-inspector h3{font-size:12px;margin:0 0 9px}
+.sketch-inspector p{font-size:11px;line-height:1.5;color:var(--muted);margin:0 0 10px}
+.sketch-inspector label{display:grid;gap:5px;font-size:10px;color:var(--muted);margin:9px 0}
+.sketch-inspector input[type=text],.sketch-inspector textarea{width:100%;border:1px solid var(--line);border-radius:7px;background:var(--panel-2);color:var(--text);padding:7px;font:inherit}
+.sketch-inspector textarea{min-height:100px;resize:vertical;line-height:1.45}
+.sketch-inspector input[type=range]{width:100%;accent-color:var(--dash)}
+.sketch-inspector-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.sketch-export{display:flex;gap:7px;flex-wrap:wrap;margin-top:14px}
+.sketch-export .button{font-size:11px;padding:6px 9px}
+.sketch-footer{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--soft);font-size:10px;margin-top:11px}
+.sketch-marker-label{font:11px Inter,ui-sans-serif,system-ui,sans-serif;paint-order:stroke;stroke:var(--arena);stroke-width:3px;stroke-linejoin:round}
+@media(max-width:850px){.sketch-layout{grid-template-columns:1fr}.sketch-inspector{order:2}}
+@media(max-width:520px){.sketch-svg-wrap{min-height:260px}.sketch-stage-head{font-size:9px}.sketch-heading h2{font-size:16px}}
+
+.engine-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;margin:4px 0 14px}
+.engine-heading h2{font-size:18px;line-height:1.2;margin:0 0 5px}.engine-heading p{color:var(--muted);margin:0;max-width:740px}
+.engine-projectbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:10px 0}
+.engine-project-name{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:11px}.engine-project-name input{width:min(290px,55vw);border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text);padding:7px 9px}
+.engine-project-actions{display:flex;gap:6px;flex-wrap:wrap}.engine-project-actions .button,.engine-exports .button{font-size:10px;padding:6px 8px}
+#engine-save-status{font-size:10px;color:var(--soft);margin-left:auto}.engine-toolbar{padding:10px 0;border-bottom:1px solid var(--line)}
+.engine-toolbar-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap}.engine-toolbar-row+.engine-toolbar-row{margin-top:9px}
+.engine-label{font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-right:2px;white-space:nowrap}
+.engine-button-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.engine-btn{border:1px solid var(--line);background:var(--panel-2);color:var(--muted);border-radius:7px;padding:6px 8px;font-size:10px;cursor:pointer}
+.engine-btn:hover{border-color:rgba(105,218,252,.5);color:var(--text)}.engine-btn[aria-pressed=true]{color:var(--text);border-color:rgba(105,218,252,.55);background:rgba(105,218,252,.1)}
+#engine-role{border:1px solid var(--line);border-radius:7px;background:var(--panel-2);color:var(--text);padding:6px;font-size:10px}
+.engine-color-label{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:10px}.engine-color-label input{width:30px;height:26px;border:0;padding:0;background:transparent;cursor:pointer}
+.engine-hint{font-size:10px;color:var(--soft)}.engine-roster-wrap{display:flex;gap:8px;align-items:flex-start;padding:10px 0 0}
+.engine-roster{display:flex;gap:5px;flex-wrap:wrap}.engine-actor-chip{border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--muted);padding:5px 9px;font-size:10px;cursor:pointer}
+.engine-actor-chip[aria-pressed=true]{border-color:var(--dash);color:var(--text);background:rgba(105,218,252,.1)}
+.engine-layout{display:grid;grid-template-columns:minmax(0,1fr) 285px;gap:12px;align-items:start;margin-top:10px}
+.engine-main{min-width:0}.engine-stage,.engine-inspector,.engine-track-panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;min-width:0}
+.engine-stage{overflow:hidden}.engine-stage-head{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 11px;border-bottom:1px solid var(--line);color:var(--muted);font-size:10px}
+.engine-stage-head strong{color:var(--text);font-size:11px}.engine-svg-wrap{width:100%;aspect-ratio:1.6;min-height:300px}
+#engine-canvas{display:block;width:100%;height:100%;background:var(--arena);touch-action:none;cursor:crosshair;outline:none}
+#engine-canvas:focus-visible{outline:2px solid var(--dash);outline-offset:-2px}
+.engine-inspector{padding:13px;position:sticky;top:10px}.engine-inspector h3{font-size:12px;margin:0 0 8px}
+.engine-inspector p{font-size:10px;line-height:1.5;color:var(--muted);margin:0 0 10px}
+.engine-inspector label{display:grid;gap:4px;font-size:10px;color:var(--muted);margin:8px 0}
+.engine-inspector input[type=text],.engine-inspector input[type=number],.engine-inspector select,.engine-inspector textarea{width:100%;border:1px solid var(--line);border-radius:6px;background:var(--panel-2);color:var(--text);padding:6px;font:inherit}
+.engine-inspector textarea{min-height:90px;resize:vertical;line-height:1.45}.engine-inspector input[type=color]{width:38px;height:26px;padding:0;border:0;background:transparent}
+.engine-field-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}.engine-inspector .engine-field-grid label{margin:5px 0}
+.engine-inspector-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}.engine-inspector-actions .button{font-size:10px;padding:6px 8px}
+.engine-waypoints{max-height:220px;overflow:auto;border-top:1px solid var(--line);margin-top:8px;padding-top:5px}
+.engine-waypoint{display:grid;grid-template-columns:26px 1fr 1fr 22px;gap:4px;align-items:center;margin:4px 0;color:var(--soft);font-size:9px}
+.engine-waypoint input{min-width:0!important;padding:5px!important}.engine-waypoint button{border:0;background:transparent;color:var(--muted);cursor:pointer;font-size:14px}
+.engine-playback{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 2px;color:var(--soft);font-size:10px}
+.engine-time-label{display:flex;align-items:center;gap:7px;color:var(--muted)}.engine-time-label input{width:min(250px,35vw);accent-color:var(--dash)}
+.engine-track-panel{padding:9px 10px}.engine-track-heading{display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap}.engine-track-heading h3{font-size:11px;margin:0}.engine-track-heading span{font-size:9px;color:var(--soft)}
+.engine-tracks{display:grid;gap:5px;margin-top:8px}.engine-track{display:grid;grid-template-columns:minmax(100px,1fr) 95px 75px 72px;gap:6px;align-items:center;width:100%;text-align:left;background:var(--panel-2);border:1px solid var(--line);border-radius:6px;color:var(--muted);padding:6px 8px;font-size:9px;cursor:pointer}
+.engine-track[aria-pressed=true]{border-color:var(--dash);color:var(--text)}.engine-track-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.engine-exports{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.engine-footer{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;color:var(--soft);font-size:9px;margin-top:10px}
+.engine-svg-label{font:11px Inter,ui-sans-serif,system-ui,sans-serif;paint-order:stroke;stroke:var(--arena);stroke-width:3px;stroke-linejoin:round;pointer-events:none}
+.engine-route-handle{fill:var(--panel);stroke:var(--dash);stroke-width:2;cursor:move}.engine-route-handle:hover{fill:var(--dash)}
+.engine-actor-shape{stroke:var(--arena);stroke-width:2}.engine-selected-ring{fill:none;stroke:var(--dash);stroke-width:1.5;stroke-dasharray:3 3}
+.engine-note-box{fill:var(--panel-2);stroke-width:1.3}.engine-preview-dot{stroke:var(--text);stroke-width:2}
+@media(max-width:900px){.engine-layout{grid-template-columns:1fr}.engine-inspector{position:static;order:2}.engine-svg-wrap{min-height:260px}}
+@media(max-width:520px){.engine-project-name{width:100%;justify-content:space-between}.engine-project-name input{flex:1}.engine-project-actions{width:100%}.engine-roster-wrap{display:block}.engine-roster{margin-top:6px}.engine-svg-wrap{min-height:230px}.engine-track{grid-template-columns:minmax(80px,1fr) 68px 64px 56px;font-size:8px}.engine-playback{gap:7px}}
 </style>
 </head>
 <body>
 <main class="page">
-  <div class="topline"><span class="signal"></span> PLOUTO · CONTROL SIGNAL STUDY</div>
-  <h1>Dash, Boost, Ultra</h1>
-  <p class="intro">A compact resource language: pips show stored actions, the main ring shows cooldown, and a separate outer cue previews the held Ultra tier. Adjust the state below to compare how each signal reads at desktop and touch sizes.</p>
+  <div class="topline"><span class="signal"></span> PLOUTO · CONTROL + TACTICS STUDIO</div>
+  <h1>Combat planning studio</h1>
+  <p class="intro">Compare combat resource signals or build a multi-actor encounter: draw routes, edit timing, preview movement, and attach notes. These plans stay separate from live gameplay.</p>
+  <nav class="view-tabs" aria-label="Planning studies"><button class="button primary" id="view-resources" type="button" aria-pressed="true">Resource signals</button><button class="button" id="view-sketch" type="button" aria-pressed="false">Encounter editor</button><span class="view-hint">Switch between the HUD study and the full encounter editor.</span></nav>
+  <div id="resource-study"><h2 class="study-title">Dash, Boost, Ultra</h2><p class="study-summary">Compare how charge pips, cooldown rings, and held Ultra tiers read at desktop and touch sizes.</p>
 
   <div class="top-actions">
     <button class="button primary" id="play-cycle" type="button" aria-pressed="false">Play recharge cycle</button>
@@ -246,6 +336,72 @@ h1{font-size:24px;line-height:1.15;letter-spacing:-.025em;margin:0 0 8px;font-we
     </div>
     <div class="footer"><span>Static prototype · controls are illustrative, not live game state</span><span class="micro">Reduced motion keeps the resource state visible</span></div>
   </section>
+</div>
+
+<section id="enemy-sketch" hidden aria-labelledby="engine-title">
+  <header class="engine-heading">
+    <div><h2 id="engine-title">Enemy encounter editor</h2><p>Build an encounter as a scene: place any number of actors, draw editable routes, set movement timing, attach notes, and preview the sequence.</p></div>
+    <span class="tag">Planning tool · separate from live game</span>
+  </header>
+  <div class="engine-projectbar">
+    <label class="engine-project-name">Project <input id="engine-name" type="text" value="Storm Sovereign · encounter sketch"></label>
+    <div class="engine-project-actions">
+      <button class="button" id="engine-new" type="button">New project</button>
+      <button class="button" id="engine-undo" type="button" disabled>Undo</button>
+      <button class="button" id="engine-starter" type="button">Load example</button>
+      <button class="button" id="engine-save-file" type="button">Save project JSON</button>
+      <button class="button" id="engine-open-file" type="button">Open project JSON</button>
+      <input id="engine-file" type="file" accept=".json,application/json" hidden>
+    </div>
+    <span id="engine-save-status" role="status" aria-live="polite">Loading project…</span>
+  </div>
+  <div class="engine-toolbar">
+    <div class="engine-toolbar-row">
+      <span class="engine-label">Edit</span><div id="engine-tools" class="engine-button-row"></div>
+      <span class="engine-label">Place actor</span>
+      <select id="engine-role" aria-label="New actor type">
+        <option value="chaser">Chaser</option><option value="ranged">Ranged</option><option value="sniper">Sniper</option><option value="charger">Charger</option><option value="bomber">Bomber</option><option value="tank">Tank</option><option value="flyer">Flyer</option><option value="spitter">Spitter</option><option value="support">Support</option><option value="boss">Boss</option><option value="player">Player</option><option value="hazard">Hazard</option>
+      </select>
+      <button class="button" id="engine-add-actor" type="button">+ Add actor</button>
+    </div>
+    <div class="engine-toolbar-row">
+      <span class="engine-label">Arena</span><div id="engine-arenas" class="engine-button-row"></div>
+      <label class="engine-color-label">Selected color <input id="engine-color" type="color" value="#61d8f2"></label>
+      <span class="engine-hint">No snapping. Draw past the boundary, cross lines, and move every point.</span>
+    </div>
+  </div>
+  <div class="engine-roster-wrap"><span class="engine-label">Actors</span><div id="engine-roster" class="engine-roster" aria-label="Encounter actors"></div></div>
+  <div class="engine-layout">
+    <div class="engine-main">
+      <div class="engine-stage">
+        <div class="engine-stage-head"><strong id="engine-board-title">Storm Sovereign · encounter sketch</strong><span id="engine-mode-hint">Select / move · drag objects or route points</span></div>
+        <div class="engine-svg-wrap">
+          <svg id="engine-canvas" viewBox="0 0 960 600" role="application" aria-label="Encounter scene. Select an actor, then draw its route." tabindex="0">
+            <defs>
+              <pattern id="engine-grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="rgba(128,177,198,.12)" stroke-width="1"/></pattern>
+              <marker id="engine-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="context-stroke"/></marker>
+            </defs>
+            <rect width="960" height="600" fill="var(--arena)"></rect><rect width="960" height="600" fill="url(#engine-grid)"></rect>
+            <g id="engine-arena-layer"></g><g id="engine-route-layer"></g><g id="engine-note-layer"></g><g id="engine-actor-layer"></g><g id="engine-preview-layer"></g>
+          </svg>
+        </div>
+      </div>
+      <div class="engine-playback">
+        <button class="button" id="engine-play" type="button">▶ Play preview</button>
+        <label class="engine-time-label">Time <output id="engine-time-readout">0.0 s</output><input id="engine-time" type="range" min="0" max="60" step="0.1" value="0"></label>
+        <span>Routes use their own start delay, speed, and repeat mode.</span>
+      </div>
+      <div class="engine-track-panel"><div class="engine-track-heading"><h3>Route tracks</h3><span>Click a route to edit it; draw a new route for the selected actor.</span></div><div id="engine-tracks" class="engine-tracks"></div></div>
+      <div class="engine-exports">
+        <button class="button" id="engine-export-svg" type="button">Export scene SVG</button>
+        <button class="button" id="engine-export-notes" type="button">Export encounter notes</button>
+      </div>
+    </div>
+    <aside class="engine-inspector" id="engine-inspector" aria-live="polite"></aside>
+  </div>
+  <footer class="engine-footer"><span>Autosaves the full encounter in this browser. Use Save project JSON for a portable copy.</span><span>Pointer: drag actor or route · drag waypoint · click a line to add a waypoint</span></footer>
+</section>
+
 </main>
 <script>
 (function(){
@@ -405,6 +561,303 @@ h1{font-size:24px;line-height:1.15;letter-spacing:-.025em;margin:0 0 8px;font-we
   }
   byId("play-cycle").addEventListener("click",function(){if(s.playing)requestAnimationFrame(animate);});
   reflectControls();
+})();
+</script>
+<script>
+(function(){
+"use strict";
+var W=960,H=600,KEY="plouto.encounter-editor.v2",LEGACY="plouto.enemy-sketch.v1";
+var roleNames={chaser:"Chaser",ranged:"Ranged",sniper:"Sniper",charger:"Charger",bomber:"Bomber",tank:"Tank",flyer:"Flyer",spitter:"Spitter",support:"Support",boss:"Boss",player:"Player",hazard:"Hazard"};
+var roleColors={chaser:"#61d8f2",ranged:"#72a9ff",sniper:"#c69cff",charger:"#ff994d",bomber:"#ff6c78",tank:"#d5b279",flyer:"#77edcf",spitter:"#b5e46b",support:"#70d3a2",boss:"#c69cff",player:"#70d3a2",hazard:"#ffd166"};
+var toolData=[["select","Select / edit"],["route","Enemy route"],["playerPath","Player path"],["attack","Attack lane"],["threat","Threat zone"],["freehand","Freehand"],["note","Place note"],["erase","Erase"]];
+var toolHints={select:"Drag actors, notes, whole routes, or individual route points. Click a route to insert a waypoint.",route:"Draw a route for the selected actor. Select a different actor first to give it an independent path.",playerPath:"Draw the player movement path. The route attaches to the first player actor.",attack:"Draw an attack lane or projectile path associated with the selected actor.",threat:"Draw a freeform threat outline.",freehand:"Draw an unconstrained sketch.",note:"Click the board to place a note. Select it to write or move it.",erase:"Click an actor, route, or note to remove it."};
+var arenas=["open","circle","donut","cross","diamond"];
+var arenaNames={open:"Open grid",circle:"Circle",donut:"Donut",cross:"Cross",diamond:"Diamond"};
+var undo=[],drag=null,drawing=null,playFrame=0,lastFrame=0;
+function by(id){return document.getElementById(id);}
+function esc(v){return String(v==null?"":v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");}
+function clone(v){return JSON.parse(JSON.stringify(v));}
+function id(){return "idea-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,8);}
+function clamp(v,min,max){return Math.max(min,Math.min(max,Number(v)||0));}
+function newActor(role,idv,x,y,label,color,note){
+ return {id:idv||id(),role:role,label:label||roleNames[role]||"Enemy",x:x,y:y,radius:role==="boss"?18:(role==="player"?13:11),color:color||roleColors[role]||"#61d8f2",note:note||""};
+}
+function starter(){
+ var actors=[
+  newActor("boss","boss-1",480,112,"Storm Sovereign","#c69cff","Phase 1 anchor. Route can cross the whole arena."),
+  newActor("player","player-1",190,480,"Player","#70d3a2","Starting position."),
+  newActor("chaser","chaser-1",760,390,"Chaser A","#61d8f2","Pressure piece; tests a diagonal escape."),
+  newActor("ranged","ranged-1",205,180,"Ranged enemy","#72a9ff","Tracks the player and opens a projectile lane."),
+  newActor("bomber","bomber-1",700,185,"Bomber","#ff6c78","Can force movement away from the center."),
+  newActor("sniper","sniper-1",485,490,"Sniper","#ffd166","Delayed cross-arena threat.")
+ ];
+ var routes=[
+  {id:"route-boss",actorId:"boss-1",kind:"route",label:"Boss sweep",note:"Cross the rim, then leave the lower diagonal open.",color:"#c69cff",width:4,points:[{x:480,y:112},{x:610,y:92},{x:760,y:150},{x:820,y:280},{x:710,y:370}],start:0,speed:95,loop:"pingpong"},
+  {id:"route-chaser",actorId:"chaser-1",kind:"route",label:"Chaser approach",note:"One pressure pass; pause before repeating.",color:"#61d8f2",width:4,points:[{x:760,y:390},{x:650,y:420},{x:530,y:390},{x:420,y:330}],start:0.6,speed:120,loop:"loop"},
+  {id:"route-ranged",actorId:"ranged-1",kind:"attack",label:"Projectile lane",note:"Keeps one visible escape lane.",color:"#72a9ff",width:4,points:[{x:205,y:180},{x:360,y:210},{x:520,y:270},{x:700,y:330}],start:1.5,speed:150,loop:"once"},
+  {id:"route-player",actorId:"player-1",kind:"playerPath",label:"Late diagonal dodge",note:"Crosses the opening after the projectile begins.",color:"#70d3a2",width:4,points:[{x:190,y:480},{x:290,y:415},{x:365,y:455},{x:485,y:385}],start:2,speed:170,loop:"once"}
+ ];
+ var notes=[{id:"note-opening",label:"Test a second angle",note:"Add more actors, bend or cross their routes, and write down the counterplay you want to preserve.",x:580,y:35,color:"#ffd166"}];
+ return {version:2,title:"Storm Sovereign · encounter sketch",arena:"circle",actors:actors,routes:routes,notes:notes,tool:"select",activeActorId:"chaser-1",selectedKind:"note",selectedId:"note-opening",time:0};
+}
+function doc(){return {version:2,title:state.title,arena:state.arena,actors:state.actors,routes:state.routes,notes:state.notes,tool:state.tool,activeActorId:state.activeActorId,selectedKind:state.selectedKind,selectedId:state.selectedId,time:state.time};}
+function normalize(p){
+ if(!p||!Array.isArray(p.actors)||!Array.isArray(p.routes)||!Array.isArray(p.notes))return null;
+ var d=clone(p);d.version=2;d.title=String(d.title||"Untitled encounter");d.arena=arenas.indexOf(d.arena)>=0?d.arena:"open";
+ d.actors=d.actors.map(function(a){var r=roleNames[a.role]?a.role:"chaser";return {id:String(a.id||id()),role:r,label:String(a.label||roleNames[r]),x:clamp(a.x,0,W),y:clamp(a.y,0,H),radius:clamp(a.radius||11,5,35),color:/^#[0-9a-f]{6}$/i.test(a.color||"")?a.color:roleColors[r],note:String(a.note||"")};});
+ var actorIds=d.actors.map(function(a){return a.id;});
+ d.routes=d.routes.filter(function(r){return r&&Array.isArray(r.points)&&r.points.length>=2;}).map(function(r){
+  return {id:String(r.id||id()),actorId:actorIds.indexOf(String(r.actorId))>=0?String(r.actorId):null,kind:["route","playerPath","attack","threat","freehand"].indexOf(r.kind)>=0?r.kind:"route",label:String(r.label||"Route"),note:String(r.note||""),color:/^#[0-9a-f]{6}$/i.test(r.color||"")?r.color:"#61d8f2",width:clamp(r.width||4,1,12),points:r.points.map(function(q){return {x:clamp(q.x,0,W),y:clamp(q.y,0,H)};}),start:clamp(r.start,0,60),speed:clamp(r.speed||100,10,1000),loop:["once","loop","pingpong"].indexOf(r.loop)>=0?r.loop:"once"};
+ });
+ d.notes=d.notes.map(function(n){return {id:String(n.id||id()),label:String(n.label||"Idea note"),note:String(n.note||""),x:clamp(n.x,0,W-190),y:clamp(n.y,0,H-100),color:/^#[0-9a-f]{6}$/i.test(n.color||"")?n.color:"#ffd166"};});
+ d.tool=toolData.some(function(t){return t[0]===p.tool;})?p.tool:"select";d.activeActorId=actorIds.indexOf(String(p.activeActorId))>=0?String(p.activeActorId):(d.actors[0]?d.actors[0].id:null);
+ d.selectedKind=["actor","route","note"].indexOf(p.selectedKind)>=0?p.selectedKind:null;d.selectedId=p.selectedId?String(p.selectedId):null;d.time=clamp(p.time,0,60);return d;
+}
+function migrateLegacy(old){
+ if(!old||!Array.isArray(old.items))return null;
+ var actors=[],routes=[],notes=[],firstEnemy=null,playerId=null,colors={cyan:"#61d8f2",blue:"#72a9ff",orange:"#ff994d",pink:"#ff6c78",purple:"#c69cff",green:"#70d3a2",yellow:"#ffd166",red:"#ff6c78"};
+ old.items.forEach(function(o){if(o.kind==="marker"){var role=o.role==="enemy"?"chaser":(roleNames[o.role]?o.role:"chaser"),a=newActor(role,o.id,clamp(o.x,0,W),clamp(o.y,0,H),o.label,colors[o.ink]||roleColors[role],o.note);actors.push(a);if(role==="player"&&!playerId)playerId=a.id;if(role!=="player"&&role!=="hazard"&&!firstEnemy)firstEnemy=a.id;}});
+ if(!actors.length)actors.push(newActor("chaser",id(),480,300));
+ old.items.forEach(function(o){
+  if(o.kind==="path"&&Array.isArray(o.points)&&o.points.length>1){var kind=o.tool==="playerRoute"?"playerPath":(o.tool==="attackLane"?"attack":o.tool==="threatZone"?"threat":o.tool==="freehand"?"freehand":"route");routes.push({id:o.id||id(),actorId:kind==="playerPath"?playerId:firstEnemy,kind:kind,label:o.label||"Imported route",note:o.note||"",color:colors[o.ink]||"#61d8f2",width:clamp(o.width||4,1,12),points:o.points,start:0,speed:100,loop:"once"});}
+  else if(o.kind==="note")notes.push({id:o.id||id(),label:o.label||"Idea note",note:o.note||"",x:o.x,y:o.y,color:colors[o.ink]||"#ffd166"});
+ });
+ return normalize({title:old.title,arena:old.arena,actors:actors,routes:routes,notes:notes,tool:"select",activeActorId:firstEnemy||playerId,selectedKind:null,selectedId:null,time:0});
+}
+var state=null;
+try{state=normalize(JSON.parse(localStorage.getItem(KEY)||"null"));}catch(_){}
+if(!state){try{state=migrateLegacy(JSON.parse(localStorage.getItem(LEGACY)||"null"));}catch(_){}}
+if(!state)state=starter();
+function findActor(idv){return state.actors.find(function(a){return a.id===idv;})||null;}
+function findRoute(idv){return state.routes.find(function(r){return r.id===idv;})||null;}
+function findNote(idv){return state.notes.find(function(n){return n.id===idv;})||null;}
+function selectedObject(){return state.selectedKind==="actor"?findActor(state.selectedId):state.selectedKind==="route"?findRoute(state.selectedId):state.selectedKind==="note"?findNote(state.selectedId):null;}
+function remember(){undo.push(doc());if(undo.length>60)undo.shift();by("engine-undo").disabled=false;}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(doc()));by("engine-save-status").textContent="Saved locally · "+new Date().toLocaleTimeString();}catch(_){by("engine-save-status").textContent="Local storage unavailable · use Save project JSON";}}
+function setSelection(kind,idv){state.selectedKind=kind;state.selectedId=idv;if(kind==="actor")state.activeActorId=idv;if(kind==="route"){var r=findRoute(idv);if(r&&r.actorId)state.activeActorId=r.actorId;}renderAll();save();}
+function selectedColor(){var o=selectedObject();if(o)return o.color;var a=findActor(state.activeActorId);return a?a.color:"#61d8f2";}
+function pathD(points){if(!points||!points.length)return "";return points.map(function(p,i){return (i?"L ":"M ")+Number(p.x).toFixed(1)+" "+Number(p.y).toFixed(1);}).join(" ");}
+function polylineLength(points){var total=0;for(var i=1;i<points.length;i++)total+=Math.hypot(points[i].x-points[i-1].x,points[i].y-points[i-1].y);return total;}
+function atDistance(points,distance){
+ var left=distance;for(var i=1;i<points.length;i++){var a=points[i-1],b=points[i],len=Math.hypot(b.x-a.x,b.y-a.y);if(left<=len||i===points.length-1){var f=len?clamp(left/len,0,1):0;return {x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f};}left-=len;}return points[points.length-1];
+}
+function actorPosition(a){
+ var routes=state.routes.filter(function(r){return r.actorId===a.id&&r.points.length>1&&state.time>=r.start;}).sort(function(x,y){return x.start-y.start;});
+ if(!routes.length)return {x:a.x,y:a.y};var r=routes[routes.length-1],length=polylineLength(r.points),speed=Math.max(10,r.speed),cycle=length/speed,t=Math.max(0,state.time-r.start),d;
+ if(r.loop==="loop")d=(t%Math.max(cycle,.001))*speed;
+ else if(r.loop==="pingpong"){var trip=t%Math.max(cycle*2,.002);d=(trip>cycle?(cycle*2-trip):trip)*speed;}
+ else d=Math.min(t,cycle)*speed;return atDistance(r.points,d);
+}
+function arenaMarkup(){
+ var c="var(--line)";
+ if(state.arena==="circle")return '<circle cx="480" cy="300" r="248" fill="none" stroke="'+c+'" stroke-width="2"/>';
+ if(state.arena==="donut")return '<circle cx="480" cy="300" r="248" fill="none" stroke="'+c+'" stroke-width="2"/><circle cx="480" cy="300" r="96" fill="none" stroke="'+c+'" stroke-width="1.5" stroke-dasharray="5 8"/>';
+ if(state.arena==="cross")return '<path d="M338 52H622V158H738V442H622V548H338V442H222V158H338Z" fill="none" stroke="'+c+'" stroke-width="2"/>';
+ if(state.arena==="diamond")return '<path d="M480 52L790 300L480 548L170 300Z" fill="none" stroke="'+c+'" stroke-width="2"/>';return "";
+}
+function actorShape(a,p){
+ var c=a.color,r=a.radius,x=p.x,y=p.y,shape;
+ if(a.role==="boss")shape='<path class="engine-actor-shape" d="M '+x+' '+(y-r)+' L '+(x+r)+' '+y+' L '+x+' '+(y+r)+' L '+(x-r)+' '+y+' Z" fill="'+c+'"/>';
+ else if(a.role==="player")shape='<path class="engine-actor-shape" d="M '+x+' '+(y-r)+' L '+(x+r)+' '+(y+r*.75)+' L '+(x-r)+' '+(y+r*.75)+' Z" fill="'+c+'"/>';
+ else if(a.role==="hazard")shape='<path class="engine-actor-shape" d="M '+x+' '+(y-r)+' L '+(x+r*.35)+' '+(y-r*.35)+' L '+(x+r)+' '+y+' L '+(x+r*.35)+' '+(y+r*.35)+' L '+x+' '+(y+r)+' L '+(x-r*.35)+' '+(y+r*.35)+' L '+(x-r)+' '+y+' L '+(x-r*.35)+' '+(y-r*.35)+' Z" fill="'+c+'"/>';
+ else shape='<circle class="engine-actor-shape" cx="'+x+'" cy="'+y+'" r="'+r+'" fill="'+c+'"/>';
+ var selected=state.selectedKind==="actor"&&state.selectedId===a.id;
+ return '<g data-actor-id="'+esc(a.id)+'" style="cursor:grab">'+(selected?'<circle class="engine-selected-ring" cx="'+x+'" cy="'+y+'" r="'+(r+7)+'"/>':"")+shape+'<text class="engine-svg-label" x="'+(x+r+5)+'" y="'+(y+4)+'" fill="var(--text)">'+esc(a.label)+'</text></g>';
+}
+function renderBoard(){
+ by("engine-arena-layer").innerHTML=arenaMarkup();var routeHtml="",actorHtml="",noteHtml="";
+ state.routes.forEach(function(r){
+  var selected=state.selectedKind==="route"&&state.selectedId===r.id,actor=findActor(r.actorId),d=pathD(r.points),dash=r.kind==="attack"?' stroke-dasharray="12 8"':r.kind==="threat"?' stroke-dasharray="5 6"':"";
+  routeHtml+='<g data-route-id="'+esc(r.id)+'">';
+  if(r.kind==="threat")routeHtml+='<polygon points="'+r.points.map(function(p){return p.x+","+p.y;}).join(" ")+'" fill="'+r.color+'" fill-opacity=".12" stroke="none"/>';
+  routeHtml+='<path d="'+d+'" fill="none" stroke="transparent" stroke-width="24" pointer-events="stroke" data-route-body="true"/><path d="'+d+'" fill="none" stroke="'+r.color+'" stroke-width="'+clamp(r.width,1,12)+'"'+dash+' stroke-linecap="round" stroke-linejoin="round"'+(r.kind==="attack"||r.kind==="route"||r.kind==="playerPath"?' marker-end="url(#engine-arrow)"':"")+' pointer-events="none"/>';
+  var middle=r.points[Math.floor(r.points.length/2)];if(middle)routeHtml+='<text class="engine-svg-label" x="'+(middle.x+7)+'" y="'+(middle.y-8)+'" fill="'+r.color+'">'+esc(r.label)+(actor?" · "+esc(actor.label):" · unassigned")+'</text>';
+  if(selected)r.points.forEach(function(p,i){routeHtml+='<circle class="engine-route-handle" cx="'+p.x+'" cy="'+p.y+'" r="7" data-waypoint="'+i+'" data-route-id="'+esc(r.id)+'"/>';});
+  routeHtml+='</g>';
+ });
+ state.notes.forEach(function(n){
+  var selected=state.selectedKind==="note"&&state.selectedId===n.id,words=String(n.note||"").trim().split(/\s+/),line="",wrapped=[];
+  words.forEach(function(w){var next=line?line+" "+w:w;if(next.length>25&&line){wrapped.push(line);line=w;}else line=next;});if(line)wrapped.push(line);
+  noteHtml+='<g data-note-id="'+esc(n.id)+'" style="cursor:grab"><rect class="engine-note-box" x="'+n.x+'" y="'+n.y+'" width="184" height="88" rx="6" stroke="'+(selected?"var(--dash)":n.color)+'" stroke-width="'+(selected?2:1)+'"/><text x="'+(n.x+9)+'" y="'+(n.y+18)+'" fill="var(--text)" font-size="11" pointer-events="none">'+esc(n.label)+'</text>';
+  wrapped.slice(0,4).forEach(function(t,i){noteHtml+='<text x="'+(n.x+9)+'" y="'+(n.y+38+i*13)+'" fill="var(--muted)" font-size="10" pointer-events="none">'+esc(t)+'</text>';});noteHtml+='</g>';
+ });
+ state.actors.forEach(function(a){actorHtml+=actorShape(a,actorPosition(a));});
+ by("engine-route-layer").innerHTML=routeHtml;by("engine-note-layer").innerHTML=noteHtml;by("engine-actor-layer").innerHTML=actorHtml;
+ if(drawing){var d=pathD(drawing.points);by("engine-preview-layer").innerHTML='<path d="'+d+'" fill="none" stroke="'+drawing.color+'" stroke-width="4" stroke-dasharray="'+(drawing.kind==="attack"||drawing.kind==="threat"?"8 6":"none")+'" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>';}else by("engine-preview-layer").innerHTML="";
+}
+function renderTools(){
+ by("engine-tools").innerHTML=toolData.map(function(t){return '<button type="button" class="engine-btn" data-tool="'+t[0]+'" aria-pressed="'+(state.tool===t[0])+'">'+t[1]+'</button>';}).join("");
+ by("engine-tools").querySelectorAll("[data-tool]").forEach(function(b){b.addEventListener("click",function(){state.tool=b.dataset.tool;renderAll();save();});});
+ by("engine-arenas").innerHTML=arenas.map(function(a){return '<button type="button" class="engine-btn" data-arena="'+a+'" aria-pressed="'+(state.arena===a)+'">'+arenaNames[a]+'</button>';}).join("");
+ by("engine-arenas").querySelectorAll("[data-arena]").forEach(function(b){b.addEventListener("click",function(){remember();state.arena=b.dataset.arena;renderAll();save();});});
+}
+function renderRoster(){
+ by("engine-roster").innerHTML=state.actors.map(function(a){return '<button type="button" class="engine-actor-chip" data-actor-chip="'+esc(a.id)+'" aria-pressed="'+(state.activeActorId===a.id)+'"><span style="color:'+a.color+'">●</span> '+esc(a.label)+' <span class="engine-chip-role">'+esc(roleNames[a.role])+'</span></button>';}).join("");
+ by("engine-roster").querySelectorAll("[data-actor-chip]").forEach(function(b){b.addEventListener("click",function(){state.activeActorId=b.dataset.actorChip;state.selectedKind="actor";state.selectedId=b.dataset.actorChip;renderAll();save();});});
+}
+function renderTracks(){
+ by("engine-tracks").innerHTML=state.routes.length?state.routes.slice().sort(function(a,b){return a.start-b.start;}).map(function(r){var a=findActor(r.actorId);return '<button type="button" class="engine-track" data-track="'+esc(r.id)+'" aria-pressed="'+(state.selectedKind==="route"&&state.selectedId===r.id)+'"><span class="engine-track-name" style="color:'+r.color+'">'+esc(r.label)+'</span><span>'+esc(a?a.label:"Unassigned")+'</span><span>Start '+Number(r.start).toFixed(1)+'s</span><span>'+esc(r.loop)+'</span></button>';}).join(""):'<p>No routes yet. Select an actor and choose Enemy route.</p>';
+ by("engine-tracks").querySelectorAll("[data-track]").forEach(function(b){b.addEventListener("click",function(){setSelection("route",b.dataset.track);});});
+}
+function field(label,value,name,type,attrs){return '<label>'+label+'<input type="'+(type||"text")+'" data-field="'+name+'" value="'+esc(value)+'" '+(attrs||"")+'></label>';}
+function roleOptions(value){return Object.keys(roleNames).map(function(k){return '<option value="'+k+'"'+(k===value?" selected":"")+'>'+roleNames[k]+'</option>';}).join("");}
+function renderInspector(){
+ var p=by("engine-inspector"),o=selectedObject(),html="";
+ if(!o){var active=findActor(state.activeActorId);p.innerHTML='<h3>Encounter inspector</h3><p>'+esc(toolHints[state.tool]||"Choose an object to edit its values.")+'</p><p>Selected actor: <strong>'+esc(active?active.label:"none")+'</strong></p><p>Route drawing starts from the selected actor. Create as many actors and routes as the encounter needs.</p>';return;}
+ if(state.selectedKind==="actor"){
+  html='<h3>Actor inspector</h3>'+field("Name",o.label,"label","text")+'<label>Actor type<select data-field="role">'+roleOptions(o.role)+'</select></label><div class="engine-field-grid">'+field("X",Math.round(o.x),"x","number",'min="0" max="960" step="1"')+field("Y",Math.round(o.y),"y","number",'min="0" max="600" step="1"')+'</div>'+field("Marker size",o.radius,"radius","number",'min="5" max="35" step="1"')+'<label>Color<input type="color" data-field="color" value="'+esc(o.color)+'"></label><label>Notes<textarea data-field="note">'+esc(o.note)+'</textarea></label><div class="engine-inspector-actions"><button class="button" data-action="duplicate" type="button">Duplicate actor</button><button class="button" data-action="delete" type="button">Delete actor</button></div>';
+ }else if(state.selectedKind==="route"){
+  var choices='<option value="">Unassigned</option>'+state.actors.map(function(a){return '<option value="'+esc(a.id)+'"'+(a.id===o.actorId?" selected":"")+'>'+esc(a.label)+' · '+esc(roleNames[a.role])+'</option>';}).join("");
+  var points=o.points.map(function(q,i){return '<div class="engine-waypoint"><span>P'+(i+1)+'</span><input type="number" min="0" max="960" step="1" aria-label="Waypoint '+(i+1)+' X" data-field="point" data-index="'+i+'" data-axis="x" value="'+Math.round(q.x)+'"><input type="number" min="0" max="600" step="1" aria-label="Waypoint '+(i+1)+' Y" data-field="point" data-index="'+i+'" data-axis="y" value="'+Math.round(q.y)+'"><button type="button" data-remove-point="'+i+'" title="Delete waypoint" aria-label="Delete waypoint '+(i+1)+'">×</button></div>';}).join("");
+  html='<h3>Route inspector</h3>'+field("Route name",o.label,"label","text")+'<label>Attached actor<select data-field="actorId">'+choices+'</select></label><label>Movement note<textarea data-field="note">'+esc(o.note)+'</textarea></label><div class="engine-field-grid">'+field("Start delay (s)",Number(o.start).toFixed(1),"start","number",'min="0" max="60" step="0.1"')+field("Speed (units/s)",Math.round(o.speed),"speed","number",'min="10" max="1000" step="5"')+'</div><label>Repeat behavior<select data-field="loop"><option value="once"'+(o.loop==="once"?" selected":"")+'>Once</option><option value="loop"'+(o.loop==="loop"?" selected":"")+'>Loop</option><option value="pingpong"'+(o.loop==="pingpong"?" selected":"")+'>Ping-pong</option></select></label><div class="engine-field-grid"><label>Line width<input type="number" min="1" max="12" step="1" data-field="width" value="'+o.width+'"></label><label>Color<input type="color" data-field="color" value="'+esc(o.color)+'"></label></div><p>Travel time: '+(polylineLength(o.points)/Math.max(10,o.speed)).toFixed(2)+' s · '+o.points.length+' waypoints</p><div class="engine-waypoints"><strong>Editable waypoints · X / Y</strong>'+points+'</div><div class="engine-inspector-actions"><button class="button" data-action="add-point" type="button">Add waypoint</button><button class="button" data-action="duplicate" type="button">Duplicate route</button><button class="button" data-action="delete" type="button">Delete route</button></div>';
+ }else{
+  html='<h3>Note inspector</h3>'+field("Note title",o.label,"label","text")+'<label>Idea / mechanics note<textarea data-field="note">'+esc(o.note)+'</textarea></label><div class="engine-field-grid">'+field("X",Math.round(o.x),"x","number",'min="0" max="770" step="1"')+field("Y",Math.round(o.y),"y","number",'min="0" max="500" step="1"')+'</div><label>Color<input type="color" data-field="color" value="'+esc(o.color)+'"></label><div class="engine-inspector-actions"><button class="button" data-action="delete" type="button">Delete note</button></div>';
+ }
+ p.innerHTML=html;
+ p.querySelectorAll("[data-field]").forEach(function(el){
+  el.addEventListener("focus",function(){if(!el.dataset.undoReady){remember();el.dataset.undoReady="1";}});
+  function update(){
+   var key=el.dataset.field,value=el.value;if(el.type==="number"&&value.trim()==="")return;
+   if(key==="point"){var route=findRoute(state.selectedId),idx=Number(el.dataset.index);if(!route||!route.points[idx])return;route.points[idx][el.dataset.axis]=clamp(value,0,el.dataset.axis==="x"?W:H);}
+   else if(key==="x"||key==="y")o[key]=clamp(value,0,state.selectedKind==="note"?(key==="x"?W-190:H-100):(key==="x"?W:H));
+   else if(key==="radius")o.radius=clamp(value,5,35);
+   else if(key==="start")o.start=clamp(value,0,60);
+   else if(key==="speed")o.speed=clamp(value,10,1000);
+   else if(key==="width")o.width=clamp(value,1,12);
+   else if(key==="role"){var oldRole=o.role;o.role=value;if(o.label===roleNames[oldRole]||!o.label)o.label=roleNames[value];}
+   else if(key==="loop")o.loop=value;
+   else if(key==="actorId"){o.actorId=value||null;if(value)state.activeActorId=value;}
+   else if(key==="color")o.color=value;
+   else if(key==="label")o.label=value;
+   else if(key==="note")o.note=value;
+   if(key==="label"&&state.selectedKind==="actor")renderRoster();
+   by("engine-color").value=selectedColor();renderBoard();renderTracks();renderHeader();save();
+  }
+  el.addEventListener("input",update);
+  if(el.tagName==="SELECT"||el.type==="number"||el.type==="color")el.addEventListener("change",function(){update();renderInspector();});
+ });
+ p.querySelectorAll("[data-action]").forEach(function(b){b.addEventListener("click",function(){var action=b.dataset.action;if(action==="delete")deleteSelected();else if(action==="duplicate")duplicateSelected();else if(action==="add-point"){var r=findRoute(state.selectedId);if(r){remember();var last=r.points[r.points.length-1];r.points.push({x:clamp(last.x+35,0,W),y:clamp(last.y+25,0,H)});renderAll();save();}}});});
+ p.querySelectorAll("[data-remove-point]").forEach(function(b){b.addEventListener("click",function(){var r=findRoute(state.selectedId),idx=Number(b.dataset.removePoint);if(r&&r.points.length>2){remember();r.points.splice(idx,1);renderAll();save();}});});
+}
+function renderHeader(){
+ by("engine-name").value=state.title;by("engine-board-title").textContent=state.title.trim()||"Untitled encounter";
+ var tool=toolData.find(function(t){return t[0]===state.tool;});by("engine-mode-hint").textContent=state.tool==="select"?"Select / edit · drag objects or points · click a line to insert waypoint":(tool?tool[1]+" · "+toolHints[state.tool]:"");
+ by("engine-time").value=state.time;by("engine-time-readout").textContent=Number(state.time).toFixed(1)+" s";by("engine-play").textContent=playFrame?"⏸ Pause preview":"▶ Play preview";by("engine-color").value=selectedColor();
+}
+function renderAll(){renderTools();renderRoster();renderTracks();renderBoard();renderInspector();renderHeader();}
+function addActor(role,x,y){
+ remember();var count=state.actors.length,a=newActor(role,id(),x==null?clamp(480+((count%5)-2)*46,30,W-30):x,y==null?clamp(285+Math.floor(count/5)*45,30,H-30):y);
+ state.actors.push(a);state.activeActorId=a.id;state.selectedKind="actor";state.selectedId=a.id;state.tool="select";renderAll();save();
+}
+function deleteSelected(){
+ var kind=state.selectedKind,idv=state.selectedId;if(!idv)return;remember();
+ if(kind==="actor"){state.actors=state.actors.filter(function(a){return a.id!==idv;});state.routes=state.routes.filter(function(r){return r.actorId!==idv;});if(state.activeActorId===idv)state.activeActorId=state.actors.length?state.actors[0].id:null;}
+ else if(kind==="route")state.routes=state.routes.filter(function(r){return r.id!==idv;});
+ else if(kind==="note")state.notes=state.notes.filter(function(n){return n.id!==idv;});
+ state.selectedKind=null;state.selectedId=null;renderAll();save();
+}
+function duplicateSelected(){
+ var o=selectedObject();if(!o)return;remember();
+ if(state.selectedKind==="actor"){var a=clone(o);a.id=id();a.label+=" copy";a.x=clamp(a.x+30,0,W);a.y=clamp(a.y+30,0,H);state.actors.push(a);state.selectedId=a.id;}
+ else if(state.selectedKind==="route"){var r=clone(o);r.id=id();r.label+=" copy";r.points=r.points.map(function(p){return {x:clamp(p.x+25,0,W),y:clamp(p.y+25,0,H)};});state.routes.push(r);state.selectedId=r.id;}
+ else{var n=clone(o);n.id=id();n.label+=" copy";n.x=clamp(n.x+24,0,W-190);n.y=clamp(n.y+24,0,H-100);state.notes.push(n);state.selectedId=n.id;}
+ renderAll();save();
+}
+function svgPoint(e){
+ var svg=by("engine-canvas"),pt=svg.createSVGPoint();pt.x=e.clientX;pt.y=e.clientY;var matrix=svg.getScreenCTM();
+ if(matrix){var q=pt.matrixTransform(matrix.inverse());return {x:clamp(q.x,0,W),y:clamp(q.y,0,H)};}
+ var r=svg.getBoundingClientRect();return {x:clamp((e.clientX-r.left)/r.width*W,0,W),y:clamp((e.clientY-r.top)/r.height*H,0,H)};
+}
+function simplify(points,tolerance){
+ if(points.length<3)return points;var keep=new Array(points.length).fill(false);keep[0]=true;keep[points.length-1]=true;var stack=[[0,points.length-1]];
+ while(stack.length){var pair=stack.pop(),a=points[pair[0]],b=points[pair[1]],dx=b.x-a.x,dy=b.y-a.y,den=dx*dx+dy*dy,max=tolerance,idx=-1;
+  for(var i=pair[0]+1;i<pair[1];i++){var t=den?clamp(((points[i].x-a.x)*dx+(points[i].y-a.y)*dy)/den,0,1):0,px=a.x+t*dx,py=a.y+t*dy,dist=Math.hypot(points[i].x-px,points[i].y-py);if(dist>max){max=dist;idx=i;}}
+  if(idx>=0){keep[idx]=true;stack.push([pair[0],idx],[idx,pair[1]]);}
+ }
+ return points.filter(function(p,i){return keep[i];});
+}
+function insertWaypoint(route,p){
+ var nearest=1,min=Infinity;for(var i=1;i<route.points.length;i++){var a=route.points[i-1],b=route.points[i],dx=b.x-a.x,dy=b.y-a.y,den=dx*dx+dy*dy,t=den?clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/den,0,1):0,dist=Math.hypot(p.x-(a.x+t*dx),p.y-(a.y+t*dy));if(dist<min){min=dist;nearest=i;}}
+ route.points.splice(nearest,0,{x:p.x,y:p.y});
+}
+function createDrawnRoute(draw){
+ var points=simplify(draw.points,8);if(points.length<2)return;var kind=draw.kind,actorId=draw.actorId;
+ if(kind==="playerPath"){var player=state.actors.find(function(a){return a.role==="player";});if(!player){remember();player=newActor("player",id(),points[0].x,points[0].y,"Player");state.actors.push(player);}actorId=player.id;}
+ var name=kind==="attack"?"Attack lane":kind==="threat"?"Threat zone":kind==="playerPath"?"Player path":kind==="freehand"?"Freehand sketch":"Route "+(state.routes.length+1);
+ remember();var route={id:id(),actorId:actorId||null,kind:kind,label:name,note:"",color:draw.color,width:kind==="threat"?3:4,points:points,start:0,speed:100,loop:"once"};
+ state.routes.push(route);state.selectedKind="route";state.selectedId=route.id;if(route.actorId)state.activeActorId=route.actorId;state.tool="select";renderAll();save();
+}
+var svg=by("engine-canvas");
+svg.addEventListener("pointerdown",function(e){
+ if(e.button!==undefined&&e.button!==0)return;e.preventDefault();var p=svgPoint(e),target=e.target;
+ var actorEl=target.closest?target.closest("[data-actor-id]"):null,routeEl=target.closest?target.closest("[data-route-id]"):null,noteEl=target.closest?target.closest("[data-note-id]"):null,waypoint=target.closest?target.closest("[data-waypoint]"):null;
+ if(state.tool==="erase"){if(actorEl){state.selectedKind="actor";state.selectedId=actorEl.dataset.actorId;deleteSelected();}else if(routeEl){state.selectedKind="route";state.selectedId=routeEl.dataset.routeId;deleteSelected();}else if(noteEl){state.selectedKind="note";state.selectedId=noteEl.dataset.noteId;deleteSelected();}return;}
+ if(state.tool==="select"&&waypoint){var wr=findRoute(waypoint.dataset.routeId);if(!wr)return;remember();state.selectedKind="route";state.selectedId=wr.id;state.activeActorId=wr.actorId||state.activeActorId;drag={kind:"waypoint",id:wr.id,index:Number(waypoint.dataset.waypoint),pointer:e.pointerId,start:p,original:clone(wr),moved:false};svg.setPointerCapture(e.pointerId);renderAll();return;}
+ if(state.tool==="select"&&actorEl){var a=findActor(actorEl.dataset.actorId);if(!a)return;remember();state.selectedKind="actor";state.selectedId=a.id;state.activeActorId=a.id;drag={kind:"actor",id:a.id,pointer:e.pointerId,start:p,original:clone(a),moved:false};svg.setPointerCapture(e.pointerId);renderAll();return;}
+ if(state.tool==="select"&&routeEl){var r=findRoute(routeEl.dataset.routeId);if(!r)return;remember();state.selectedKind="route";state.selectedId=r.id;state.activeActorId=r.actorId||state.activeActorId;drag={kind:"route",id:r.id,pointer:e.pointerId,start:p,original:clone(r),moved:false};svg.setPointerCapture(e.pointerId);renderAll();return;}
+ if(state.tool==="select"&&noteEl){var n=findNote(noteEl.dataset.noteId);if(!n)return;remember();state.selectedKind="note";state.selectedId=n.id;drag={kind:"note",id:n.id,pointer:e.pointerId,start:p,original:clone(n),moved:false};svg.setPointerCapture(e.pointerId);renderAll();return;}
+ if(state.tool==="select"){state.selectedKind=null;state.selectedId=null;renderAll();save();return;}
+ if(state.tool==="note"){remember();var note={id:id(),label:"Idea note",note:"Write the idea here.",x:clamp(p.x,0,W-190),y:clamp(p.y,0,H-100),color:by("engine-color").value||"#ffd166"};state.notes.push(note);state.selectedKind="note";state.selectedId=note.id;renderAll();save();return;}
+ if(state.tool==="playerPath"){var playerActor=state.actors.find(function(a){return a.role==="player";});if(playerActor)state.activeActorId=playerActor.id;}
+ if(!state.activeActorId||!findActor(state.activeActorId)){var candidate=state.actors.find(function(a){return a.role!=="player"&&a.role!=="hazard";})||state.actors[0];state.activeActorId=candidate?candidate.id:null;}
+ drawing={pointer:e.pointerId,kind:state.tool==="route"?"route":state.tool,actorId:state.activeActorId,color:by("engine-color").value||selectedColor(),points:[p]};svg.setPointerCapture(e.pointerId);renderBoard();
+});
+svg.addEventListener("pointermove",function(e){
+ var p=svgPoint(e);
+ if(drag&&e.pointerId===drag.pointer){
+  var dx=p.x-drag.start.x,dy=p.y-drag.start.y;if(Math.hypot(dx,dy)>2)drag.moved=true;
+  if(drag.kind==="waypoint"){var r=findRoute(drag.id);if(r&&r.points[drag.index])r.points[drag.index]={x:clamp(drag.original.points[drag.index].x+dx,0,W),y:clamp(drag.original.points[drag.index].y+dy,0,H)};}
+  else if(drag.kind==="actor"){var a=findActor(drag.id);if(a){a.x=clamp(drag.original.x+dx,0,W);a.y=clamp(drag.original.y+dy,0,H);}}
+  else if(drag.kind==="route"){var route=findRoute(drag.id);if(route)route.points=drag.original.points.map(function(q){return {x:clamp(q.x+dx,0,W),y:clamp(q.y+dy,0,H)};});}
+  else if(drag.kind==="note"){var note=findNote(drag.id);if(note){note.x=clamp(drag.original.x+dx,0,W-190);note.y=clamp(drag.original.y+dy,0,H-100);}}
+  renderBoard();return;
+ }
+ if(!drawing||e.pointerId!==drawing.pointer)return;var last=drawing.points[drawing.points.length-1];if(Math.hypot(p.x-last.x,p.y-last.y)>=4){drawing.points.push(p);renderBoard();}
+});
+svg.addEventListener("pointerup",function(e){
+ if(drag&&e.pointerId===drag.pointer){var done=drag;drag=null;if(done.kind==="route"&&!done.moved){var r=findRoute(done.id);if(r)insertWaypoint(r,svgPoint(e));}renderAll();save();return;}
+ if(!drawing||e.pointerId!==drawing.pointer)return;var draw=drawing;drawing=null;var end=svgPoint(e),last=draw.points[draw.points.length-1];if(Math.hypot(end.x-last.x,end.y-last.y)>2)draw.points.push(end);if(draw.points.length>1)createDrawnRoute(draw);else renderBoard();
+});
+svg.addEventListener("pointercancel",function(e){if(drag&&e.pointerId===drag.pointer){if(drag.moved)save();drag=null;}if(drawing&&e.pointerId===drawing.pointer)drawing=null;renderAll();});
+svg.addEventListener("lostpointercapture",function(){if(drag){if(drag.moved)save();drag=null;}if(drawing)drawing=null;renderAll();});
+svg.addEventListener("keydown",function(e){if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"){e.preventDefault();by("engine-undo").click();}else if((e.key==="Delete"||e.key==="Backspace")&&state.selectedId){e.preventDefault();deleteSelected();}else if(e.key==="Escape"){state.tool="select";renderAll();save();}});
+by("engine-add-actor").addEventListener("click",function(){addActor(by("engine-role").value);});
+by("engine-name").addEventListener("focus",function(){remember();});
+by("engine-name").addEventListener("input",function(){state.title=this.value;by("engine-board-title").textContent=state.title||"Untitled encounter";save();});
+by("engine-color").addEventListener("focus",function(){remember();});
+by("engine-color").addEventListener("input",function(){var o=selectedObject();if(o)o.color=this.value;else{var a=findActor(state.activeActorId);if(a)a.color=this.value;}renderAll();save();});
+by("engine-undo").addEventListener("click",function(){if(!undo.length)return;state=normalize(undo.pop())||state;renderAll();save();by("engine-undo").disabled=!undo.length;});
+by("engine-new").addEventListener("click",function(){if(!window.confirm("Start a new encounter? Download the current JSON first if you want a separate copy."))return;remember();state={version:2,title:"Untitled encounter",arena:"open",actors:[],routes:[],notes:[],tool:"select",activeActorId:null,selectedKind:null,selectedId:null,time:0};renderAll();save();});
+by("engine-starter").addEventListener("click",function(){if(!window.confirm("Load the example encounter? Your current project is autosaved and can be restored with Undo."))return;remember();state=starter();renderAll();save();});
+by("engine-save-file").addEventListener("click",function(){download((state.title||"encounter").replace(/[^a-z0-9]+/gi,"-").replace(/^-|-$/g,"").toLowerCase()+".json","application/json",JSON.stringify(doc(),null,2));});
+by("engine-open-file").addEventListener("click",function(){by("engine-file").click();});
+by("engine-file").addEventListener("change",function(){
+ var f=this.files&&this.files[0];if(!f)return;var reader=new FileReader();
+ reader.onload=function(){try{var parsed=normalize(JSON.parse(reader.result));if(!parsed)throw new Error("This file does not contain an encounter project.");remember();state=parsed;renderAll();save();by("engine-save-status").textContent="Project opened · autosaved locally";}catch(err){window.alert("Could not open project: "+err.message);}by("engine-file").value="";};reader.readAsText(f);
+});
+by("engine-export-svg").addEventListener("click",function(){
+ var parts=['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+W+' '+H+'"><rect width="'+W+'" height="'+H+'" fill="#101923"/><text x="18" y="25" fill="#e7f2f9" font-family="sans-serif" font-size="14">'+esc(state.title)+'</text>'];
+ if(state.arena==="circle"||state.arena==="donut")parts.push('<circle cx="480" cy="300" r="248" fill="none" stroke="#54707e" stroke-width="2"/>');
+ if(state.arena==="donut")parts.push('<circle cx="480" cy="300" r="96" fill="none" stroke="#54707e" stroke-dasharray="5 8"/>');
+ if(state.arena==="cross"||state.arena==="diamond")parts.push('<path d="'+(state.arena==="cross"?"M338 52H622V158H738V442H622V548H338V442H222V158H338Z":"M480 52L790 300L480 548L170 300Z")+'" fill="none" stroke="#54707e"/>');
+ state.routes.forEach(function(r){parts.push('<polyline points="'+r.points.map(function(p){return p.x+","+p.y;}).join(" ")+'" fill="none" stroke="'+r.color+'" stroke-width="'+r.width+'" stroke-linecap="round" stroke-linejoin="round"'+(r.kind==="attack"||r.kind==="threat"?' stroke-dasharray="10 7"':"")+'/>');var a=findActor(r.actorId),p=r.points[Math.floor(r.points.length/2)];if(p)parts.push('<text x="'+p.x+'" y="'+(p.y-8)+'" fill="'+r.color+'" font-family="sans-serif" font-size="11">'+esc(r.label)+(a?" · "+esc(a.label):"")+'</text>');});
+ state.notes.forEach(function(n){parts.push('<rect x="'+n.x+'" y="'+n.y+'" width="184" height="88" rx="6" fill="#192630" stroke="'+n.color+'"/><text x="'+(n.x+8)+'" y="'+(n.y+18)+'" fill="#e7f2f9" font-family="sans-serif" font-size="11">'+esc(n.label)+'</text><text x="'+(n.x+8)+'" y="'+(n.y+38)+'" fill="#b9cbd5" font-family="sans-serif" font-size="10">'+esc(n.note)+'</text>');});
+ state.actors.forEach(function(a){var p=actorPosition(a);parts.push('<circle cx="'+p.x+'" cy="'+p.y+'" r="'+a.radius+'" fill="'+a.color+'"/><text x="'+(p.x+a.radius+5)+'" y="'+(p.y+4)+'" fill="#e7f2f9" font-family="sans-serif" font-size="11">'+esc(a.label)+'</text>');});parts.push("</svg>");download("encounter-scene.svg","image/svg+xml",parts.join(""));
+});
+by("engine-export-notes").addEventListener("click",function(){
+ var out=["# "+state.title,"","Arena: "+arenaNames[state.arena],"","## Actors"];
+ state.actors.forEach(function(a){out.push("- **"+a.label+"** ("+roleNames[a.role]+") at ("+Math.round(a.x)+", "+Math.round(a.y)+"), size "+a.radius+". "+(a.note||""));});
+ out.push("","## Routes");state.routes.forEach(function(r){var a=findActor(r.actorId);out.push("### "+r.label,"Actor: "+(a?a.label:"Unassigned")+" · Start: "+r.start+" s · Speed: "+r.speed+" units/s · Repeat: "+r.loop,"Travel time: "+(polylineLength(r.points)/Math.max(10,r.speed)).toFixed(2)+" s",r.note||"","Waypoints: "+r.points.map(function(p){return "("+Math.round(p.x)+", "+Math.round(p.y)+")";}).join(" → "),"");});
+ out.push("## Notes");state.notes.forEach(function(n){out.push("### "+n.label,n.note,"");});download("encounter-notes.md","text/markdown",out.join("\n"));
+});
+by("engine-play").addEventListener("click",function(){if(playFrame){cancelAnimationFrame(playFrame);playFrame=0;renderAll();}else{lastFrame=0;playFrame=requestAnimationFrame(animate);}});
+function animate(ts){if(!playFrame)return;if(!lastFrame)lastFrame=ts;state.time=Math.min(60,state.time+(ts-lastFrame)/1000);lastFrame=ts;by("engine-time").value=state.time;by("engine-time-readout").textContent=state.time.toFixed(1)+" s";renderBoard();if(state.time>=60){playFrame=0;renderHeader();return;}playFrame=requestAnimationFrame(animate);}
+by("engine-time").addEventListener("input",function(){state.time=Number(this.value);by("engine-time-readout").textContent=state.time.toFixed(1)+" s";renderBoard();save();});
+function download(name,type,body){var url=URL.createObjectURL(new Blob([body],{type:type})),a=document.createElement("a");a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(url);},1000);}
+function show(view){var isSketch=view==="sketch";by("resource-study").hidden=isSketch;by("enemy-sketch").hidden=!isSketch;by("view-resources").setAttribute("aria-pressed",isSketch?"false":"true");by("view-sketch").setAttribute("aria-pressed",isSketch?"true":"false");by("view-resources").classList.toggle("primary",!isSketch);by("view-sketch").classList.toggle("primary",isSketch);if(isSketch){renderAll();by("enemy-sketch").scrollIntoView({behavior:"smooth",block:"start"});}else{by("resource-study").scrollIntoView({behavior:"smooth",block:"start"});}}
+by("view-resources").addEventListener("click",function(){show("resources");});
+by("view-sketch").addEventListener("click",function(){show("sketch");});
+renderAll();by("engine-undo").disabled=true;save();
 })();
 </script>
 </body>

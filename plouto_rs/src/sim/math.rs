@@ -207,12 +207,7 @@ pub fn to_iso_cam(
 /// controller pointers must receive that same scale before `iso_to_world_cam`
 /// can invert them again. Desktop density is 1, so this is unchanged there.
 #[inline]
-pub fn to_iso_pointer_cam(
-    world: Vec2,
-    cam_world: Vec2,
-    view_w: f32,
-    view_h: f32,
-) -> (f32, f32) {
+pub fn to_iso_pointer_cam(world: Vec2, cam_world: Vec2, view_w: f32, view_h: f32) -> (f32, f32) {
     let (sx, sy) = to_iso_cam(world, cam_world, view_w, view_h, Vec2::ZERO);
     let density = crate::ui::theme::ui_density();
     (
@@ -348,6 +343,14 @@ fn project_l1_diamond(p: Vec2, limit: f32) -> Vec2 {
 }
 
 /// Closest point projection onto valid arena floor (inset cleanly from perimeter & Donut pit by `pad`).
+/// Radius of the Donut pit's inner edge for a body with clearance `pad`.
+/// Shared by wall clamping, route planning, and formation slot validity so all
+/// three agree on where the pit is.
+#[inline]
+pub fn donut_pit_radius(room_radius: f32, pad: f32) -> f32 {
+    room_radius * DONUT_INNER_RATIO + pad
+}
+
 pub fn clamp_entity_to_map(p: Vec2, radius: f32, pad: f32, map_type: &str) -> Vec2 {
     if radius <= 0.0 {
         return Vec2::ZERO;
@@ -363,7 +366,7 @@ pub fn clamp_entity_to_map(p: Vec2, radius: f32, pad: f32, map_type: &str) -> Ve
             }
         }
         MAP_DONUT => {
-            let inner = (radius * DONUT_INNER_RATIO + pad).min(outer_r - 2.0);
+            let inner = donut_pit_radius(radius, pad).min(outer_r - 2.0);
             let l = p.length();
             if l <= 1e-6 {
                 return Vec2::new(inner, 0.0);

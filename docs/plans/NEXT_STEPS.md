@@ -21,7 +21,7 @@ Status key: ✅ done · 🟡 partly done · ⬜ open · ❓ decision needed.
 | --- | --- | --- | --- |
 | F1 | **Put the Rust game in git** | ✅ done | Commit `8d917da` moved the game to the Rust workspace and archived the Python version; `d64707b` followed. Only doc edits are uncommitted at the time of writing. |
 | F2 | **Working test suite** | ✅ done | 175 passing tests across 15 test suites, including dedicated coverage for squad tactics, Ultra combat, boss phase contracts, and enemy behaviors. |
-| F3 | **CI** | ⬜ open | There is still no `.github/workflows`. Add a `windows-latest` job: `cargo check --all-targets`, `cargo test -p plouto_rs`, `cargo clippy -- -D warnings`. |
+| F3 | **CI** | 🟡 added, not yet run on GitHub | `.github/workflows/ci.yml` runs `cargo check --all-targets`, `cargo test -p plouto_rs --no-fail-fast`, and clippy on `windows-latest`. Clippy runs without `-D warnings` because about 78 style warnings remain. |
 | F4 | **Formatter and linter** | ⬜ open | `rustup component add rustfmt clippy`, then one formatting-only commit. |
 | F5 | **Version number** | ⬜ open | Still `0.1.0`. Bump to `0.2.0` for the Rules 18 milestone release. |
 | F6 | **Scenario evidence for the 37-task plan** | ✅ done | Covered by 175 passing tests, `profile_sim`, and `profile_bosses` headless bot sweeps. |
@@ -46,7 +46,7 @@ Status key: ✅ done · 🟡 partly done · ⬜ open · ❓ decision needed.
 | --- | --- | --- | --- |
 | U1 | **Human play session** | ⬜ open — most important | None of today's AI, boss, model, achievement or gamepad work has been played by a human. A 20-minute session per difficulty would catch what the tests can't: readability, feel, and the Spitter/Tank size changes. |
 | U2 | **Stun, dodge, recovery and bank poses** | ⬜ open | `Enemy::attack_phase()`, `ai.dodge_active_left` and locomotion data now exist in the simulation. Pass them through `EnemyAnim` (`render/models3d/mod.rs`) and `render/world.rs`, then add the poses per enemy file. This suits one shared-inputs agent followed by per-enemy agents. |
-| U3 | **Chaser exhaust glow colour** | ⬜ check | The mesh flame was made orange, but the additive glow was cyan. Check whether a later pass fixed it. |
+| U3 | **Chaser exhaust glow colour** | 🟡 source-checked | The plume uses `Material::Accent`, which is `mix(body cyan [74,211,249], signature teal [120,244,219], 0.62)`, and the additive glow uses the teal signature (`render/models3d/mod.rs:699`, `:923`). Both are cyan-teal, so the orange mismatch is gone. Still needs a visual check. |
 | U4 | **Brood Matriarch gait** | ⬜ check | `move_frac` was not written for the queen, so her walk ran at idle strength. Check against the current `bosses.rs`. |
 | U5 | **Docs drift** | 🟡 ongoing | Rules versions moved from 8 to 13 today. Several docs still quote older versions as current (check `CHARACTER_ART_SPECIFICATIONS.md` radii and `GAME_IMPROVEMENT_PLAN.md` header lines). A small "docs freshness" checker could grep for `rules version N` and compare it with `replay.rs`. |
 | U6 | **Crash report follow-up** | ⬜ open | The packaged-build crash that started the boss crash investigation has not been reproduced. Crash reports are now written to the player data folder; ask testers to send one if it happens again. |

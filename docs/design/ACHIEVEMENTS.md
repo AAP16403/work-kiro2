@@ -217,7 +217,7 @@ These are not decided. The code does what is described, and the owner should dec
    - Add the field to `RunStats` and its initializer in `RunStats::new`.
    - Add the hook method and call it from the sim at the right point.
    - Add the key to `run_value` or `run_float`.
-   - **Bump `SIMULATION_RULES_VERSION`** in `sim/replay.rs` (now 7). The module says any `RunStats` field change requires this. `RunStats` is part of the replay fingerprint. Recordings with a different rules version are rejected.
+   - **Bump `SIMULATION_RULES_VERSION`** in `sim/replay.rs` (now 20). The module says any `RunStats` field change requires this. `RunStats` is part of the replay fingerprint. Recordings with a different rules version are rejected.
    - If the stat can drop during a run, add the condition to `can_regress`, so it is only checked at settlement.
 4. **New lifetime stat:**
    - Add it to `AchTotals`, `ProgressData`, `default_progress`, `from_json_map`, `to_json_map`, `totals_of`, and `AchTotals::absorb`.

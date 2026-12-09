@@ -9,10 +9,8 @@ use crate::render::particles::ParticleSystem;
 use crate::render::player_art::PlayerVisualState;
 use crate::render::powerup_art::{draw_powerup_pickup, powerup_meta};
 use crate::render::sdf::{linear_rgba, linear_rgba_f, mix_rgb, SdfBatch};
-use crate::render::text::{AlignX, AlignY, FontId, TextBatch};
-use crate::sim::behaviors::{
-    SwarmMode, BOMBER_WINDUP_SECONDS, SWARM_SURGE_TELEGRAPH_SECONDS, TANK_WINDUP_SECONDS,
-};
+use crate::render::text::TextBatch;
+use crate::sim::behaviors::{SwarmMode, BOMBER_WINDUP_SECONDS, SWARM_SURGE_TELEGRAPH_SECONDS};
 use crate::sim::bosses::{
     abyss_fan_half_angle, brute_charge_lane, brute_charge_windup_time, eclipse_safe_angle,
     is_raged, thunder_cage_fan, thunder_cage_lanes, thunder_tripwire_segments,
@@ -35,8 +33,8 @@ use crate::sim::config::{
 };
 use crate::sim::drone::{DroneState, DRONE_RANGE};
 use crate::sim::enemy::{
-    swarm_formation_key, Enemy, EnemySubState, ABYSS_GAZE_TELEGRAPH, SWARMQUEEN_TELEGRAPH,
-    TRAPMASTER_TELEGRAPH, WOMB_PULSE_TELEGRAPH,
+    swarm_formation_key, AttackPhase, Enemy, EnemySubState, ABYSS_GAZE_TELEGRAPH,
+    SWARMQUEEN_TELEGRAPH, TRAPMASTER_TELEGRAPH, WOMB_PULSE_TELEGRAPH,
 };
 use crate::sim::events::ArenaEvent;
 use crate::sim::math::{iso_to_world_cam, mortar_landing_target, to_iso_cam, Vec2};
@@ -46,7 +44,7 @@ use crate::sim::skins::Palette;
 use crate::sim::state::SimState;
 use crate::sim::steer::safe_dir;
 use crate::sim::weapons::get_weapon_color;
-use crate::ui::theme::{ui_density, ui_scaled_font_px};
+use crate::ui::theme::ui_density;
 
 const FLAK_LIFT_PX: f32 = 16.0;
 const ENEMY_HEAD: [u8; 3] = [255, 85, 45];
@@ -70,6 +68,9 @@ pub struct WorldRenderer {
     prev_enemy_map: HashMap<u64, TrackedEnemy>,
     last_model_trail_at: HashMap<u64, f32>,
     model_facing: HashMap<u64, Vec2>,
+    // Eased windup strength per enemy id, so the windup tell fades in and out
+    // instead of snapping. Same keying and lifetime as model_facing.
+    model_windup: HashMap<u64, f32>,
     last_model_turn_at: f32,
     last_player_engine_trail_at: f32,
     rim_pulse: f32,
@@ -96,6 +97,7 @@ impl WorldRenderer {
             prev_enemy_map: HashMap::new(),
             last_model_trail_at: HashMap::new(),
             model_facing: HashMap::new(),
+            model_windup: HashMap::new(),
             last_model_turn_at: 0.0,
             last_player_engine_trail_at: -1.0,
             rim_pulse: 0.0,
@@ -113,6 +115,7 @@ impl WorldRenderer {
         self.prev_enemy_map.clear();
         self.last_model_trail_at.clear();
         self.model_facing.clear();
+        self.model_windup.clear();
         self.last_model_turn_at = self.real_time;
         self.last_player_engine_trail_at = -1.0;
         self.rim_pulse = 0.0;
@@ -277,6 +280,7 @@ impl WorldRenderer {
         self.last_model_trail_at
             .retain(|id, _| live_ids.contains(id));
         self.model_facing.retain(|id, _| live_ids.contains(id));
+        self.model_windup.retain(|id, _| live_ids.contains(id));
         let mut dropped = Vec::new();
         for (&id, tr) in &self.prev_enemy_map {
             if !live_ids.contains(&id) {
@@ -1297,6 +1301,7 @@ impl WorldRenderer {
                 shake,
                 rm,
                 &mut self.model_facing,
+                &mut self.model_windup,
                 model_turn_dt,
                 world_alpha,
                 world_add,
@@ -1728,42 +1733,23 @@ impl WorldRenderer {
                 let bloom_pad =
                     state.player.recoil * 0.45 + if state.auto_shoot { 0.0 } else { 2.5 };
                 let density = ui_density();
-                let r = (10.5 + bloom_pad) * density;
-                let tick = 5.5 * density;
-                ui_alpha.ring(mx, my, r, r, 1.7 * density, linear_rgba_f(r_col, 0.85, 1.0));
-                ui_alpha.line(
-                    mx - r - tick,
-                    my,
-                    mx - r + 2.0,
-                    my,
-                    1.8,
-                    linear_rgba_f([235, 245, 255], 0.9, 1.0),
+                let mut reticle_add = SdfBatch::default();
+                let reticle_id = crate::render::icons::IconId::reticle_from_weapon(
+                    &state.player.current_weapon.key,
+                    &state.player.current_weapon.projectile_type,
                 );
-                ui_alpha.line(
-                    mx + r - 2.0,
+                crate::render::icons::draw_icon(
+                    reticle_id,
+                    mx,
                     my,
-                    mx + r + tick,
-                    my,
-                    1.8,
-                    linear_rgba_f([235, 245, 255], 0.9, 1.0),
+                    (12.5 + bloom_pad) * density,
+                    r_col,
+                    0.95,
+                    motion_t,
+                    state.runtime.reduce_motion,
+                    ui_alpha,
+                    &mut reticle_add,
                 );
-                ui_alpha.line(
-                    mx,
-                    my - r - tick,
-                    mx,
-                    my - r + 2.0,
-                    1.8,
-                    linear_rgba_f([235, 245, 255], 0.9, 1.0),
-                );
-                ui_alpha.line(
-                    mx,
-                    my + r - 2.0,
-                    mx,
-                    my + r + tick,
-                    1.8,
-                    linear_rgba_f([235, 245, 255], 0.9, 1.0),
-                );
-                ui_alpha.circle(mx, my, 2.2, linear_rgba([255, 255, 255], 235, 1.0));
             }
         }
 
@@ -2155,7 +2141,23 @@ fn swarm_surge_warning_strength(state: &SimState, e: &Enemy) -> f32 {
     (1.0 - brain.subgroup_timers[subgroup] / SWARM_SURGE_TELEGRAPH_SECONDS).clamp(0.0, 1.0)
 }
 
+/// Time constant (seconds) for easing the windup tell in and out.
+const WINDUP_SMOOTH_SECONDS: f32 = 0.08;
+
+/// Windup strength in 0..=1 that drives the pose, scale and tint swell.
+///
+/// Non-boss roles take their windup fraction from `Enemy::attack_phase()`, so
+/// the renderer shares the sim's windup durations instead of copying them.
+/// Boss windups keep their own per-state durations below.
 fn enemy_windup_strength(e: &Enemy) -> f32 {
+    if !e.behavior.starts_with("boss_") {
+        return match e.attack_phase() {
+            AttackPhase::Windup { frac } => frac,
+            AttackPhase::Idle => attack_cd_windup_tell(e),
+            // Charging, dashing and recovering are not windups.
+            AttackPhase::Active | AttackPhase::Recover => 0.0,
+        };
+    }
     let ramp = |rem: f32, dur: f32| -> f32 {
         if dur <= 0.0 {
             1.0
@@ -2171,17 +2173,6 @@ fn enemy_windup_strength(e: &Enemy) -> f32 {
             ramp(e.ai.sub_timer, 0.72)
         }
         "boss_thunder" if e.ai.sub_state == EnemySubState::ThunderSpiralAttack => 0.85,
-        "chaser" if e.ai.lunge_windup > 0.0 => ramp(e.ai.lunge_windup, 0.22),
-        "charger" if e.ai.sub_state == EnemySubState::ChargerWindup => {
-            ramp(e.ai.state_timer.unwrap_or(0.0), 0.5)
-        }
-        "flyer" if e.ai.sub_state == EnemySubState::FlyerWindup => {
-            ramp(e.ai.state_timer.unwrap_or(0.0), 0.45)
-        }
-        "sniper" if e.ai.sub_state == EnemySubState::SniperWindup => ramp(e.ai.sub_timer, 0.92),
-        "ranged" if e.ai.sub_state == EnemySubState::RangedWindup => ramp(e.ai.sub_timer, 0.34),
-        "spitter" if e.ai.sub_state == EnemySubState::SpitterWindup => ramp(e.ai.sub_timer, 0.38),
-        "engineer" if e.ai.sub_state == EnemySubState::EngineerWindup => ramp(e.ai.sub_timer, 0.54),
         "boss_brute" if e.ai.sub_state == EnemySubState::BruteTelegraph => {
             ramp(e.ai.sub_timer, brute_charge_windup_time(e))
         }
@@ -2256,19 +2247,17 @@ fn enemy_windup_strength(e: &Enemy) -> f32 {
             ramp(e.ai.sub_timer, 0.72)
         }
         "boss_abyss_gaze" if e.ai.sub_state == EnemySubState::AbyssMeteorRain => 0.65,
-        "bomber" if e.ai.sub_state == EnemySubState::BomberWindup => {
-            ramp(e.ai.sub_timer, BOMBER_WINDUP_SECONDS)
-        }
-        "tank" if e.ai.sub_state == EnemySubState::TankWindup => {
-            ramp(e.ai.sub_timer, TANK_WINDUP_SECONDS)
-        }
-        _ => {
-            if e.attack_cd > 0.0 && e.attack_cd <= 0.35 {
-                1.0 - e.attack_cd / 0.35
-            } else {
-                0.0
-            }
-        }
+        _ => attack_cd_windup_tell(e),
+    }
+}
+
+/// Fallback windup tell taken from the attack cooldown, used for an enemy the
+/// sim reports as Idle and for boss states without a dedicated windup duration.
+fn attack_cd_windup_tell(e: &Enemy) -> f32 {
+    if e.attack_cd > 0.0 && e.attack_cd <= 0.35 {
+        1.0 - e.attack_cd / 0.35
+    } else {
+        0.0
     }
 }
 
@@ -2285,6 +2274,7 @@ fn draw_enemy(
     shake: Vec2,
     rm: bool,
     model_facing: &mut HashMap<u64, Vec2>,
+    model_windup: &mut HashMap<u64, f32>,
     model_turn_dt: f32,
     alpha_batch: &mut SdfBatch,
     add_batch: &mut SdfBatch,
@@ -2334,7 +2324,21 @@ fn draw_enemy(
     } else {
         0.0
     };
-    let windup = enemy_windup_strength(e).max(swarm_surge_warning);
+    let windup_target = enemy_windup_strength(e).max(swarm_surge_warning);
+    // Ease toward the target with a 0.08 s time constant on the same clamped
+    // real-time dt as the facing blend, so the tell does not drop to zero in a
+    // single frame when a windup ends. Reduced motion keeps the instant value.
+    let windup = {
+        let smoothed = model_windup.entry(e.id).or_insert(0.0);
+        let next = if rm {
+            windup_target
+        } else {
+            let k = 1.0 - (-model_turn_dt / WINDUP_SMOOTH_SECONDS).exp();
+            *smoothed + (windup_target - *smoothed) * k
+        };
+        *smoothed = next;
+        next
+    };
     let wpulse = 0.5 + 0.5 * (et * 18.0).sin();
     let k_wind = if windup > 0.0 {
         1.0 + 0.14 * windup + 0.06 * windup * wpulse
@@ -2466,6 +2470,11 @@ fn draw_enemy(
             } else {
                 to_player
             }
+        }
+        // Sniper turns to face its locked shot during the aim and lock phases
+        // (the lock is the tail of SniperWindup), not the player's current spot.
+        "sniper" if e.ai.sub_state == EnemySubState::SniperWindup => {
+            safe_dir(e.ai.sniper_aim - e.pos, to_player)
         }
         "ranged" | "spitter" | "sniper" => to_player,
         _ if e.vel.length_squared() > 9.0 => e.vel.normalized(),
@@ -5279,17 +5288,18 @@ fn draw_offscreen_indicators(
         if e.is_boss() {
             let pulse = 1.0 + 0.14 * (motion_t * 6.0).sin();
             let (ex, ey, dir) = draw_chevron(ui_alpha, sx, sy, 14.0 * ui_scale * pulse, col, true);
-            ui_text.draw(
-                "BOSS",
-                FontId::Bold,
-                ui_scaled_font_px(9.0, ui_scale, 8.0, 12.0),
-                ex - dir[0] * 18.0 * ui_scale,
-                ey - dir[1] * 18.0 * ui_scale,
-                AlignX::Center,
-                AlignY::Center,
-                [255, 220, 230],
-                235,
-                true,
+            let mut off_add = SdfBatch::default();
+            crate::render::icons::draw_icon(
+                crate::render::icons::IconId::OffscreenBoss,
+                ex - dir[0] * 17.0 * ui_scale,
+                ey - dir[1] * 17.0 * ui_scale,
+                9.5 * ui_scale,
+                [255, 110, 168],
+                0.96,
+                motion_t,
+                state.runtime.reduce_motion,
+                ui_alpha,
+                &mut off_add,
             );
         } else if e.behavior == "sniper" && e.ai.sub_state == EnemySubState::SniperWindup {
             let pulse = if state.runtime.reduce_motion {
@@ -5297,13 +5307,26 @@ fn draw_offscreen_indicators(
             } else {
                 1.0 + 0.16 * (motion_t * 10.0).sin()
             };
-            draw_chevron(
+            let (ex, ey, dir) = draw_chevron(
                 ui_alpha,
                 sx,
                 sy,
                 12.0 * ui_scale * pulse,
                 [255, 112, 165],
                 true,
+            );
+            let mut off_add = SdfBatch::default();
+            crate::render::icons::draw_icon(
+                crate::render::icons::IconId::OffscreenSniper,
+                ex - dir[0] * 15.0 * ui_scale,
+                ey - dir[1] * 15.0 * ui_scale,
+                8.5 * ui_scale,
+                [255, 112, 165],
+                0.96,
+                motion_t,
+                state.runtime.reduce_motion,
+                ui_alpha,
+                &mut off_add,
             );
         } else {
             let d2 = (sx - cx).powi(2) + (sy - cy).powi(2);
@@ -5326,19 +5349,20 @@ fn draw_offscreen_indicators(
         }
         let col = powerup_color(&pu.kind);
         let (ex, ey, dir) = draw_chevron(ui_alpha, sx, sy, 11.5 * ui_scale, col, true);
-        let meta = powerup_meta(&pu.kind);
-        ui_text.draw(
-            meta.short_code,
-            FontId::Bold,
-            ui_scaled_font_px(8.5, ui_scale, 8.0, 11.5),
+        let mut rare_add = SdfBatch::default();
+        crate::render::icons::draw_icon(
+            crate::render::icons::IconId::from_powerup(&pu.kind),
             ex - dir[0] * 16.0 * ui_scale,
             ey - dir[1] * 16.0 * ui_scale,
-            AlignX::Center,
-            AlignY::Center,
-            mix_rgb(col, [255, 255, 255], 0.55),
-            230,
-            true,
+            9.5 * ui_scale,
+            col,
+            0.96,
+            motion_t,
+            state.runtime.reduce_motion,
+            ui_alpha,
+            &mut rare_add,
         );
+        let _ = ui_text;
     }
 }
 

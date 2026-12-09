@@ -8,7 +8,7 @@ As of 2026-11-21. This section describes the current state. The dated entries be
 
 - The game is PLOUTO, built from the Rust crate `plouto_rs` (wgpu and winit). The Rust build is the primary game and the release target.
 - The Python game is archived in `archive/python` (224 files). It is not the launch path.
-- `SIMULATION_RULES_VERSION` is **18**. Replays recorded under older rules versions are rejected with an explicit rules-version message.
+- `SIMULATION_RULES_VERSION` is **21**. Replays recorded under older rules versions are rejected with an explicit rules-version message.
 - Full headless test suite: **175 passed, 0 failed, 1 adapter-dependent GPU test ignored** (`cargo test -p plouto_rs`). Tests cover simulation, squad tactics, Ultra combat, boss phase transitions, enemy behaviors, achievements, saves, and UI geometry.
 - Headless release performance:
   - `profile_sim`: median 631.2 µs, p95 864.2 µs at 112 actors; p95 3.8 µs on Wave 15 boss. Safely under the 16.67 ms 60 Hz budget.

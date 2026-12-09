@@ -1,9 +1,11 @@
 use std::f32::consts::PI;
 
 use crate::sim::ai_skill::AiSkill;
-use crate::sim::config::{DONUT_INNER_RATIO, MAP_DONUT, PLAYER_SPEED, ROOM_RADIUS_DEFAULT};
+use crate::sim::config::{MAP_DONUT, PLAYER_SPEED, ROOM_RADIUS_DEFAULT};
 use crate::sim::enemy::{assign_run_keys, unit_order_bias, Enemy, EnemyRole, EnemySubState};
-use crate::sim::math::{arena_edge_normal, arena_inside, clamp_entity_to_map, perp, Vec2};
+use crate::sim::math::{
+    arena_edge_normal, arena_inside, clamp_entity_to_map, donut_pit_radius, perp, Vec2,
+};
 use crate::sim::perception::Perception;
 use crate::sim::tactics::{SquadContext, SquadPermutation};
 
@@ -166,7 +168,7 @@ pub fn is_coordinated_behavior(key: &str) -> bool {
 
 #[inline]
 fn donut_segment_clears_pit(from: Vec2, to: Vec2, room_radius: f32, pad: f32) -> bool {
-    let pit_r = room_radius * DONUT_INNER_RATIO + pad * 0.5;
+    let pit_r = donut_pit_radius(room_radius, pad);
     let seg = to - from;
     let seg_len2 = seg.length_squared();
     if seg_len2 <= 1e-6 {
@@ -493,9 +495,18 @@ pub fn compute_formation_targets(
         0.0
     };
     // Tank blocks the player's active movement heading when moving (PhalanxScreen / wall blocking).
-    let wall_ang = if perception.intent_vel.length_squared() > 25.0 {
-        let intent_dir = perception.intent_vel.normalized();
-        let blended = safe_dir(formation.axis * 0.5 + intent_dir * 0.5, formation.axis);
+    // Blend in the player's heading continuously (smoothstep over 5..25 units/s of
+    // intent speed) instead of switching at a threshold, so the wall does not jump
+    // when the player starts or stops moving.
+    let intent_len = perception.intent_vel.length();
+    let u = ((intent_len - 5.0) / 20.0).clamp(0.0, 1.0);
+    let blend_t = u * u * (3.0 - 2.0 * u);
+    let wall_ang = if blend_t > 0.0 {
+        let intent_dir = safe_dir(perception.intent_vel, formation.axis);
+        let blended = safe_dir(
+            formation.axis * (1.0 - 0.5 * blend_t) + intent_dir * (0.5 * blend_t),
+            formation.axis,
+        );
         blended.y.atan2(blended.x)
     } else {
         base_ang

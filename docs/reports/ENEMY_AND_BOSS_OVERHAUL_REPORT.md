@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-17  
 **Scope:** `plouto_rs/src/sim/`, `plouto_rs/src/render/`, `plouto_rs/src/ui/screens.rs`, and `plouto_rs/tests/`  
-**Original pass:** `SIMULATION_RULES_VERSION` bumped `8` → `10` (`src/sim/replay.rs`). This report's original implementation/check results are historical; current source uses rules version 14.
+**Original pass:** `SIMULATION_RULES_VERSION` bumped `8` → `10` (`src/sim/replay.rs`). This report's original implementation/check results are historical; current source uses rules version 21.
 
 ---
 

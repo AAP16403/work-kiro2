@@ -1188,10 +1188,8 @@ impl PloutoApp {
                 } else {
                     1.0
                 };
-                let virtual_aim = matches!(
-                    self.input_device,
-                    InputDevice::Gamepad | InputDevice::Touch
-                );
+                let virtual_aim =
+                    matches!(self.input_device, InputDevice::Gamepad | InputDevice::Touch);
                 let aim_world = if virtual_aim {
                     sim.player.pos + self.last_aim_dir * AIM_DISTANCE
                 } else {
@@ -1296,6 +1294,7 @@ impl PloutoApp {
             AppScreen::Settings => {
                 self.settings_ui.draw(
                     &mut renderer.ui_alpha,
+                    &mut renderer.ui_add,
                     &mut renderer.ui_text,
                     view_w,
                     view_h,
@@ -1325,9 +1324,11 @@ impl PloutoApp {
             AppScreen::Paused => {
                 self.pause_ui.draw(
                     &mut renderer.ui_alpha,
+                    &mut renderer.ui_add,
                     &mut renderer.ui_text,
                     view_w,
                     view_h,
+                    rm,
                 );
             }
             AppScreen::BossReward => {
@@ -1344,6 +1345,7 @@ impl PloutoApp {
             AppScreen::GameOver => {
                 self.game_over_ui.draw(
                     &mut renderer.ui_alpha,
+                    &mut renderer.ui_add,
                     &mut renderer.ui_text,
                     view_w,
                     view_h,

@@ -7,6 +7,7 @@
 mod bosses;
 mod enemies;
 mod geom;
+mod icons;
 mod player;
 mod project;
 
@@ -22,6 +23,7 @@ use self::geom::*;
 use self::player::{player_yaw, project_player_point, PodMesh};
 use self::project::*;
 
+pub use self::icons::{draw_3d_icon, draw_title_crest_3d};
 pub use self::player::draw_player_pod;
 
 /// Presentation scale above the simulation radius for regular 3D enemy models.

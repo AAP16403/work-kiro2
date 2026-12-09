@@ -3,7 +3,7 @@ use std::f32::consts::TAU;
 use crate::sim::ai_skill::AiSkill;
 use crate::sim::config::{MAX_ACTIVE_CONSTRUCTIONS, TANK_PROJ_SPEED, TANK_PROJ_TTL, TANK_RANGE};
 use crate::sim::director::{attack_category_for_role, AttackDirector, AttackProposal};
-use crate::sim::enemy::{swarm_formation_key, Enemy, EnemyRole, EnemySubState};
+use crate::sim::enemy::{swarm_formation_key, Enemy, EnemyAi, EnemyRole, EnemySubState};
 use crate::sim::hazards::{
     ArenaCage, BossMeteor, GravityField, LaserBeam, PhalanxSpear, RefractionNode, Trap,
 };
@@ -32,6 +32,35 @@ pub const TANK_WINDUP_SECONDS: f32 = 0.48;
 pub const FLYER_WINDUP_SECONDS: f32 = 0.45;
 pub const FLYER_DASH_TIMEOUT_SECONDS: f32 = 1.35;
 pub const SWARM_SURGE_TELEGRAPH_SECONDS: f32 = 0.48;
+
+/// Enemy-time ramp from the previous aim-intent snapshot to the new one.
+const AIM_INTENT_BLEND_S: f32 = 0.12;
+/// Enemy-time ease for the chaser orbit flip (tangential weight to zero, swap, back).
+const ORBIT_FLIP_RAMP_S: f32 = 0.20;
+/// Enemy-time ease from slowed to full pursuit speed after a chaser lunge.
+const POST_LUNGE_EASE_S: f32 = 0.30;
+/// Width of the smoothstep window centred on each distance-band edge.
+const BAND_BLEND_WIDTH: f32 = 40.0;
+
+/// Hermite smoothstep on `[0, 1]` (input is clamped).
+fn smooth01(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Rises from 0 to 1 across a `BAND_BLEND_WIDTH` window centred on `edge` as `x` increases.
+fn band_rise(x: f32, edge: f32) -> f32 {
+    smooth01((x - (edge - BAND_BLEND_WIDTH * 0.5)) / BAND_BLEND_WIDTH)
+}
+
+/// Aim-intent value currently in use: eases from `aim_intent_prev` to `last_seen_intent`.
+fn aim_intent_shown(ai: &EnemyAi) -> Vec2 {
+    if ai.aim_intent_blend_t <= 0.0 {
+        return ai.last_seen_intent;
+    }
+    let s = smooth01(1.0 - ai.aim_intent_blend_t / AIM_INTENT_BLEND_S);
+    ai.aim_intent_prev + (ai.last_seen_intent - ai.aim_intent_prev) * s
+}
 
 #[derive(Debug, Clone)]
 pub struct SwarmBrain {
@@ -169,12 +198,21 @@ pub fn predict_target(
 ) -> Vec2 {
     enemy.ai.retarget_left = (enemy.ai.retarget_left - dt.max(0.0)).max(0.0);
     if enemy.ai.retarget_left <= 0.0 {
+        // The new snapshot ramps in from whatever intent is currently shown (no ramp on the first).
+        enemy.ai.aim_intent_prev = aim_intent_shown(&enemy.ai);
+        enemy.ai.aim_intent_blend_t = if enemy.ai.aim_intent_ready {
+            AIM_INTENT_BLEND_S
+        } else {
+            0.0
+        };
+        enemy.ai.aim_intent_ready = true;
         enemy.ai.last_seen_intent = perception.smoothed_vel * 0.72 + perception.intent_vel * 0.28;
         enemy.ai.retarget_left = skill.reaction_s;
     }
+    let v = aim_intent_shown(&enemy.ai);
+    enemy.ai.aim_intent_blend_t = (enemy.ai.aim_intent_blend_t - dt.max(0.0)).max(0.0);
 
     let d = perception.player_pos - shooter_pos;
-    let v = enemy.ai.last_seen_intent;
     let s = proj_speed.max(1.0);
 
     let a = v.length_squared() - s * s;
@@ -206,6 +244,12 @@ pub fn predict_target(
     t_hit = t_hit.clamp(0.0, 1.5);
 
     let raw_aim = perception.player_pos + v * (t_hit * skill.lead_quality);
+    // Keep the predicted point finite; fall back to the player's position otherwise.
+    let raw_aim = if raw_aim.x.is_finite() && raw_aim.y.is_finite() {
+        raw_aim
+    } else {
+        perception.player_pos
+    };
     let mut target = clamp_entity_to_map(raw_aim, room_radius, 8.0, map_type);
 
     if skill.aim_jitter_deg > 0.0 && jitter_scale > 0.0 {
@@ -1068,6 +1112,7 @@ pub fn commit_granted_attacks(
                     enemy.ai.sniper_aim = enemy.pos + aim * 360.0;
                     enemy.ai.sub_state = EnemySubState::EngineerWindup;
                     enemy.ai.sub_timer = 0.38;
+                    enemy.ai.windup_span = 0.38;
                     refresh_windup_telegraph(
                         lasers,
                         next_id,
@@ -1081,6 +1126,7 @@ pub fn commit_granted_attacks(
                         clamp_entity_to_map(enemy.ai.move_target, room_radius, 34.0, map_type);
                     enemy.ai.sub_state = EnemySubState::EngineerWindup;
                     enemy.ai.sub_timer = 0.54;
+                    enemy.ai.windup_span = 0.54;
                 }
                 if let Some(slot) = intents.get_mut(idx) {
                     *slot = Some(MoveIntent::hold());
@@ -1114,6 +1160,7 @@ pub fn commit_granted_attacks(
                 enemy.ai.sniper_aim = enemy.pos + aim * telegraph_range;
                 enemy.ai.sub_state = EnemySubState::RangedWindup;
                 enemy.ai.sub_timer = WINDUP;
+                enemy.ai.windup_span = WINDUP;
                 refresh_windup_telegraph(
                     lasers,
                     next_id,
@@ -1212,6 +1259,7 @@ pub fn commit_granted_attacks(
                     };
                 enemy.ai.sub_state = EnemySubState::TankWindup;
                 enemy.ai.sub_timer = TANK_WINDUP_SECONDS;
+                enemy.ai.windup_span = TANK_WINDUP_SECONDS;
                 refresh_windup_telegraph(
                     lasers,
                     next_id,
@@ -1281,29 +1329,27 @@ fn update_sniper(
     match enemy.ai.sub_state {
         EnemySubState::None => {
             enemy.ai.relocate_t = (enemy.ai.relocate_t - ctx.dt).max(0.0);
+            // Distance bands blend across their edges (smoothstep over BAND_BLEND_WIDTH)
+            // instead of switching hard: far (approach), near (retreat), and mid (strafe).
+            let far_w = band_rise(distance, COMFORT_FAR);
+            let near_w = 1.0 - band_rise(distance, COMFORT_NEAR);
+            let mid_w = (1.0 - far_w - near_w).max(0.0);
             let dodging = dodge.length_squared() > 1e-6;
             let (steer, speed_mult) = if dodging {
-                let radial = if distance > COMFORT_FAR {
-                    dir * 0.45
-                } else if distance < COMFORT_NEAR {
-                    -dir * 0.45
-                } else {
-                    Vec2::ZERO
-                };
+                let radial = dir * (0.45 * (far_w - near_w));
                 (radial + separation * 0.5 + dodge * 1.4, 0.95)
-            } else if distance > COMFORT_FAR {
-                (dir * 0.9 + separation * 0.6, 0.9)
-            } else if distance < COMFORT_NEAR {
-                (-dir * 0.95 + separation * 0.8, 0.95)
             } else {
                 let lat = if enemy.ai.relocate_t > 0.0 { 1.15 } else { 1.0 };
+                let mid_speed = if enemy.ai.relocate_t > 0.0 {
+                    0.92
+                } else {
+                    0.72
+                };
                 (
-                    perp(dir) * (sign * lat) + separation * 0.75,
-                    if enemy.ai.relocate_t > 0.0 {
-                        0.92
-                    } else {
-                        0.72
-                    },
+                    dir * (0.9 * far_w - 0.95 * near_w)
+                        + perp(dir) * (sign * lat * mid_w)
+                        + separation * (0.6 * far_w + 0.8 * near_w + 0.75 * mid_w),
+                    0.9 * far_w + 0.95 * near_w + mid_speed * mid_w,
                 )
             };
             let move_dir = steer_clear_of_obstacles(enemy, steer, ctx.obstacles);
@@ -1458,10 +1504,22 @@ fn update_chase(
         if aim_norm.length_squared() > 0.5
             && aim_norm.dot(from_player) >= 18.0_f32.to_radians().cos()
         {
-            orbit_sign = -orbit_sign;
-            enemy.ai.orbit_sign = Some(orbit_sign);
+            // The sign swap is deferred: the tangential weight eases to zero first (see below).
+            enemy.ai.orbit_flip_pending = true;
             enemy.ai.relocate_t = 0.65;
         }
+    }
+    // Orbit flip ramp (enemy time): ease the tangential weight to zero, swap the sign at zero,
+    // then ease it back in with the new sign. Runs every tick so a pending flip always completes.
+    if enemy.ai.orbit_flip_pending {
+        enemy.ai.orbit_gain = (enemy.ai.orbit_gain - ctx.dt.max(0.0) / ORBIT_FLIP_RAMP_S).max(0.0);
+        if enemy.ai.orbit_gain <= 0.0 {
+            orbit_sign = -orbit_sign;
+            enemy.ai.orbit_sign = Some(orbit_sign);
+            enemy.ai.orbit_flip_pending = false;
+        }
+    } else {
+        enemy.ai.orbit_gain = (enemy.ai.orbit_gain + ctx.dt.max(0.0) / ORBIT_FLIP_RAMP_S).min(1.0);
     }
     let predicted = predict_target(
         enemy.pos,
@@ -1476,7 +1534,7 @@ fn update_chase(
         0.0,
     );
     let dir_to = safe_dir(predicted - enemy.pos, Vec2::new(1.0, 0.0));
-    let orbit = perp(dir_to) * orbit_sign;
+    let orbit = perp(dir_to) * (orbit_sign * enemy.ai.orbit_gain);
     let dodge = if enemy.ai.lunge_windup <= 0.0 && enemy.ai.lunge_t <= 0.0 {
         dodge_player_projectiles(
             enemy,
@@ -1503,7 +1561,13 @@ fn update_chase(
 
     let lcd = enemy.ai.lunge_cd.unwrap_or(0.0) - ctx.dt;
     enemy.ai.lunge_cd = Some(lcd);
+    let was_lunging = enemy.ai.lunge_t > 0.0;
     enemy.ai.lunge_t = (enemy.ai.lunge_t - ctx.dt).max(0.0);
+    if was_lunging && enemy.ai.lunge_t <= 0.0 {
+        // The lunge just expired: pursuit eases back up to full speed instead of snapping.
+        enemy.ai.post_lunge_t = POST_LUNGE_EASE_S;
+    }
+    enemy.ai.post_lunge_t = (enemy.ai.post_lunge_t - ctx.dt.max(0.0)).max(0.0);
 
     if enemy.ai.lunge_windup > 0.0 {
         enemy.ai.lunge_windup = (enemy.ai.lunge_windup - ctx.dt).max(0.0);
@@ -1547,7 +1611,14 @@ fn update_chase(
     let mv =
         (dir_to * (1.0 + pressure * 0.25) + orbit * (0.28 + pressure * 0.35) + sep + dodge * 1.05)
             .normalized();
-    let speed_mult = 1.0 + pressure * 0.22;
+    // Post-lunge ease: 0.35x rising to 1.0x over POST_LUNGE_EASE_S (1.0x when not easing).
+    let post_lunge_scale = if enemy.ai.post_lunge_t > 0.0 {
+        let progress = 1.0 - enemy.ai.post_lunge_t / POST_LUNGE_EASE_S;
+        0.35 + 0.65 * smooth01(progress)
+    } else {
+        1.0
+    };
+    let speed_mult = (1.0 + pressure * 0.22) * post_lunge_scale;
     let move_dir = steer_clear_of_obstacles(enemy, mv, ctx.obstacles);
     if dodge.length_squared() > 1e-6 {
         MoveIntent::evade(move_dir, speed_mult)
@@ -1782,15 +1853,25 @@ fn update_flyer(
             } else {
                 (acc / count as f32).normalized() * 1.2
             };
-            let radial = if d > CIRCLING_DIST + 20.0 {
-                dir_to
-            } else if d < CIRCLING_DIST - 20.0 {
-                -dir_to
+            // Radial pull blends across its +/-20 edges (smoothstep) instead of switching on/off.
+            let radial_w =
+                band_rise(d, CIRCLING_DIST + 20.0) - (1.0 - band_rise(d, CIRCLING_DIST - 20.0));
+            let radial = dir_to * radial_w;
+            // Ease the strafe to zero, reverse it, then ease back in (same ramp as the chaser).
+            if enemy.ai.orbit_flip_pending {
+                enemy.ai.orbit_gain =
+                    (enemy.ai.orbit_gain - ctx.dt.max(0.0) / ORBIT_FLIP_RAMP_S).max(0.0);
+                if enemy.ai.orbit_gain <= 0.0 {
+                    let current = *enemy.ai.orbit_sign.get_or_insert(det_sign(enemy, true));
+                    enemy.ai.orbit_sign = Some(-current);
+                    enemy.ai.orbit_flip_pending = false;
+                }
             } else {
-                Vec2::ZERO
-            };
+                enemy.ai.orbit_gain =
+                    (enemy.ai.orbit_gain + ctx.dt.max(0.0) / ORBIT_FLIP_RAMP_S).min(1.0);
+            }
             let orbit_sign = *enemy.ai.orbit_sign.get_or_insert(det_sign(enemy, true));
-            let strafe = perp(dir_to) * orbit_sign;
+            let strafe = perp(dir_to) * (orbit_sign * enemy.ai.orbit_gain);
             let move_dir = steer_clear_of_obstacles(
                 enemy,
                 radial * 0.6 + strafe * 0.4 + sep * 0.5 + dodge * 0.85,
@@ -1822,8 +1903,8 @@ fn update_flyer(
             enemy.ai.state_timer = Some(dash_left);
             let dvec = enemy.ai.dash_target - enemy.pos;
             if dvec.length() < 20.0 || dash_left <= 0.0 {
-                let orbit_sign = *enemy.ai.orbit_sign.get_or_insert(det_sign(enemy, true));
-                enemy.ai.orbit_sign = Some(-orbit_sign);
+                // The strafe sign reverses through a ramp in FlyerCircling, not in one tick.
+                enemy.ai.orbit_flip_pending = true;
                 enemy.ai.sub_state = EnemySubState::FlyerCircling;
                 enemy.ai.state_timer = Some(CIRCLING_DUR + ctx.rng.range_f32(-0.5, 0.5));
                 return MoveIntent::hold();
@@ -1894,24 +1975,21 @@ fn update_bomber(
         ctx.rng,
     );
     let sign = det_sign(enemy, false);
+    // Distance bands (near 130, far 250) blend across their edges instead of switching hard.
+    let far_w = band_rise(dist_to_player, 250.0);
+    let near_w = 1.0 - band_rise(dist_to_player, 130.0);
+    let mid_w = (1.0 - far_w - near_w).max(0.0);
     let dodging = dodge.length_squared() > 1e-6;
     let (mv, speed_mult) = if dodging {
-        let radial = if dist_to_player < 130.0 {
-            -dir_to * 0.45
-        } else if dist_to_player > 250.0 {
-            dir_to * 0.45
-        } else {
-            Vec2::ZERO
-        };
+        let radial = dir_to * (0.45 * (far_w - near_w));
         ((radial + sep * 0.6 + dodge * 1.25).normalized(), 1.0)
-    } else if dist_to_player < 130.0 {
-        (((-dir_to) + sep).normalized(), 1.05)
-    } else if dist_to_player > 250.0 {
-        ((dir_to + sep * 0.8).normalized(), 0.9)
     } else {
+        let near_vec = -dir_to + sep;
+        let far_vec = dir_to + sep * 0.8;
+        let mid_vec = sep + Vec2::new(-dir_to.y, dir_to.x) * sign * 0.65;
         (
-            (sep + Vec2::new(-dir_to.y, dir_to.x) * sign * 0.65).normalized(),
-            0.75,
+            (near_vec * near_w + far_vec * far_w + mid_vec * mid_w).normalized(),
+            1.05 * near_w + 0.9 * far_w + 0.75 * mid_w,
         )
     };
     let move_dir = steer_clear_of_obstacles(enemy, mv, ctx.obstacles);
@@ -2019,16 +2097,15 @@ fn update_engineer(
             let mv = steer_clear_of_obstacles(enemy, strafe * 0.8 + sep, ctx.obstacles);
             MoveIntent::role(mv, 0.85, None)
         }
-    } else if d > 270.0 {
-        let move_dir = steer_clear_of_obstacles(enemy, dir_to, ctx.obstacles);
-        MoveIntent::role(move_dir, 0.85, None)
-    } else if d < 190.0 {
-        let move_dir = steer_clear_of_obstacles(enemy, -dir_to, ctx.obstacles);
-        MoveIntent::role(move_dir, 0.95, None)
     } else {
+        // Distance bands (far 270, near 190) blend across their edges instead of switching hard.
+        let far_w = band_rise(d, 270.0);
+        let near_w = 1.0 - band_rise(d, 190.0);
+        let mid_w = (1.0 - far_w - near_w).max(0.0);
         let strafe = perp(dir_to) * sign;
-        let mv = steer_clear_of_obstacles(enemy, strafe * 0.8 + sep + dir_to * 0.1, ctx.obstacles);
-        MoveIntent::role(mv, 0.85, None)
+        let steer = dir_to * (far_w - near_w) + (strafe * 0.8 + sep + dir_to * 0.1) * mid_w;
+        let move_dir = steer_clear_of_obstacles(enemy, steer, ctx.obstacles);
+        MoveIntent::role(move_dir, 0.85 * (far_w + mid_w) + 0.95 * near_w, None)
     };
 
     enemy.attack_cd -= ctx.dt;
@@ -2181,6 +2258,8 @@ fn update_ranged(
             enemy.ai.sniper_aim = enemy.pos + next_aim * telegraph_range;
             enemy.ai.sub_state = EnemySubState::RangedWindup;
             enemy.ai.sub_timer = 0.20;
+            // Follow-up keeps its 0.20 s windup; windup_span makes attack_phase() start at 0.
+            enemy.ai.windup_span = 0.20;
             refresh_windup_telegraph(
                 ctx.lasers,
                 ctx.next_id,
@@ -2226,23 +2305,23 @@ fn update_ranged(
     let sep = separation_inv_sq(enemy.pos, enemy.id, ctx.enemy_snaps, 44.0, 1.1);
     enemy.ai.relocate_t = (enemy.ai.relocate_t - ctx.dt).max(0.0);
 
+    // Distance bands (far 220, near 140) blend across their edges instead of switching hard.
+    let far_w = band_rise(d, 220.0);
+    let near_w = 1.0 - band_rise(d, 140.0);
+    let mid_w = (1.0 - far_w - near_w).max(0.0);
     let dodging = dodge.length_squared() > 1e-6;
     let (mv, speed_mult) = if dodging {
-        let radial = if d > 220.0 {
-            dir_to * 0.45
-        } else if d < 140.0 {
-            -dir_to * 0.45
-        } else {
-            Vec2::ZERO
-        };
+        let radial = dir_to * (0.45 * (far_w - near_w));
         ((radial + sep * 0.55 + dodge * 1.4).normalized(), 0.95)
-    } else if d > 220.0 {
-        ((dir_to * 0.95 + sep * 0.8).normalized(), 0.95)
-    } else if d < 140.0 {
-        (((-dir_to) * 0.95 + sep).normalized(), 0.95)
     } else {
         let lateral = strafe * if enemy.ai.relocate_t > 0.0 { 1.0 } else { 0.72 };
-        ((lateral + dir_to * 0.1 + sep * 0.9).normalized(), 0.75)
+        let far_vec = dir_to * 0.95 + sep * 0.8;
+        let near_vec = -dir_to * 0.95 + sep;
+        let mid_vec = lateral + dir_to * 0.1 + sep * 0.9;
+        (
+            (far_vec * far_w + near_vec * near_w + mid_vec * mid_w).normalized(),
+            0.95 * (far_w + near_w) + 0.75 * mid_w,
+        )
     };
     let move_dir = steer_clear_of_obstacles(enemy, mv, ctx.obstacles);
 
@@ -2341,23 +2420,23 @@ fn update_spitter(
         ctx.rng,
     );
 
+    // Distance bands (far 200, near 120) blend across their edges instead of switching hard.
+    let far_w = band_rise(d, 200.0);
+    let near_w = 1.0 - band_rise(d, 120.0);
+    let mid_w = (1.0 - far_w - near_w).max(0.0);
     let dodging = dodge.length_squared() > 1e-6;
     let (mv, speed_mult) = if dodging {
-        let radial = if d > 200.0 {
-            dir_to * 0.4
-        } else if d < 120.0 {
-            -dir_to * 0.4
-        } else {
-            Vec2::ZERO
-        };
+        let radial = dir_to * (0.4 * (far_w - near_w));
         ((radial + sep * 0.55 + dodge * 1.4).normalized(), 0.95)
-    } else if d > 200.0 {
-        ((dir_to * 0.75 + sep * 0.8).normalized(), 0.8)
-    } else if d < 120.0 {
-        (((-dir_to) * 0.75 + sep).normalized(), 0.95)
     } else {
         let strafe = perp(dir_to) * sign;
-        ((strafe * 0.9 + sep * 0.8 + dir_to * 0.1).normalized(), 0.95)
+        let far_vec = dir_to * 0.75 + sep * 0.8;
+        let near_vec = -dir_to * 0.75 + sep;
+        let mid_vec = strafe * 0.9 + sep * 0.8 + dir_to * 0.1;
+        (
+            (far_vec * far_w + near_vec * near_w + mid_vec * mid_w).normalized(),
+            0.8 * far_w + 0.95 * (near_w + mid_w),
+        )
     };
     let move_dir = steer_clear_of_obstacles(enemy, mv, ctx.obstacles);
 
@@ -2719,6 +2798,8 @@ fn update_tank(
             enemy.ai.turret_dir = follow_aim;
             enemy.ai.sniper_aim = enemy.pos + follow_aim * TANK_RANGE;
             enemy.ai.sub_timer = 0.26;
+            // Follow-up keeps its 0.26 s windup; windup_span makes attack_phase() start at 0.
+            enemy.ai.windup_span = 0.26;
             refresh_windup_telegraph(
                 ctx.lasers,
                 ctx.next_id,

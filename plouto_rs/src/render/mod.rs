@@ -1,5 +1,6 @@
 pub mod bloom;
 pub mod floor;
+pub mod icons;
 pub mod models3d;
 pub mod particles;
 pub mod player_art;

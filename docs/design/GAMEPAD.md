@@ -184,7 +184,7 @@ Settings UI (`ui/screens.rs`), row 4 of the left column, "controller options":
 - The pad feeds the same `SimInput` as the keyboard and mouse. `build_sim_input` produces `move_dir`, `aim_world`, `fire_held`, `boost_held`, `dash_pressed`, and `ultra_pressed`. Recording stores these inputs.
 - A recording made with a pad replays without a pad. Playback reads `SimInput` only.
 - Rumble and device state are not part of the simulation and are not recorded.
-- The current `SIMULATION_RULES_VERSION` is 14 (`sim/replay.rs`). Replays recorded before the current rules version are rejected for version mismatch (`replay.rs`, the check for `rules_version`).
+- The current `SIMULATION_RULES_VERSION` is 21 (`sim/replay.rs`). Replays recorded before the current rules version are rejected for version mismatch (`replay.rs`, the check for `rules_version`).
 - `--replay` playback never grants achievements. `--record` runs skip progress writes.
 
 ## 9. Code map

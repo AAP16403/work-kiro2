@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust with clippy and rustfmt
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache cargo registry and build output
+        uses: Swatinem/rust-cache@v2
+
+      - name: Type-check all targets
+        run: cargo check -p plouto_rs --all-targets
+
+      - name: Run headless test suite
+        run: cargo test -p plouto_rs --no-fail-fast
+
+      # Clippy currently reports style warnings in the existing code, so it
+      # does not use -D warnings yet. Deny-by-default lints still fail the job.
+      - name: Clippy (deny-by-default lints only)
+        run: cargo clippy -p plouto_rs --all-targets

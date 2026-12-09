@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::render::icons::{draw_icon, IconId};
 use crate::render::player_art::draw_character_preview;
 use crate::render::sdf::{linear_rgba, mix_rgb, SdfBatch};
 use crate::render::text::{AlignX, AlignY, FontId, FontPack, TextBatch};
@@ -8,10 +9,10 @@ use crate::sim::achievements::{
     progress_of, shown_description, shown_name, AchCategory, AchCondition, AchTotals,
     AchievementDef, RunStats, ACHIEVEMENTS,
 };
-use crate::sim::skins::{get_skin, unlock_hint, DEFAULT_SKIN_ID, SKINS};
+use crate::sim::skins::{get_skin, unlock_hint, UnlockRule, DEFAULT_SKIN_ID, SKINS};
 use crate::ui::theme::{
     draw_button, draw_chip, draw_panel, pt_px, ui_scale, ui_scale_cap, ButtonStyle, UiRect, ACCENT,
-    BACKGROUND, DANGER, MUTED, PANEL, SUCCESS, TEXT,
+    BACKGROUND, DANGER, GOLD, MUTED, PANEL, SUCCESS, TEXT,
 };
 
 const MESSAGE_SECONDS: f32 = 3.0;
@@ -509,7 +510,7 @@ impl HangarScreen {
         if self.tab == HangarTab::Skins {
             self.draw_skins_tab(&l, ui_alpha, ui_add, ui_text, fonts);
         } else {
-            self.draw_achievements_tab(&l, ui_alpha, ui_text, fonts);
+            self.draw_achievements_tab(&l, ui_alpha, ui_add, ui_text, fonts);
             let pg_px = pt_px(13.5, s, 10.0);
             draw_button(ui_alpha, ui_text, l.btn_prev, &self.btn_prev, pg_px, s);
             draw_button(ui_alpha, ui_text, l.btn_next, &self.btn_next, pg_px, s);
@@ -630,18 +631,30 @@ impl HangarScreen {
                 true,
             );
 
-            let (chip_txt, chip_col) = if is_selected {
-                ("SELECTED", ACCENT)
+            let (status_icon, chip_txt, chip_col) = if is_selected {
+                (IconId::SkinSelected, "SELECTED", ACCENT)
             } else if unlocked {
-                ("UNLOCKED", SUCCESS)
+                (IconId::SkinUnlocked, "UNLOCKED", SUCCESS)
             } else {
-                ("LOCKED", DANGER)
+                (IconId::SkinLocked, "LOCKED", DANGER)
             };
             let chip_rect = UiRect::new(
-                rect.x + pad,
+                rect.x + pad + 18.0 * s,
                 rect.y + rect.h - pad - 44.0 * s,
-                (94.0 * s).min(left_w),
+                (90.0 * s).min((left_w - 18.0 * s).max(40.0 * s)),
                 19.0 * s,
+            );
+            draw_icon(
+                status_icon,
+                rect.x + pad + 8.0 * s,
+                chip_rect.y + chip_rect.h * 0.5,
+                8.0 * s,
+                chip_col,
+                1.0,
+                self.t,
+                self.t == 0.0,
+                ui_alpha,
+                ui_add,
             );
             draw_chip(
                 ui_alpha,
@@ -696,10 +709,31 @@ impl HangarScreen {
                 &skin.palette,
             );
 
-            // Unlock rule (wrapped at bottom of card)
+            // Unlock rule icon + concise rule badge at bottom of card
+            let (rule_icon, rule_col) = match skin.unlock {
+                UnlockRule::Default => (IconId::SkinUnlocked, SUCCESS),
+                UnlockRule::Score(_) => (IconId::UnlockScore, GOLD),
+                UnlockRule::Wave(_) => (IconId::UnlockWave, ACCENT),
+                UnlockRule::Bosses(_) => (IconId::UnlockBoss, [194, 132, 255]),
+                UnlockRule::Kills(_) => (IconId::UnlockKills, DANGER),
+                UnlockRule::Achievement(_) => (IconId::UnlockAch, SUCCESS),
+            };
+            draw_icon(
+                rule_icon,
+                rect.x + pad + 7.5 * s,
+                rect.y + 15.0 * s,
+                7.2 * s,
+                if unlocked { rule_col } else { MUTED },
+                1.0,
+                self.t,
+                self.t == 0.0,
+                ui_alpha,
+                ui_add,
+            );
             let hint = unlock_hint(skin);
             let hint_px = pt_px(10.5, s, 8.5);
-            let hint_w = rect.w - 2.0 * pad;
+            let hint_x = rect.x + pad + 18.0 * s;
+            let hint_w = (rect.w - 2.0 * pad - 18.0 * s).max(40.0);
             let lines = fonts.wrap_lines(FontId::Regular, hint_px, &hint, hint_w);
             // Two lines at most. Anything beyond the second is folded into it with an ellipsis.
             let shown: Vec<String> = if lines.len() <= 2 {
@@ -717,7 +751,7 @@ impl HangarScreen {
                     line.as_str(),
                     FontId::Regular,
                     hint_px,
-                    rect.x + pad,
+                    hint_x,
                     rect.y + 8.0 * s + ((shown.len() - 1 - li) as f32) * line_step,
                     AlignX::Left,
                     AlignY::Bottom,
@@ -753,6 +787,7 @@ impl HangarScreen {
         &self,
         l: &HangarLayout,
         ui_alpha: &mut SdfBatch,
+        ui_add: &mut SdfBatch,
         ui_text: &mut TextBatch,
         fonts: &FontPack,
     ) {
@@ -770,8 +805,10 @@ impl HangarScreen {
         let chip_w = 92.0 * s;
         let chip_h = 20.0 * s;
         let right_w = 150.0 * s;
-        let text_x = l.area.x + 18.0 * s;
-        let text_w = (l.area.w - 18.0 * s - right_w - pad).max(120.0);
+        let icon_r = 21.0 * s;
+        let icon_x = l.area.x + 34.0 * s;
+        let text_x = l.area.x + 64.0 * s;
+        let text_w = (l.area.w - 64.0 * s - right_w - pad).max(120.0);
         // Right-hand column (chip, category, progress numbers) hangs off this edge.
         let right_edge = l.area.x + l.area.w - pad;
 
@@ -802,6 +839,44 @@ impl HangarScreen {
                 r.h,
                 2.0,
                 linear_rgba(if earned { SUCCESS } else { MUTED }, 240, 1.0),
+            );
+
+            // Achievement medallion icon (3D monolith if hidden secret, otherwise unique semantic sigil)
+            let (cat_icon, cat_col) = match ach.category {
+                AchCategory::Combat => (IconId::AchCatCombat, [255, 116, 98]),
+                AchCategory::Survival => (IconId::AchCatSurvival, [61, 224, 150]),
+                AchCategory::Bosses => (IconId::AchCatBosses, [194, 132, 255]),
+                AchCategory::Mastery => (IconId::AchCatMastery, GOLD),
+                AchCategory::Career => (IconId::AchCatCareer, ACCENT),
+            };
+            let is_secret_locked = ach.secret && !earned;
+            let ach_icon = if is_secret_locked {
+                IconId::AchSecretLocked
+            } else {
+                IconId::from_achievement(ach.id)
+            };
+            let icon_tint = if is_secret_locked {
+                MUTED
+            } else if earned {
+                cat_col
+            } else {
+                mix_rgb(cat_col, MUTED, 0.55)
+            };
+            draw_icon(
+                ach_icon,
+                icon_x,
+                row_y + row_h * 0.5,
+                icon_r,
+                icon_tint,
+                if earned || is_secret_locked {
+                    1.0
+                } else {
+                    0.65
+                },
+                self.t + i as f32 * 0.4,
+                self.t == 0.0,
+                ui_alpha,
+                ui_add,
             );
 
             let top = row_y + row_h - 10.0 * s;
@@ -857,12 +932,26 @@ impl HangarScreen {
                 s,
                 1.0,
             );
+            // 3D metallic category medallion next to category label
+            let cat_y = row_y + row_h - 41.0 * s;
+            draw_icon(
+                cat_icon,
+                right_edge - 62.0 * s,
+                cat_y,
+                7.5 * s,
+                cat_col,
+                0.95,
+                self.t + i as f32 * 0.5,
+                self.t == 0.0,
+                ui_alpha,
+                ui_add,
+            );
             ui_text.draw(
                 ach.category.label(),
                 FontId::Regular,
                 pt_px(9.5, s, 8.0),
                 right_edge,
-                row_y + row_h - 41.0 * s,
+                cat_y,
                 AlignX::Right,
                 AlignY::Center,
                 MUTED,

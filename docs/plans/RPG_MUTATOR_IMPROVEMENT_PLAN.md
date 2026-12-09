@@ -103,7 +103,7 @@ These boundaries keep the repair evidence focused on correctness and accurate co
 | Circular volley | Largest-gap search includes wrap-around and inserts deterministic midpoints. | Implemented |
 | Mutator selection | Unknown toggles return a normalized selection. | Implemented |
 | Player-facing text | Pickup, reward, mutator, and relic copy agrees with source effects. | Implemented |
-| Rules compatibility | Replay rules version is 14. | Implemented |
+| Rules compatibility | Replay rules version is 21. | Implemented |
 
 ## 7. Verification and release evidence
 

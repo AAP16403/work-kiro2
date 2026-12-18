@@ -11,6 +11,10 @@ pub const HIGH_SCORES_VERSION: i64 = 1;
 
 /// Atomically serialize and write a JSON object to `path` via a temp file + sync + rename.
 pub fn atomic_write_json(path: &Path, data: &Map<String, Value>) -> bool {
+    write_json(path, data, true)
+}
+
+fn write_json(path: &Path, data: &Map<String, Value>, overwrite: bool) -> bool {
     let serialized = match serde_json::to_string_pretty(&Value::Object(data.clone())) {
         Ok(s) => s,
         Err(_) => return false,
@@ -55,7 +59,11 @@ pub fn atomic_write_json(path: &Path, data: &Map<String, Value>) -> bool {
         return false;
     }
 
-    tmp.persist(&abs).is_ok()
+    if overwrite {
+        tmp.persist(&abs).is_ok()
+    } else {
+        tmp.persist_noclobber(&abs).is_ok()
+    }
 }
 
 /// Rename a corrupt save file to `<path>.corrupt-<n>` (first free n). Never panics.
@@ -141,10 +149,12 @@ pub fn save_versioned(path: &Path, data: &Map<String, Value>, current: i64) -> b
 
 /// Write `data` only if nothing exists at `path`. Never overwrites existing or corrupt files.
 pub fn create_if_missing(path: &Path, data: &Map<String, Value>, current: i64) -> bool {
+    // Fast path only. persist_noclobber also protects concurrent creation.
     if path.exists() {
         return false;
     }
-    save_versioned(path, data, current)
+    let stamped = with_version(data.clone(), current.max(read_version(data)));
+    write_json(path, &stamped, false)
 }
 
 /// Finite non-negative integer extraction compatible with Python's json number handling.
@@ -178,5 +188,35 @@ pub fn value_to_bool(v: &Value, default: bool) -> bool {
             _ => default,
         },
         _ => default,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_if_missing_preserves_existing_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("progress.json");
+        let data = Map::new();
+        assert!(create_if_missing(&path, &data, PROGRESS_VERSION));
+        let original = fs::read(&path).unwrap();
+        let parsed: Value = serde_json::from_slice(&original).unwrap();
+        assert_eq!(parsed[VERSION_KEY], PROGRESS_VERSION);
+        fs::write(&path, b"unreadable existing save").unwrap();
+        assert!(!create_if_missing(&path, &data, PROGRESS_VERSION));
+        assert_eq!(fs::read(&path).unwrap(), b"unreadable existing save");
+    }
+
+    #[test]
+    fn write_json_respects_no_clobber() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, b"existing").unwrap();
+        assert!(!write_json(&path, &Map::new(), false));
+        assert_eq!(fs::read(&path).unwrap(), b"existing");
+        assert!(write_json(&path, &Map::new(), true));
+        assert!(serde_json::from_slice::<Value>(&fs::read(path).unwrap()).is_ok());
     }
 }

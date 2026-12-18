@@ -1,6 +1,11 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
+function Get-Sha256FromFile([string]$Path) {
+    $stream = [System.IO.File]::OpenRead($Path)
+    try { return Get-Sha256FromStream $stream } finally { $stream.Dispose() }
+}
+
 function Get-Sha256FromStream([System.IO.Stream]$Stream) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try { return [System.BitConverter]::ToString($sha.ComputeHash($Stream)).Replace('-', '').ToLowerInvariant() }
@@ -30,7 +35,7 @@ try {
         'PLOUTO - Stellar Survival', 'Windows game build', '',
         'Extract this ZIP into a folder, then open Plouto.exe.',
         'Keep the executable, icon, and assets folder together. No Rust installation is needed.', '',
-        'Move: WASD or arrow keys', 'Aim and fire: mouse and left click',
+        'Move: WASD or arrow keys', 'Aim and fire: mouse and left click    Auto-fire: F',
         'Dash: Space    Boost: Shift    Ultra: Q or right click    Pause: Escape', '',
         'Gamepad (Xbox layout): Left stick move, Right stick aim, fire with RT, RB, or pushing the right stick',
         'Dash: A    Boost: LT or LB    Ultra: Y    Pause: Start', 'Menus: D-pad or left stick, A confirm, B back, Start for Escape',
@@ -45,7 +50,7 @@ try {
         [ordered]@{
             path = $_.FullName.Substring($stageDir.Length).TrimStart('\').Replace('\', '/')
             size = $_.Length
-            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            sha256 = Get-Sha256FromFile $_.FullName
         }
     })
     $friendManifest = [ordered]@{
@@ -86,7 +91,7 @@ try {
         $entry = $archive.GetEntry('Plouto.exe')
         $stream = $entry.Open()
         try { $zipHash = Get-Sha256FromStream $stream } finally { $stream.Dispose() }
-        $sourceHash = (Get-FileHash -LiteralPath (Join-Path $bundle 'Plouto.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sourceHash = Get-Sha256FromFile (Join-Path $bundle 'Plouto.exe')
         if ($zipHash -ne $sourceHash) { throw 'Friend archive executable hash does not match the release bundle.' }
     } finally { $archive.Dispose() }
 

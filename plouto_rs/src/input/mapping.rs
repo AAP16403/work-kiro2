@@ -4,8 +4,8 @@
 //! stick values in the range -1..1 with the Y axis pointing UP (positive y),
 //! which matches the gilrs convention used by `PadSnapshot`.
 //!
-//! World axis convention: stick up is world +y (the same as keyboard W in
-//! `App::build_sim_input`), and stick right is world +x (the same as D).
+//! Keyboard, gamepad and touch express directions in screen axes. Convert
+//! them once at the boundary so the ship and reticle follow those directions.
 
 use crate::sim::math::Vec2;
 
@@ -22,8 +22,7 @@ pub const AIM_FIRE_THRESHOLD: f32 = 0.5;
 /// World units in front of the player where the virtual aim point is placed.
 pub const AIM_DISTANCE: f32 = 260.0;
 
-/// Left-stick magnitude (after deadzone) above which a menu navigation
-/// direction is produced.
+/// Raw left-stick magnitude above which a menu navigation direction is produced.
 const NAV_THRESHOLD: f32 = 0.6;
 
 /// Delay before a held menu direction starts repeating, in seconds.
@@ -56,19 +55,26 @@ pub fn apply_radial_deadzone(v: [f32; 2], deadzone: f32) -> [f32; 2] {
     [v[0] * scale, v[1] * scale]
 }
 
-/// World-space movement vector. Magnitude is 0..1 after the deadzone, and the
-/// direction follows the stick (up is +y, right is +x).
+/// Invert the isometric projection without scaling analog input strength.
+/// Pointer input is already converted by iso_to_world_cam.
+pub fn screen_to_world_input(screen: Vec2) -> Vec2 {
+    use crate::sim::config::{ISO_SCALE_X, ISO_SCALE_Y};
+    let x = screen.x / ISO_SCALE_X;
+    let y = screen.y / ISO_SCALE_Y;
+    Vec2::new(x + y, y - x).normalized() * screen.length().min(1.0)
+}
+
+/// World-space movement vector with the stick's post-deadzone magnitude.
 pub fn stick_to_move(v: [f32; 2], deadzone: f32) -> Vec2 {
     let d = apply_radial_deadzone(v, deadzone);
-    Vec2::new(d[0], d[1])
+    screen_to_world_input(Vec2::new(d[0], d[1]))
 }
 
 /// Normalized world-space aim direction, or `None` while the stick is inside
 /// the deadzone. The caller keeps its last aim direction when this returns
 /// `None`, so the aim point holds still once the stick is released.
 pub fn stick_to_aim_dir(v: [f32; 2], deadzone: f32) -> Option<Vec2> {
-    let d = apply_radial_deadzone(v, deadzone);
-    let dir = Vec2::new(d[0], d[1]);
+    let dir = stick_to_move(v, deadzone);
     if dir.length_squared() <= 1e-12 {
         None
     } else {
@@ -147,17 +153,21 @@ impl NavRepeat {
         }
 
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
-        self.timer += dt;
         let threshold = if self.repeating {
             NAV_REPEAT_INTERVAL
         } else {
             NAV_INITIAL_DELAY
         };
-        if self.timer >= threshold {
-            self.timer -= threshold;
+        // A stalled frame can span many repeats. Emit at most one action per
+        // update and retain only the fractional interval, avoiding a burst of
+        // queued navigation after the frame resumes.
+        let elapsed = self.timer as f64 + dt as f64;
+        if elapsed >= threshold as f64 {
+            self.timer = ((elapsed - threshold as f64) % NAV_REPEAT_INTERVAL as f64) as f32;
             self.repeating = true;
             return Some(d);
         }
+        self.timer = elapsed as f32;
         None
     }
 }
@@ -165,5 +175,64 @@ impl NavRepeat {
 impl Default for NavRepeat {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_does_not_queue_repeats_after_a_stalled_frame() {
+        let mut repeat = NavRepeat::new();
+        let up = Some(NavDir4::Up);
+        assert_eq!(repeat.update(up, 0.0), up);
+        assert_eq!(repeat.update(up, 10.0), up);
+        assert_eq!(repeat.update(up, 0.0), None);
+        assert_eq!(repeat.update(up, 0.0), None);
+    }
+
+    #[test]
+    fn navigation_restarts_on_release_and_direction_change() {
+        let mut repeat = NavRepeat::new();
+        let up = Some(NavDir4::Up);
+        let right = Some(NavDir4::Right);
+        assert_eq!(repeat.update(up, 0.0), up);
+        assert_eq!(repeat.update(up, 0.2), None);
+        assert_eq!(repeat.update(up, 0.16), up);
+        assert_eq!(repeat.update(right, 0.0), right);
+        assert_eq!(repeat.update(None, 0.0), None);
+        assert_eq!(repeat.update(right, 0.0), right);
+    }
+
+    #[test]
+    fn projected_steering_and_aim_follow_the_stick_in_all_eight_directions() {
+        use crate::sim::math::to_iso_vec;
+        for x in -1..=1 {
+            for y in -1..=1 {
+                let screen = Vec2::new(x as f32, y as f32).normalized();
+                let stick = [screen.x * 0.6, screen.y * 0.6];
+                let movement = stick_to_move(stick, 0.2);
+                let aim = stick_to_aim_dir(stick, 0.2);
+                if screen == Vec2::ZERO {
+                    assert_eq!(movement, Vec2::ZERO);
+                    assert_eq!(aim, None);
+                } else {
+                    assert!((movement.length() - 0.5).abs() < 1e-5);
+                    assert!((to_iso_vec(movement) - screen).length() < 1e-5);
+                    assert!((to_iso_vec(aim.unwrap()) - screen).length() < 1e-5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_stick_values_are_neutral() {
+        assert_eq!(
+            apply_radial_deadzone([f32::NAN, 0.0], DEFAULT_DEADZONE),
+            [0.0, 0.0]
+        );
+        assert_eq!(stick_to_nav([f32::INFINITY, 1.0]), None);
+        assert_eq!(stick_to_nav([0.0, 1.0]), Some(NavDir4::Up));
     }
 }

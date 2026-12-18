@@ -26,8 +26,8 @@ use crate::audio::AudioManager;
 use crate::input::gamepad::{GamepadManager, PadButton, PadEvent, PadSnapshot};
 use crate::input::glyphs::InputDevice;
 use crate::input::mapping::{
-    apply_radial_deadzone, stick_to_aim_dir, stick_to_move, stick_to_nav, NavDir4, NavRepeat,
-    AIM_DISTANCE, AIM_FIRE_THRESHOLD, TRIGGER_THRESHOLD,
+    apply_radial_deadzone, screen_to_world_input, stick_to_aim_dir, stick_to_move, stick_to_nav,
+    NavDir4, NavRepeat, AIM_DISTANCE, AIM_FIRE_THRESHOLD, TRIGGER_THRESHOLD,
 };
 use crate::input::rumble::{rumble_for_events, RumbleRequest};
 use crate::input::touch::{TouchControls, TouchEvent, TouchLayout, TouchOwner, TouchPhase};
@@ -47,7 +47,7 @@ use crate::sim::achievements::{
 use crate::sim::config::RuntimeConfig;
 use crate::sim::daily::{challenge_for_date, today_iso, DailyResult, DAILY_ARENA_MARGIN};
 use crate::sim::math::Vec2;
-use crate::sim::replay::Recorder;
+use crate::sim::replay::{Recorder, RunChangeKind};
 use crate::sim::skins::get_skin;
 use crate::sim::state::{RunSetup, SimInput, SimState};
 use crate::sim::step::{apply_boss_perm_reward, apply_boss_temp_reward, step};
@@ -138,6 +138,7 @@ struct PloutoApp {
     settings_path: PathBuf,
     progress_path: PathBuf,
     scores_path: PathBuf,
+    menu_best_score: i32,
 
     settings: UserSettings,
     runtime_cfg: RuntimeConfig,
@@ -158,7 +159,6 @@ struct PloutoApp {
 
     sim: Option<SimState>,
     recorder: Option<Recorder>,
-    pending_temp_choice: Option<(&'static str, i32)>,
     game_over_settled: bool,
     /// Achievement ids already toasted during the current run (mid-run unlocks).
     live_toasted: Vec<&'static str>,
@@ -170,6 +170,7 @@ struct PloutoApp {
     keys: HashSet<KeyCode>,
     mouse_screen: [f32; 2],
     mouse_left_down: bool,
+    fire_queued: bool,
     mouse_right_down: bool,
     dash_queued: bool,
     ultra_queued: bool,
@@ -206,8 +207,10 @@ impl PloutoApp {
         let progress_path = resolve_data_file("progress.json");
         let scores_path = resolve_data_file("high_scores.json");
 
-        ensure_progress_file(&progress_path);
-        ensure_high_scores_file(&scores_path);
+        if config.record_path.is_none() {
+            ensure_progress_file(&progress_path);
+            ensure_high_scores_file(&scores_path);
+        }
 
         let settings = load_settings(&settings_path);
         let progress = load_progress(&progress_path);
@@ -218,6 +221,8 @@ impl PloutoApp {
         let mut audio = AudioManager::new(settings.sfx_volume, settings.music_volume);
         audio.play_music(Some("menu"), 0.6);
 
+        let mut menu = MenuScreen::new();
+        menu.set_loadout(&progress.selected_skin, &settings);
         let settings_ui = SettingsScreen::new(
             settings.clone(),
             runtime_cfg.enable_advanced_fx,
@@ -236,6 +241,7 @@ impl PloutoApp {
             renderer: None,
             settings_path,
             progress_path,
+            menu_best_score: top_score(&scores_path, &settings.difficulty),
             scores_path,
             settings,
             runtime_cfg,
@@ -245,7 +251,7 @@ impl PloutoApp {
             fade: ScreenFade::new(),
             world: WorldRenderer::new(),
             hud: HudState::new(),
-            menu: MenuScreen::new(),
+            menu,
             settings_ui,
             guide: GuideScreen::new(),
             hangar: HangarScreen::new(),
@@ -254,7 +260,6 @@ impl PloutoApp {
             game_over_ui: GameOverScreen::new(),
             sim: None,
             recorder: None,
-            pending_temp_choice: None,
             game_over_settled: false,
             live_toasted: Vec::new(),
             live_check_acc: 0.0,
@@ -262,6 +267,7 @@ impl PloutoApp {
             keys: HashSet::new(),
             mouse_screen: [490.0, 310.0],
             mouse_left_down: false,
+            fire_queued: false,
             mouse_right_down: false,
             dash_queued: false,
             ultra_queued: false,
@@ -284,7 +290,7 @@ impl PloutoApp {
             } else {
                 InputDevice::default()
             },
-            last_aim_dir: Vec2::new(1.0, 0.0),
+            last_aim_dir: screen_to_world_input(Vec2::new(1.0, 0.0)),
             last_os_cursor: None,
             pad_last_t: Instant::now(),
             rumble_until: None,
@@ -313,6 +319,7 @@ impl PloutoApp {
         match next {
             AppScreen::Menu => {
                 self.menu.replay_intro(self.settings.reduced_motion);
+                self.menu_best_score = top_score(&self.scores_path, &self.settings.difficulty);
                 self.flush_recorder();
                 self.sim = None;
                 self.audio.duck(1.0, 0.2);
@@ -323,6 +330,8 @@ impl PloutoApp {
                     .mutator_id
                     .to_string();
                 self.progress = load_progress(&self.progress_path);
+                self.menu
+                    .set_loadout(&self.progress.selected_skin, &self.settings);
             }
             AppScreen::Hangar => {
                 self.hangar.open(&self.progress_path);
@@ -355,8 +364,10 @@ impl PloutoApp {
 
     fn clear_transient_input(&mut self) {
         self.keys.clear();
+        self.settings_ui.on_mouse_release();
         self.mouse_left_down = false;
         self.mouse_right_down = false;
+        self.fire_queued = false;
         self.dash_queued = false;
         self.ultra_queued = false;
         self.touch.cancel_all();
@@ -377,6 +388,21 @@ impl PloutoApp {
         save_settings(&self.settings_path, &self.settings);
         if let Some(sim) = &mut self.sim {
             sim.auto_shoot = self.settings.auto_shoot;
+            if let Some(rec) = &mut self.recorder {
+                rec.push_change(RunChangeKind::AutoShoot(sim.auto_shoot), sim);
+            }
+            self.hud.toasts.push(
+                if sim.auto_shoot {
+                    "Auto-fire on"
+                } else {
+                    "Auto-fire off"
+                },
+                if sim.auto_shoot {
+                    "Aim to fire continuously"
+                } else {
+                    "Use manual fire"
+                },
+            );
         }
     }
 
@@ -531,8 +557,6 @@ impl PloutoApp {
         let mut rt = RuntimeConfig::from_defaults();
         self.settings.apply_to_runtime(&mut rt);
         rt.arena_margin = arena_margin;
-        rt.enable_advanced_fx = self.settings_ui.enable_advanced_fx;
-        rt.use_player_art = self.settings_ui.use_player_art;
         self.runtime_cfg = rt.clone();
 
         let setup = RunSetup {
@@ -557,7 +581,6 @@ impl PloutoApp {
             self.recorder = Some(Recorder::from_state(&state, sim_view_w, sim_view_h));
         }
         self.sim = Some(state);
-        self.pending_temp_choice = None;
         self.game_over_settled = false;
         self.live_toasted.clear();
         self.live_check_acc = 0.0;
@@ -583,7 +606,7 @@ impl PloutoApp {
     }
 
     /// Death: settles the run and shows the game-over screen.
-    fn settle_game_over(&mut self) {
+    fn settle_game_over(&mut self, events: &[crate::sim::state::SimEvent]) {
         let Some(res) = self.settle_run() else {
             return;
         };
@@ -601,6 +624,8 @@ impl PloutoApp {
             &res.near,
             confirm_held,
         );
+        self.game_over_ui.set_final_hit(events);
+        self.game_over_ui.save_notice = res.save_notice;
         self.enter_screen(AppScreen::GameOver);
     }
 
@@ -617,7 +642,7 @@ impl PloutoApp {
     }
 
     /// Settles the current run exactly once: finishes its stats, submits the high score, saves
-    /// progress and queues unlock toasts. Returns `None` when there is no run or it already settled.
+    /// progress and collects unlocks. Returns `None` when there is no run or it already settled.
     fn settle_run(&mut self) -> Option<RunSettlement> {
         if self.game_over_settled || self.sim.is_none() {
             return None;
@@ -639,7 +664,16 @@ impl PloutoApp {
             sim.time,
             Some(sim.score.best_combo),
         );
-        let outcome = submit_score(&self.scores_path, &mut sim.score, sim.wave, None);
+        let outcome = if skip_progress {
+            SubmitOutcome {
+                is_new_best: false,
+                rank: 0,
+                points_to_next: None,
+                saved: false,
+            }
+        } else {
+            submit_score(&self.scores_path, &mut sim.score, sim.wave, None)
+        };
 
         // Mutator count and daily flag come from the run, not from the replay-hashed RunStats.
         let ctx = RunContext {
@@ -668,6 +702,13 @@ impl PloutoApp {
             Some(end_run(&sim.run_stats, &ctx, &self.progress_path))
         };
 
+        let save_notice = match (summary.as_ref().map(|s| s.saved), outcome.saved) {
+            (None, _) => Some("Recording mode - scores and progress disabled"),
+            (Some(false), false) => Some("Could not save score or progress"),
+            (Some(false), true) => Some("Could not save progress"),
+            (Some(true), false) => Some("Could not save high score"),
+            (Some(true), true) => None,
+        };
         let mut unlocked: Vec<String> = Vec::new();
         let mut daily: Option<DailyResult> = None;
         if let Some(summary) = summary {
@@ -682,26 +723,21 @@ impl PloutoApp {
                 self.progress = progress;
                 for id in new_achievements {
                     unlocked.push(name_of(id).to_string());
-                    // Mid-run toasts already announced this one.
-                    if !self.live_toasted.contains(&id) {
-                        self.hud.toasts.push("Achievement Unlocked", name_of(id));
-                    }
                 }
                 for skin_id in new_skins {
                     let sname = get_skin(skin_id).map(|s| s.name).unwrap_or(skin_id);
-                    self.hud.toasts.push("Skin Unlocked", sname);
+                    unlocked.push(sname.to_string());
                 }
                 daily = daily_outcome;
-            } else {
-                self.hud.toasts.push(
-                    "Progress Not Saved",
-                    "progress.json could not be written. Check the file and its folder.",
-                );
             }
         }
 
         let totals = totals_of(&progress_before).projected(&view);
-        let near = near_misses(&view, &totals, &self.progress.achievements);
+        let near = if save_notice.is_some() {
+            Vec::new()
+        } else {
+            near_misses(&view, &totals, &self.progress.achievements)
+        };
 
         Some(RunSettlement {
             score,
@@ -714,6 +750,7 @@ impl PloutoApp {
             daily,
             unlocked,
             near,
+            save_notice,
         })
     }
 
@@ -795,7 +832,7 @@ impl PloutoApp {
         // Always drain gilrs, even while disabled, so stale presses do not
         // queue up and fire the moment support is switched back on.
         let events = self.gamepad.poll();
-        if !self.gamepad_on() {
+        if !self.gamepad_on() || !self.window.as_ref().is_some_and(|win| win.has_focus()) {
             return;
         }
 
@@ -858,10 +895,10 @@ impl PloutoApp {
         toggle_fullscreen: Option<bool>,
         arena_resized: bool,
     ) {
+        self.settings_ui.settings.enable_advanced_fx = self.settings_ui.enable_advanced_fx;
+        self.settings_ui.settings.use_player_art = self.settings_ui.use_player_art;
         self.settings = self.settings_ui.settings.clone();
         self.settings.apply_to_runtime(&mut self.runtime_cfg);
-        self.runtime_cfg.enable_advanced_fx = self.settings_ui.enable_advanced_fx;
-        self.runtime_cfg.use_player_art = self.settings_ui.use_player_art;
 
         self.audio.set_volumes(
             Some(self.settings.music_volume),
@@ -909,7 +946,7 @@ impl PloutoApp {
             my -= 1.0;
         }
         let mut move_dir = if mx != 0.0 || my != 0.0 {
-            Vec2::new(mx, my).normalized()
+            screen_to_world_input(Vec2::new(mx, my))
         } else {
             Vec2::ZERO
         };
@@ -923,7 +960,11 @@ impl PloutoApp {
         );
         let mut boost_held =
             self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
-        let mut fire_held = self.mouse_left_down || state.auto_shoot;
+        // A click can begin and end between two fixed updates.
+        let mut fire_held = self.mouse_left_down || state.auto_shoot || self.fire_queued;
+        if state.hitstop <= 0.0 {
+            self.fire_queued = false;
+        }
         let mut ultra_held = self.keys.contains(&KeyCode::KeyQ) || self.mouse_right_down;
 
         if self.gamepad_mode() {
@@ -965,12 +1006,12 @@ impl PloutoApp {
             let layout = self.touch_layout();
             let touch = self.touch.sample(layout);
             if mx == 0.0 && my == 0.0 {
-                // Touch coordinates have +Y downward; world movement uses +Y upward.
-                move_dir = Vec2::new(touch.move_dir[0], -touch.move_dir[1]);
+                // handle_touch already converted OS positions to bottom-left coordinates.
+                move_dir = screen_to_world_input(Vec2::new(touch.move_dir[0], touch.move_dir[1]));
             }
             if let Some(dir) = touch.aim_dir {
                 // Keep touch aim in the same world-axis convention as firing and rendering.
-                self.last_aim_dir = Vec2::new(dir[0], -dir[1]).normalized();
+                self.last_aim_dir = screen_to_world_input(Vec2::new(dir[0], dir[1])).normalized();
             }
             let aim_point = state.player.pos + self.last_aim_dir * AIM_DISTANCE;
             let (sx, sy) = crate::sim::math::to_iso_pointer_cam(
@@ -1103,7 +1144,7 @@ impl PloutoApp {
 
                     // A run that ended on this step never offers a boss reward.
                     if is_over {
-                        self.settle_game_over();
+                        self.settle_game_over(&events);
                         break;
                     }
                     if let Some(offer) = boss_offer {
@@ -1235,29 +1276,35 @@ impl PloutoApp {
                     &mut renderer.ui_text,
                     s,
                 );
-                #[cfg(target_os = "android")]
-                self.hud.draw_touch(
-                    sim,
-                    self.world.particles.banners.front(),
-                    TouchLayout::new(view_w, view_h, self.touch_density),
-                    &self.touch,
-                    self.screen == AppScreen::Playing,
-                    &mut renderer.ui_alpha,
-                    &mut renderer.ui_add,
-                    &mut renderer.ui_text,
-                    &renderer.text.fonts,
-                );
-                #[cfg(not(target_os = "android"))]
-                self.hud.draw_with_badges(
-                    sim,
-                    self.world.particles.banners.front(),
-                    view_w,
-                    view_h,
-                    &mut renderer.ui_alpha,
-                    Some(&mut renderer.ui_add),
-                    &mut renderer.ui_text,
-                    &renderer.text.fonts,
-                );
+                // Text is submitted after the overlay panels. Keep combat notices
+                // and floating damage numbers out of modal screens.
+                if self.screen == AppScreen::Playing {
+                    #[cfg(target_os = "android")]
+                    self.hud.draw_touch(
+                        sim,
+                        self.world.particles.banners.front(),
+                        TouchLayout::new(view_w, view_h, self.touch_density),
+                        &self.touch,
+                        self.screen == AppScreen::Playing,
+                        &mut renderer.ui_alpha,
+                        &mut renderer.ui_add,
+                        &mut renderer.ui_text,
+                        &renderer.text.fonts,
+                    );
+                    #[cfg(not(target_os = "android"))]
+                    self.hud.draw_with_badges(
+                        sim,
+                        self.world.particles.banners.front(),
+                        view_w,
+                        view_h,
+                        &mut renderer.ui_alpha,
+                        Some(&mut renderer.ui_add),
+                        &mut renderer.ui_text,
+                        &renderer.text.fonts,
+                    );
+                } else {
+                    renderer.ui_text.clear();
+                }
             }
         } else {
             self.world.draw_menu_backdrop(
@@ -1273,7 +1320,6 @@ impl PloutoApp {
         // Foreground UI Screens
         match self.screen {
             AppScreen::Menu => {
-                let best = top_score(&self.scores_path, &self.settings.difficulty);
                 let daily_entry = self.progress.daily.get(&self.daily_date);
                 self.menu.draw(
                     &mut renderer.ui_alpha,
@@ -1282,7 +1328,7 @@ impl PloutoApp {
                     &renderer.text.fonts,
                     view_w,
                     view_h,
-                    best,
+                    self.menu_best_score,
                     &self.settings.difficulty,
                     &self.daily_date,
                     &self.daily_mut_id,
@@ -1436,6 +1482,7 @@ impl PloutoApp {
 
     fn toggle_fullscreen(&mut self) {
         self.settings.fullscreen = !self.settings.fullscreen;
+        self.settings_ui.settings.fullscreen = self.settings.fullscreen;
         if let Some(win) = &self.window {
             win.set_fullscreen(if self.settings.fullscreen {
                 Some(Fullscreen::Borderless(None))
@@ -1457,7 +1504,7 @@ impl PloutoApp {
             MouseButton::Left => {
                 self.mouse_left_down = true;
                 match self.screen {
-                    AppScreen::Playing => {}
+                    AppScreen::Playing => self.fire_queued = true,
                     AppScreen::Menu => {
                         match self.menu.on_mouse_press(
                             mx,
@@ -1563,32 +1610,8 @@ impl PloutoApp {
                         self.apply_boss_reward_action(act);
                     }
                     AppScreen::GameOver => {
-                        match self.game_over_ui.on_mouse_press(mx, my, view_w, view_h) {
-                            GameOverAction::Retry => {
-                                let daily = self
-                                    .sim
-                                    .as_ref()
-                                    .and_then(|s| s.daily_date.as_ref())
-                                    .is_some();
-                                if let Some((_, d)) = self.fade.trigger(
-                                    AppScreen::Playing,
-                                    daily,
-                                    self.settings.reduced_motion,
-                                ) {
-                                    self.start_run(d);
-                                }
-                            }
-                            GameOverAction::QuitToMenu => {
-                                if let Some((t, _)) = self.fade.trigger(
-                                    AppScreen::Menu,
-                                    false,
-                                    self.settings.reduced_motion,
-                                ) {
-                                    self.enter_screen(t);
-                                }
-                            }
-                            GameOverAction::None => {}
-                        }
+                        let action = self.game_over_ui.on_mouse_press(mx, my, view_w, view_h);
+                        self.handle_game_over_action(action);
                     }
                 }
             }
@@ -1602,13 +1625,31 @@ impl PloutoApp {
         }
     }
 
+    fn handle_game_over_action(&mut self, action: GameOverAction) {
+        match action {
+            GameOverAction::Retry => {
+                let daily = self.sim.as_ref().is_some_and(|s| s.daily_date.is_some());
+                if let Some((_, d)) =
+                    self.fade
+                        .trigger(AppScreen::Playing, daily, self.settings.reduced_motion)
+                {
+                    self.start_run(d);
+                }
+            }
+            GameOverAction::QuitToMenu => self.transition_menu_screen(AppScreen::Menu),
+            GameOverAction::None => {}
+        }
+    }
+
     fn apply_boss_reward_action(&mut self, act: BossRewardAction) {
         let (view_w, view_h) = self.view_size();
         match act {
             BossRewardAction::TempPicked { key, duration } => {
-                self.pending_temp_choice = Some((key, duration));
                 if let Some(sim) = &mut self.sim {
                     let evs = apply_boss_temp_reward(sim, key, duration);
+                    if let Some(rec) = &mut self.recorder {
+                        rec.push_reward_with_state(key, duration, "", sim);
+                    }
                     self.audio.handle_sim_events(&evs);
                     self.world
                         .on_step_post(sim, &evs, view_w as f32, view_h as f32);
@@ -1620,10 +1661,8 @@ impl PloutoApp {
                     let evs = apply_boss_perm_reward(sim, key);
                     applied = sim.pending_boss_reward.is_none();
                     if applied {
-                        if let (Some(rec), Some((tk, td))) =
-                            (&mut self.recorder, self.pending_temp_choice.take())
-                        {
-                            rec.push_reward_with_state(tk, td, key, sim);
+                        if let Some(rec) = &mut self.recorder {
+                            rec.push_reward_with_state("", 0, key, sim);
                         }
                         self.audio.handle_sim_events(&evs);
                         self.world
@@ -1658,6 +1697,7 @@ impl PloutoApp {
             AppScreen::Playing => match code {
                 KeyCode::Space => self.dash_queued = true,
                 KeyCode::KeyQ => self.ultra_queued = true,
+                KeyCode::KeyF => self.toggle_auto_fire(),
                 KeyCode::Escape => self.enter_screen(AppScreen::Paused),
                 _ => {}
             },
@@ -1824,22 +1864,13 @@ impl PloutoApp {
             }
             AppScreen::GameOver => {
                 if confirm || code == KeyCode::Space {
-                    if self.game_over_ui.on_confirm_key() == GameOverAction::Retry {
-                        let daily = self
-                            .sim
-                            .as_ref()
-                            .and_then(|s| s.daily_date.as_ref())
-                            .is_some();
-                        if let Some((_, d)) = self.fade.trigger(
-                            AppScreen::Playing,
-                            daily,
-                            self.settings.reduced_motion,
-                        ) {
-                            self.start_run(d);
-                        }
-                    }
+                    self.handle_game_over_action(self.game_over_ui.on_confirm_key());
                 } else if esc {
-                    self.enter_screen(AppScreen::Menu);
+                    self.handle_game_over_action(GameOverAction::QuitToMenu);
+                } else if matches!(code, KeyCode::ArrowLeft | KeyCode::KeyA) {
+                    self.game_over_ui.select_menu(false);
+                } else if matches!(code, KeyCode::ArrowRight | KeyCode::KeyD) {
+                    self.game_over_ui.select_menu(true);
                 }
             }
         }
@@ -1925,7 +1956,16 @@ impl ApplicationHandler for PloutoApp {
                         gpu.resize(new_size.width, new_size.height);
                         renderer.resize(gpu);
                         if let Some(sim) = &mut self.sim {
-                            sim.on_view_resized(sim_view_w, sim_view_h, self.settings.arena_margin);
+                            sim.on_view_resized(sim_view_w, sim_view_h, sim.arena_margin);
+                            if let Some(rec) = &mut self.recorder {
+                                rec.push_change(
+                                    RunChangeKind::Resize {
+                                        width: sim_view_w,
+                                        height: sim_view_h,
+                                    },
+                                    sim,
+                                );
+                            }
                         }
                     }
                 }
@@ -1941,11 +1981,12 @@ impl ApplicationHandler for PloutoApp {
                     self.enter_screen(AppScreen::Paused);
                 }
             }
-            #[cfg(target_os = "android")]
             WindowEvent::Focused(true) => {
-                let now = Instant::now();
-                self.last_frame = now;
-                self.next_android_frame = now;
+                self.last_frame = Instant::now();
+                #[cfg(target_os = "android")]
+                {
+                    self.next_android_frame = self.last_frame;
+                }
             }
             WindowEvent::Touch(touch) => self.handle_touch(touch, event_loop),
             WindowEvent::CursorMoved { position, .. } => {
@@ -2062,7 +2103,15 @@ impl ApplicationHandler for PloutoApp {
         }
         #[cfg(not(target_os = "android"))]
         if let Some(win) = &self.window {
-            win.request_redraw();
+            if win.has_focus() {
+                event_loop.set_control_flow(ControlFlow::Poll);
+                win.request_redraw();
+            } else {
+                // Keep draining controller events without rendering a full-rate background window.
+                event_loop.set_control_flow(ControlFlow::WaitUntil(
+                    Instant::now() + Duration::from_millis(100),
+                ));
+            }
         }
     }
 }
@@ -2077,7 +2126,8 @@ struct RunSettlement {
     outcome: SubmitOutcome,
     mutator_ids: Vec<String>,
     daily: Option<DailyResult>,
-    /// Display names of the achievements this run unlocked.
+    save_notice: Option<&'static str>,
+    /// Display names of the achievements and skins this run unlocked.
     unlocked: Vec<String>,
     /// Display lines for the closest locked achievements.
     near: Vec<String>,

@@ -694,6 +694,19 @@ fn reflector_ignores_shards_caps_damage_and_respects_cooldown() {
             .any(|p| p.owner == "enemy" && p.source == "reflector" && p.damage == 20),
         "PendingReflect must release capped reflector projectile"
     );
+    assert!(
+        state.wave_active,
+        "a committed reflection delays the intermission"
+    );
+    for _ in 0..300 {
+        step(&mut state, &SimInput::default(), DT);
+        if !state.wave_active {
+            break;
+        }
+    }
+    assert_eq!(state.wave, 5);
+    assert!(!state.wave_active);
+    assert!(state.projectiles.iter().all(|p| p.owner == "player"));
 }
 
 #[test]

@@ -48,6 +48,20 @@ const PAD_BUTTONS: [PadButton; 12] = [
     PadButton::DPadRight,
 ];
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn button_mapping_matches_snapshot_indices() {
+        for (index, button) in PAD_BUTTONS.iter().copied().enumerate() {
+            assert_eq!(button as usize, index);
+            assert_eq!(PadButton::from_gilrs(button.to_gilrs()), Some(button));
+        }
+        assert_eq!(PadButton::from_gilrs(Button::Unknown), None);
+    }
+}
+
 impl PadButton {
     fn from_gilrs(b: Button) -> Option<PadButton> {
         Some(match b {
@@ -158,9 +172,11 @@ impl GamepadManager {
                     }
                 }
                 EventType::ButtonPressed(btn, _) => {
-                    self.claim(&gilrs, id, &mut out);
-                    if self.active == Some(id) {
-                        if let Some(pb) = PadButton::from_gilrs(btn) {
+                    // Buttons outside the game's mapping must not switch the
+                    // active controller or generate a connection notification.
+                    if let Some(pb) = PadButton::from_gilrs(btn) {
+                        self.claim(&gilrs, id, &mut out);
+                        if self.active == Some(id) {
                             out.push(PadEvent::Pressed(pb));
                         }
                     }

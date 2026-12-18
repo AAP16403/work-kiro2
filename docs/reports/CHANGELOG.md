@@ -2,6 +2,16 @@
 
 All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — Simulation rules 22
+
+- Keyboard, gamepad and touch movement now follow screen directions. Analog input preserves steering strength. F toggles auto-fire during play.
+- Dash accepts inputs up to 100 ms before recharge. A brief combat freeze preserves dash and Ultra presses.
+- Lethal damage takes priority over pickups, repair relics and wave rewards. Surviving a wave clears stray attacks and shows the next wave countdown.
+- The main menu shows the selected pod and complete enemy tips. Settings captions have room above their controls. Run summaries report the last hit, dodge advice, unlocked skins and any save failure.
+- Daily runs, changed graphics settings, window resizes, auto-fire toggles and partial reward choices now verify in recordings. Recording leaves scores and progression alone. Older rules require a new recording.
+- Saving preserves graphics options and clears obsolete display presets. The menu reads scores on entry. Background windows stop requesting full-rate rendering.
+- Android uses the NDK selected by Gradle when building the Rust library.
+
 ## [Unreleased] — 2026-11-21 (Simulation Rules Version 18)
 
 ### Enemy AI, Squad Tactics & Boss Overhaul

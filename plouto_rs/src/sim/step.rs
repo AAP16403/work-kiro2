@@ -71,14 +71,17 @@ use crate::sim::weapons::{
 
 pub const WAVE_COOLDOWN_S: f32 = crate::sim::config::WAVE_COOLDOWN;
 
-fn trigger_dash(state: &mut SimState, input: &SimInput, events: &mut Vec<SimEvent>) {
+const DASH_BUFFER_SECONDS: f32 = 0.10;
+
+fn trigger_dash(state: &mut SimState, direction: Vec2, events: &mut Vec<SimEvent>) {
+    let position = state.player.pos;
     if perform_dash(
         &mut state.player,
         state.time,
         state.dash_cd_difficulty,
         state.dash_cd_mult,
-        input.move_dir,
-        input.aim_world,
+        direction,
+        position,
     ) {
         state.run_stats.on_dash();
         events.push(SimEvent::Audio {
@@ -250,6 +253,9 @@ fn resolve_player_damage(
 }
 
 fn resolve_pending_player_damage(state: &mut SimState, events: &mut Vec<SimEvent>) {
+    if state.pending_player_damage.is_empty() {
+        return;
+    }
     let mut candidates = std::mem::take(&mut state.pending_player_damage);
     candidates.sort_by(|a, b| {
         a.raw_damage
@@ -258,11 +264,11 @@ fn resolve_pending_player_damage(state: &mut SimState, events: &mut Vec<SimEvent
             .then_with(|| a.source.cmp(b.source))
     });
     if state.player.invincibility_timer > 0.0 {
-        for candidate in candidates {
+        for candidate in candidates.drain(..) {
             resolve_player_damage(state, candidate, events);
         }
     } else if let Some(candidate) = candidates.pop() {
-        for superseded in candidates {
+        for superseded in candidates.drain(..) {
             events.push(SimEvent::DamageResolved(DamageResult {
                 source: superseded.source,
                 target: DamageTarget::Player,
@@ -276,6 +282,7 @@ fn resolve_pending_player_damage(state: &mut SimState, events: &mut Vec<SimEvent
         }
         resolve_player_damage(state, candidate, events);
     }
+    state.pending_player_damage = candidates;
 }
 
 fn damage_enemy_idx(
@@ -1906,7 +1913,16 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     }
 
     let dt = raw_dt.clamp(0.0, 1.0 / 30.0);
+    if input.dash_pressed {
+        let direction = if input.move_dir.length_squared() > 1e-12 {
+            input.move_dir
+        } else {
+            input.aim_world - state.player.pos
+        };
+        state.buffered_dash = Some((direction, state.time + DASH_BUFFER_SECONDS));
+    }
     if state.hitstop > 0.0 {
+        state.buffered_ultra |= input.ultra_pressed;
         state.hitstop = (state.hitstop - dt).max(0.0);
         return events;
     }
@@ -1933,10 +1949,27 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         enemy.ai.reflect_cd_left = (enemy.ai.reflect_cd_left - enemy_dt).max(0.0);
     }
 
-    if input.dash_pressed {
-        trigger_dash(state, input, &mut events);
+    recharge_dash(
+        &mut state.player,
+        state.time,
+        state.dash_cd_difficulty,
+        state.dash_cd_mult,
+    );
+    if let Some((direction, expires)) = state.buffered_dash {
+        if state.time > expires {
+            state.buffered_dash = None;
+        } else if state.player.dash_charges > 0 && !state.player.is_dashing {
+            state.buffered_dash = None;
+            trigger_dash(state, direction, &mut events);
+        }
     }
-    update_ultra_input(state, input, dt, &mut events);
+    if std::mem::take(&mut state.buffered_ultra) {
+        let mut buffered = input.clone();
+        buffered.ultra_pressed = true;
+        update_ultra_input(state, &buffered, dt, &mut events);
+    } else {
+        update_ultra_input(state, input, dt, &mut events);
+    }
 
     let boost_requested =
         input.boost_held && (input.move_dir.length_squared() > 0.0 || state.player.is_dashing);
@@ -2246,7 +2279,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 pos: state.player.pos,
                 dir: nd,
             });
-            nd * spd
+            nd * (spd * input.move_dir.length().min(1.0))
         } else {
             Vec2::ZERO
         };
@@ -2266,12 +2299,6 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         }
     }
 
-    recharge_dash(
-        &mut state.player,
-        state.time,
-        state.dash_cd_difficulty,
-        state.dash_cd_mult,
-    );
     state.shield_regen_carry = tick_shield_regen(
         &mut state.player.shield,
         state.shield_regen_carry,
@@ -3758,9 +3785,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     };
     let mag_bonus = state.temp_mods.magnet + relic_magnet_bonus;
     let mut pui = 0;
-    while pui < state.powerups.len() {
-        let kind = state.powerups[pui].kind.clone();
-        let is_special = matches!(kind.as_str(), "weapon" | "ultra");
+    while state.player.hp > 0 && pui < state.powerups.len() {
+        let is_special = matches!(state.powerups[pui].kind.as_str(), "weapon" | "ultra");
         let base_mag = if is_special {
             MAGNET_RADIUS_SPECIAL
         } else {
@@ -3859,13 +3885,28 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     tick_engineer_support(state, enemy_dt, dt, &mut events);
     tick_active_elites(state, enemy_dt, &mut events);
 
-    // Wave clear check. Achievement credit (RunStats wave/arena) is deferred to the end of the
-    // step, so a wave cleared on the same step the player dies does not count.
-    let mut wave_cleared_this_step = false;
-    if state.wave_active && state.enemies.is_empty() && state.pending_splits.is_empty() {
-        wave_cleared_this_step = true;
+    // Resolve the final hit before granting score, healing, upgrades or boss rewards.
+    if state.player.hp > 0
+        && state.wave_active
+        && state.enemies.is_empty()
+        && state.pending_splits.is_empty()
+        // A telegraphed return shot is committed even if its owner dies.
+        // Finish its flight before announcing a safe salvage window.
+        && state.pending_reflects.is_empty()
+        && !state
+            .projectiles
+            .iter()
+            .any(|p| p.owner == "enemy" && p.source == "reflector")
+    {
+        state.run_stats.on_wave_clear();
+        state.run_stats.on_arena_clear(&state.map_type);
         let cleared_wave = state.wave;
         state.wave_active = false;
+        // The intermission is safe for collecting salvage, including after the reward screen.
+        state.projectiles.retain(|p| p.owner == "player");
+        state.lasers.retain(|l| l.owner == "player");
+        state.thunders.clear();
+        state.traps.clear();
         state.arena_cages.clear();
         state.boss_meteors.clear();
         state.phalanx_spears.clear();
@@ -3981,11 +4022,6 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
 
     state.score.update(dt);
     state.chain.prune(state.time);
-
-    if wave_cleared_this_step && state.player.hp > 0 {
-        state.run_stats.on_wave_clear();
-        state.run_stats.on_arena_clear(&state.map_type);
-    }
 
     if state.player.hp <= 0 {
         // The run ends here: a boss reward offered on the same step is withdrawn so the

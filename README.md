@@ -19,17 +19,19 @@ On Windows, `run.bat` and `run_game.bat` launch the same game. `build_all.bat` c
 | Action | Keyboard / mouse | Gamepad (Xbox layout) |
 | --- | --- | --- |
 | Move | WASD or arrow keys | Left stick |
-| Aim and fire | Mouse and left click | Right stick aims (keeps its last aim when released); fire with right trigger, right bumper, or by pushing the right stick past halfway |
+| Aim and fire | Mouse and left click. F toggles auto-fire | Right stick aims (keeps its last aim when released); fire with right trigger, right bumper, or by pushing the right stick past halfway |
 | Dash | Space | A |
 | Boost | Shift | Left trigger or left bumper |
-| Ultra ability | Q or right click (Tap: Tier-1 Shockwave; Hold: Tier 2–4 Overdrive) | Y (Tap: Tier-1 Shockwave; Hold: Tier 2–4 Overdrive) |
+| Ultra ability | Tap or hold Q or right click | Tap or hold Y |
 | Pause / resume | Escape | Start |
 | Navigate menus | Arrow keys and Enter | D-pad or left stick (held direction repeats); A confirms, B goes back, Start acts as Escape. B and Start do nothing on the main menu, so they cannot quit the game there. |
 
 - Controllers that `gilrs` recognises (Xbox-style, PlayStation, and generic pads) are read through `gilrs`, with hot-plug detection and automatic switching between mouse/keyboard and gamepad. No specific model has been tested.
 - Settings include Gamepad on/off, Vibration on/off, and Stick Deadzone (0.05 to 0.5, default 0.18). Rumble plays on player damage, death, boss phase changes and defeat, and large blasts. It is rate-limited and only runs while the gamepad is the active device.
 - Some pads expose the triggers only as a stick-style axis; on those there is no analog trigger, so use the bumpers for fire and boost.
-- No automated test covers gamepad mapping, and gamepad support has not been tested on real hardware.
+- Movement and aim follow the screen direction. A small stick deflection steers slowly. Pressing Dash up to 100 ms before it recharges queues the dodge. Dash and Ultra inputs survive brief combat freezes.
+- Use Left / Right and Enter or the D-pad and A to choose Try Again or Main Menu after a run. The recap shows the final hit and a dodge tip.
+- Automated tests cover stick direction, deadzones, menu repeat, button mapping and multitouch gestures. Physical controller and phone testing remain open.
 
 ## Android port
 
@@ -39,9 +41,10 @@ Open `android/` in Android Studio, or run `android\gradlew.bat assembleDebug` af
 
 ## What’s in the game
 
+- Between waves, hostile shots and floor hazards clear so you can collect salvage. The wave display counts down and previews scheduled bosses.
 - Four open arena shapes—Circle, Donut, Cross, and Diamond—with clear interior lanes and no cover obstacles blocking player or enemy fire. Every five-wave sector shifts the arena circuit colors and pulses the rim on entry.
 - 10 enemy roles with distinct movement, prediction, telegraphs, and attack cycles. Enemies use 12 deterministic squad tactics (Phalanx, Pincer, Crossfire, Stalker Ambush, Swarm Encircle, etc.) and coordinate through the threat-budget attack director. Active elite affixes—Volatile, Shielded, Berserker, and Teleporter—introduce dynamic combat pressure.
-- Hold/Tap Charge-Tiered Ultra Overdrive: tapping triggers an immediate Tier-1 Shockwave (~30% boss max HP impact and screen-wide projectile clear), while holding charges through Tier-2 Empowered Wave, Tier-3 Nova Burst, and Tier-4 Cataclysm Overdrive.
+- Ultra taps cycle between Beam, Tri and Shock. At one or two charges, pressing fires immediately. With at least three charges, hold for 0.3 seconds to spend three on Wave or four on Cataclysm.
 - Arena events create tactical openings: telegraphed meteors and solar flares hit enemy ships too, ranged enemies dodge imminent meteor strikes, and nebula clouds shield enemies that remain inside.
 - Eight named bosses—Storm Sovereign, Prisma Overlord, Forge Warden, Brood Matriarch, Gorgon Juggernaut, Ocular Abyss, Origin Nexus, and Eclipse Archon—scaled monotonically across all difficulties (1,230 to 13,133 HP on Normal). Every boss features dedicated wave escorts, director-gated attack safety, distinct phase shifts, and telegraphed patterns. The in-game Field Guide explains each boss's counterplay.
 - Weapon upgrades, power-ups, boss-earned run relics, skins, mutators, daily runs, 35 achievements, replays, and persistent scores. Relics can pull salvage farther away, repair hull after a wave, or turn dash endings into a damaging phase pulse.
@@ -69,8 +72,8 @@ cargo run --bin plouto -- --replay run.json
 
 Use `--help` to see command options. Replays verify the deterministic simulation result recorded in the file.
 
-- The replay file records `SIMULATION_RULES_VERSION` (currently 21, defined in `plouto_rs\src\sim\replay.rs`). Replays recorded under older rules versions are rejected and must be recorded again.
-- A recorded run (`--record`) does not write progress. A replay (`--replay`) never grants achievements.
+- The replay file records `SIMULATION_RULES_VERSION` (currently 22, defined in `plouto_rs\src\sim\replay.rs`). Replays recorded under older rules versions are rejected and must be recorded again.
+- Recordings include the daily date, runtime settings, resizes, auto-fire changes and each boss reward pick. Recording skips progress and leaderboard submissions. Replay verification never grants achievements.
 
 ## Development
 
@@ -80,15 +83,13 @@ Run the headless test suite from the repository root:
 cargo test -p plouto_rs
 ```
 
-The suite covers simulation, squad tactics, Ultra combat, saves, achievements, bosses, enemies, rendering geometry, and UI behavior (175 tests passing, 0 failed, 1 ignored adapter-dependent GPU check). These tests do not open the game window. To additionally run the graphics check for every boss phase and personality on a real graphics adapter, use `cargo test -p plouto_rs --test boss_gpu -- --ignored --nocapture`.
+The suite covers simulation, squad tactics, Ultra combat, saves, achievements, bosses, enemies, rendering geometry, and UI behavior, recording, input and wave transitions. These tests do not open the game window. To additionally run the graphics check for every boss phase and personality on a real graphics adapter, use `cargo test -p plouto_rs --test boss_gpu -- --ignored --nocapture`.
 
 Performance is tracked via headless release benchmarks:
-- `cargo run --release -p plouto_rs --example profile_sim` verifies the 60 Hz budget (median ~631 µs, p95 864 µs at 112 actors; p95 3.8 µs on Wave 15 boss).
-- `cargo run --release -p plouto_rs --example profile_bosses` executes full headless bot runs across Waves 1 to 41 on Easy, Normal, and Hard difficulties with monotonic HP scaling and 0 timeouts.
+- `cargo run --release -p plouto_rs --example profile_sim` measures fixed-step times and state checkpoints for five encounters, including a 112-actor stress test.
+- `cargo run --release -p plouto_rs --example profile_bosses` measures boss encounters through wave 40 on all difficulties. The bot has extra hull to isolate encounter timing.
 
 Unexpected Rust panics and fatal application errors append details to `crash.log` in the same data folder as your progress (normally `%LOCALAPPDATA%\Plouto` for installed builds).
-
-Human play-testing has not been done for the recent gamepad, achievement, and enemy work. The achievement and simulation behavior is covered by the headless tests above. The gamepad code has source review only, because no automated test covers it.
 
 Simulation changes must bump `SIMULATION_RULES_VERSION` (see the record and replay section above).
 

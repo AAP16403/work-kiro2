@@ -410,6 +410,10 @@ fn boss_reward_two_step_and_game_over_key_guard() {
     // Release key -> Retry allowed
     go.update(0.05, 1280, 720, false, false);
     assert_eq!(go.on_confirm_key(), GameOverAction::Retry);
+    go.select_menu(true);
+    assert_eq!(go.on_confirm_key(), GameOverAction::QuitToMenu);
+    go.select_menu(false);
+    assert_eq!(go.on_confirm_key(), GameOverAction::Retry);
 }
 
 #[test]
@@ -432,8 +436,8 @@ fn boss_reward_cards_show_active_duration_and_upgrade_stack_count() {
     let mut screen = BossRewardScreen::new();
     screen.open_with_context(&[temp], &[perm], &active, &run_perms);
 
-    assert_eq!(screen.temp_cards[0].tag, "ACTIVE 1 → PICK 2");
-    assert_eq!(screen.perm_cards[0].tag, "STACK 2 → 3");
+    assert_eq!(screen.temp_cards[0].tag, "ACTIVE 1 / PICK 2");
+    assert_eq!(screen.perm_cards[0].tag, "STACK 2 to 3");
 }
 
 #[test]

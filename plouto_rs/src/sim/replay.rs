@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,7 @@ use crate::sim::math::Vec2;
 use crate::sim::state::{RunSetup, SimInput, SimState};
 use crate::sim::step::{apply_boss_perm_reward, apply_boss_temp_reward, step};
 
-pub const SIMULATION_RULES_VERSION: u32 = 21;
+pub const SIMULATION_RULES_VERSION: u32 = 22;
 pub const REPLAY_CHECKPOINT_INTERVAL: usize = 300;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +66,18 @@ pub struct RewardChoiceRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunChange {
+    pub frame: usize,
+    pub change: RunChangeKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RunChangeKind {
+    Resize { width: u32, height: u32 },
+    AutoShoot(bool),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplayCheckpoint {
     /// Number of fixed simulation steps completed when this state was captured.
     pub frame: usize,
@@ -81,6 +93,12 @@ pub struct Recording {
     pub version: u32,
     #[serde(default)]
     pub rules_version: u32,
+    #[serde(default)]
+    pub daily_date: Option<String>,
+    #[serde(default)]
+    pub runtime: RuntimeConfig,
+    #[serde(default)]
+    pub changes: Vec<RunChange>,
     pub seed: u64,
     pub difficulty: String,
     pub map_type: String,
@@ -245,6 +263,8 @@ pub fn state_hash(state: &SimState) -> String {
                 state.enemy_combo_value,
                 &state.enemy_combo_text,
                 state.hitstop,
+                state.buffered_dash,
+                state.buffered_ultra,
                 state.shake,
                 state.time_slow_was_on,
             )
@@ -295,6 +315,9 @@ pub fn state_hash(state: &SimState) -> String {
 
 #[derive(Debug, Clone)]
 pub struct Recorder {
+    daily_date: Option<String>,
+    runtime: RuntimeConfig,
+    changes: Vec<RunChange>,
     pub seed: u64,
     pub difficulty: String,
     pub map_type: String,
@@ -314,6 +337,9 @@ pub struct Recorder {
 impl Recorder {
     pub fn from_state(state: &SimState, view_w: u32, view_h: u32) -> Self {
         Self {
+            daily_date: state.daily_date.clone(),
+            runtime: state.runtime.clone(),
+            changes: Vec::new(),
             seed: state.seed,
             difficulty: state.difficulty.clone(),
             map_type: state.map_type.clone(),
@@ -339,6 +365,16 @@ impl Recorder {
         self.push_frame(input);
         if self.frames.len() % REPLAY_CHECKPOINT_INTERVAL == 0 {
             self.store_checkpoint(self.frames.len(), state_hash(state));
+        }
+    }
+
+    /// Record events between steps, including multiple resizes while paused.
+    /// A checkpoint at this boundary must reflect the last applied change.
+    pub fn push_change(&mut self, change: RunChangeKind, state: &SimState) {
+        let frame = self.frames.len();
+        self.changes.push(RunChange { frame, change });
+        if self.checkpoints.last().is_some_and(|cp| cp.frame == frame) {
+            self.store_checkpoint(frame, state_hash(state));
         }
     }
 
@@ -375,8 +411,12 @@ impl Recorder {
     }
 
     pub fn finalize(mut self, state: &SimState) -> Recording {
-        self.store_checkpoint(self.frames.len(), state_hash(state));
+        let final_hash = state_hash(state);
+        self.store_checkpoint(self.frames.len(), final_hash.clone());
         Recording {
+            daily_date: self.daily_date,
+            runtime: self.runtime,
+            changes: self.changes,
             version: 4,
             rules_version: SIMULATION_RULES_VERSION,
             seed: self.seed,
@@ -393,15 +433,26 @@ impl Recorder {
             frames: self.frames,
             rewards: self.rewards,
             checkpoints: self.checkpoints,
-            final_hash: state_hash(state),
+            final_hash,
         }
     }
 
     pub fn save_to_file(self, state: &SimState, path: &Path) -> Result<Recording, String> {
         let rec = self.finalize(state);
-        let file = File::create(path).map_err(|e| format!("create replay file: {e}"))?;
-        let writer = BufWriter::new(file);
-        serde_json::to_writer_pretty(writer, &rec).map_err(|e| format!("serialize replay: {e}"))?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|e| format!("create replay file: {e}"))?;
+        {
+            let mut writer = BufWriter::new(&mut file);
+            serde_json::to_writer_pretty(&mut writer, &rec)
+                .map_err(|e| format!("serialize replay: {e}"))?;
+            writer.flush().map_err(|e| format!("write replay: {e}"))?;
+        }
+        file.persist(path)
+            .map_err(|e| format!("replace replay: {e}"))?;
         Ok(rec)
     }
 }
@@ -425,53 +476,45 @@ pub struct ReplayVerification {
 
 /// Deterministically execute a `Recording` at 60 Hz fixed dt and verify `state_hash`.
 pub fn replay_and_verify(rec: &Recording) -> ReplayVerification {
+    let invalid = |message: String| ReplayVerification {
+        frames_run: 0,
+        actual_hash: String::new(),
+        expected_hash: rec.final_hash.clone(),
+        matches: false,
+        final_wave: 0,
+        final_score: 0,
+        first_mismatch_frame: None,
+        error: Some(message),
+    };
     if rec.version > 4 {
-        return ReplayVerification {
-            frames_run: 0,
-            actual_hash: String::new(),
-            expected_hash: rec.final_hash.clone(),
-            matches: false,
-            final_wave: 0,
-            final_score: 0,
-            first_mismatch_frame: None,
-            error: Some(format!("unsupported replay format version {}", rec.version)),
-        };
+        return invalid(format!("unsupported replay format version {}", rec.version));
     }
     if rec.version >= 4 && rec.rules_version != SIMULATION_RULES_VERSION {
-        return ReplayVerification {
-            frames_run: 0,
-            actual_hash: String::new(),
-            expected_hash: rec.final_hash.clone(),
-            matches: false,
-            final_wave: 0,
-            final_score: 0,
-            first_mismatch_frame: None,
-            error: Some(format!(
-                "replay uses simulation rules {}, this build supports {}",
-                rec.rules_version, SIMULATION_RULES_VERSION
-            )),
-        };
+        return invalid(format!(
+            "replay uses simulation rules {}, this build supports {}",
+            rec.rules_version, SIMULATION_RULES_VERSION
+        ));
     }
-    if rec.version >= 4 {
-        let mut previous_frame = 0;
-        for checkpoint in &rec.checkpoints {
-            if checkpoint.frame < previous_frame || checkpoint.frame > rec.frames.len() {
-                return ReplayVerification {
-                    frames_run: 0,
-                    actual_hash: String::new(),
-                    expected_hash: rec.final_hash.clone(),
-                    matches: false,
-                    final_wave: 0,
-                    final_score: 0,
-                    first_mismatch_frame: None,
-                    error: Some("replay checkpoints are not in valid frame order".to_string()),
-                };
-            }
-            previous_frame = checkpoint.frame;
-        }
+    if rec.version >= 4 && rec.final_hash.is_empty() {
+        return invalid("replay has no final verification hash".to_string());
+    }
+    fn valid_order(mut frames: impl Iterator<Item = usize>, end: usize) -> bool {
+        let mut previous = 0;
+        frames.all(|frame| {
+            let valid = frame >= previous && frame <= end;
+            previous = frame;
+            valid
+        })
+    }
+    let end = rec.frames.len();
+    if !valid_order(rec.checkpoints.iter().map(|cp| cp.frame), end)
+        || !valid_order(rec.rewards.iter().map(|rw| rw.frame), end)
+        || !valid_order(rec.changes.iter().map(|change| change.frame), end)
+    {
+        return invalid("replay events are not in valid frame order".to_string());
     }
 
-    let mut runtime = RuntimeConfig::from_defaults();
+    let mut runtime = rec.runtime.clone();
     // Replay files may come from older builds that included arena obstacles. Keep every Rust
     // replay on the current open-arena rules, regardless of the recorded legacy setting.
     runtime.enable_obstacles = false;
@@ -480,6 +523,7 @@ pub fn replay_and_verify(rec: &Recording) -> ReplayVerification {
     runtime.enable_destructible_crates = rec.enable_destructible_crates;
     let setup = RunSetup {
         seed: rec.seed,
+        daily_date: rec.daily_date.clone(),
         difficulty: rec.difficulty.clone(),
         map_type: rec.map_type.clone(),
         skin_id: rec.skin.clone(),
@@ -489,85 +533,51 @@ pub fn replay_and_verify(rec: &Recording) -> ReplayVerification {
         arena_margin: rec.arena_margin,
         runtime,
         auto_shoot: rec.auto_shoot,
-        ..RunSetup::default()
     };
     let mut state = SimState::new(setup);
     let fixed_dt = 1.0_f32 / 60.0_f32;
-    let mut reward_cursor = 0usize;
-    let mut checkpoint_cursor = 0usize;
+    let mut changes = rec.changes.iter().peekable();
+    let mut rewards = rec.rewards.iter().peekable();
+    let mut checkpoints = rec.checkpoints.iter().peekable();
 
-    while reward_cursor < rec.rewards.len() && rec.rewards[reward_cursor].frame == 0 {
-        let rw = &rec.rewards[reward_cursor];
-        apply_boss_temp_reward(&mut state, &rw.temp_key, rw.temp_duration);
-        apply_boss_perm_reward(&mut state, &rw.perm_key);
-        reward_cursor += 1;
-    }
-    while rec.version >= 4
-        && checkpoint_cursor < rec.checkpoints.len()
-        && rec.checkpoints[checkpoint_cursor].frame == 0
-    {
-        let checkpoint = &rec.checkpoints[checkpoint_cursor];
-        let actual = state_hash(&state);
-        if actual != checkpoint.hash {
-            return ReplayVerification {
-                frames_run: 0,
-                actual_hash: actual,
-                expected_hash: checkpoint.hash.clone(),
-                matches: false,
-                final_wave: state.wave,
-                final_score: state.score.score,
-                first_mismatch_frame: Some(0),
-                error: None,
-            };
+    // Boundary zero handles edits before the very first step. The final boundary
+    // also covers quitting while paused or partway through a reward selection.
+    for completed in 0..=rec.frames.len() {
+        if completed > 0 {
+            let input = SimInput::from(&rec.frames[completed - 1]);
+            step(&mut state, &input, fixed_dt);
         }
-        checkpoint_cursor += 1;
-    }
-
-    for (frame_idx, frame) in rec.frames.iter().enumerate() {
-        while reward_cursor < rec.rewards.len() && rec.rewards[reward_cursor].frame == frame_idx {
-            let rw = &rec.rewards[reward_cursor];
-            apply_boss_temp_reward(&mut state, &rw.temp_key, rw.temp_duration);
-            apply_boss_perm_reward(&mut state, &rw.perm_key);
-            reward_cursor += 1;
+        while let Some(change) = changes.next_if(|c| c.frame == completed) {
+            match change.change {
+                RunChangeKind::Resize { width, height } => {
+                    state.on_view_resized(width, height, rec.arena_margin);
+                }
+                RunChangeKind::AutoShoot(enabled) => state.auto_shoot = enabled,
+            }
         }
-        let input = SimInput::from(frame);
-        step(&mut state, &input, fixed_dt);
-        let completed_frame = frame_idx + 1;
-        while reward_cursor < rec.rewards.len()
-            && rec.rewards[reward_cursor].frame == completed_frame
-        {
-            let rw = &rec.rewards[reward_cursor];
-            apply_boss_temp_reward(&mut state, &rw.temp_key, rw.temp_duration);
-            apply_boss_perm_reward(&mut state, &rw.perm_key);
-            reward_cursor += 1;
+        while let Some(rw) = rewards.next_if(|rw| rw.frame == completed) {
+            if !rw.temp_key.is_empty() {
+                apply_boss_temp_reward(&mut state, &rw.temp_key, rw.temp_duration);
+            }
+            if !rw.perm_key.is_empty() {
+                apply_boss_perm_reward(&mut state, &rw.perm_key);
+            }
         }
-        while rec.version >= 4
-            && checkpoint_cursor < rec.checkpoints.len()
-            && rec.checkpoints[checkpoint_cursor].frame == completed_frame
-        {
-            let checkpoint = &rec.checkpoints[checkpoint_cursor];
+        while let Some(cp) = checkpoints.next_if(|cp| rec.version >= 4 && cp.frame == completed) {
             let actual = state_hash(&state);
-            if actual != checkpoint.hash {
+            if actual != cp.hash {
                 return ReplayVerification {
-                    frames_run: completed_frame,
+                    frames_run: completed,
                     actual_hash: actual,
-                    expected_hash: checkpoint.hash.clone(),
+                    expected_hash: cp.hash.clone(),
                     matches: false,
                     final_wave: state.wave,
                     final_score: state.score.score,
-                    first_mismatch_frame: Some(completed_frame),
+                    first_mismatch_frame: Some(completed),
                     error: None,
                 };
             }
-            checkpoint_cursor += 1;
         }
-    }
-
-    while reward_cursor < rec.rewards.len() {
-        let rw = &rec.rewards[reward_cursor];
-        apply_boss_temp_reward(&mut state, &rw.temp_key, rw.temp_duration);
-        apply_boss_perm_reward(&mut state, &rw.perm_key);
-        reward_cursor += 1;
     }
 
     let actual_hash = if rec.version >= 4 {

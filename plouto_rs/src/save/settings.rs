@@ -26,6 +26,8 @@ pub struct UserSettings {
     pub reduced_motion: bool,
     pub colorblind_palette: bool,
     pub high_contrast_hud: bool,
+    pub enable_advanced_fx: bool,
+    pub use_player_art: bool,
     pub difficulty: String,
     pub map_type: String,
     pub arena_margin: f32,
@@ -49,6 +51,8 @@ impl Default for UserSettings {
             reduced_motion: false,
             colorblind_palette: false,
             high_contrast_hud: false,
+            enable_advanced_fx: true,
+            use_player_art: true,
             difficulty: "normal".to_string(),
             map_type: "circle".to_string(),
             arena_margin: ARENA_MARGIN_DEFAULT,
@@ -69,6 +73,8 @@ impl UserSettings {
         runtime.reduce_motion = self.reduced_motion;
         runtime.colorblind_palette = self.colorblind_palette;
         runtime.high_contrast_hud = self.high_contrast_hud;
+        runtime.enable_advanced_fx = self.enable_advanced_fx;
+        runtime.use_player_art = self.use_player_art;
         runtime.enable_obstacles = false;
         runtime.shake_scale = shake_scale_for_level(&self.shake_level);
         runtime.arena_margin = self.arena_margin.clamp(ARENA_MARGIN_MIN, ARENA_MARGIN_MAX);
@@ -119,6 +125,12 @@ pub fn load_settings(path: &Path) -> UserSettings {
     }
     if let Some(v) = map.get("high_contrast_hud") {
         s.high_contrast_hud = value_to_bool(v, false);
+    }
+    if let Some(v) = map.get("enable_advanced_fx") {
+        s.enable_advanced_fx = value_to_bool(v, true);
+    }
+    if let Some(v) = map.get("use_player_art") {
+        s.use_player_art = value_to_bool(v, true);
     }
     if let Some(Value::String(d)) = map.get("difficulty") {
         let dl = d.trim().to_ascii_lowercase();
@@ -177,6 +189,8 @@ pub fn load_settings(path: &Path) -> UserSettings {
         "reduced_motion",
         "colorblind_palette",
         "high_contrast_hud",
+        "enable_advanced_fx",
+        "use_player_art",
         "difficulty",
         "map_type",
         // Recognize and discard the removed setting so old files cannot re-enable cover.
@@ -233,6 +247,14 @@ pub fn save_settings(path: &Path, settings: &UserSettings) -> bool {
         Value::Bool(settings.high_contrast_hud),
     );
     map.insert(
+        "enable_advanced_fx".to_string(),
+        Value::Bool(settings.enable_advanced_fx),
+    );
+    map.insert(
+        "use_player_art".to_string(),
+        Value::Bool(settings.use_player_art),
+    );
+    map.insert(
         "difficulty".to_string(),
         Value::String(settings.difficulty.clone()),
     );
@@ -250,6 +272,8 @@ pub fn save_settings(path: &Path, settings: &UserSettings) -> bool {
     map.insert("fullscreen".to_string(), Value::Bool(settings.fullscreen));
     if let Some((w, h)) = settings.display_size {
         map.insert("display_size".to_string(), serde_json::json!([w, h]));
+    } else {
+        map.remove("display_size");
     }
     map.insert(
         "gamepad_enabled".to_string(),
@@ -279,4 +303,40 @@ pub fn update_settings_keys(path: &Path, changes: &[(String, Value)]) -> bool {
         map.insert(k.clone(), v.clone());
     }
     save_versioned(path, &map, USER_SETTINGS_VERSION)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visual_settings_default_and_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let defaults = load_settings(&path);
+        assert!(defaults.enable_advanced_fx && defaults.use_player_art);
+        let settings = UserSettings {
+            enable_advanced_fx: false,
+            use_player_art: false,
+            ..defaults
+        };
+        assert!(save_settings(&path, &settings));
+        let loaded = load_settings(&path);
+        assert!(!loaded.enable_advanced_fx && !loaded.use_player_art);
+    }
+
+    #[test]
+    fn clearing_display_size_removes_saved_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = UserSettings {
+            display_size: Some((1280, 720)),
+            ..UserSettings::default()
+        };
+        assert!(save_settings(&path, &settings));
+        assert_eq!(load_settings(&path).display_size, Some((1280, 720)));
+        settings.display_size = None;
+        assert!(save_settings(&path, &settings));
+        assert_eq!(load_settings(&path).display_size, None);
+    }
 }

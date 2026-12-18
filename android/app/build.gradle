@@ -54,7 +54,14 @@ tasks.register('stageRustAssets') {
     }
 }
 
+// Use the same NDK for cargo-ndk as the Android plugin, even when a stale
+// environment variable points at a different SDK from local.properties.
+def rustNdk = androidComponents.sdkComponents.ndkDirectory
 tasks.register('buildRustAndroid', Exec) {
+    inputs.property('ndkVersion', android.ndkVersion)
+    doFirst {
+        environment 'ANDROID_NDK_HOME', rustNdk.get().asFile.absolutePath
+    }
     dependsOn 'stageRustAssets'
     inputs.files(
         fileTree(new File(repoRoot, 'plouto_rs/src')),

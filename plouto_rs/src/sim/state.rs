@@ -312,6 +312,9 @@ pub struct SimState {
     pub enemy_combo_text: String,
 
     pub hitstop: f32,
+    // Edge inputs survive hitstop, which pauses simulation time.
+    pub(crate) buffered_dash: Option<(Vec2, f32)>,
+    pub(crate) buffered_ultra: bool,
     pub shake: f32,
     pub time_slow_was_on: bool,
     pub fanfare_stamp: Option<f32>,
@@ -430,6 +433,8 @@ impl SimState {
             enemy_combo_value: 0,
             enemy_combo_text: String::new(),
             hitstop: 0.0,
+            buffered_dash: None,
+            buffered_ultra: false,
             shake: 0.0,
             time_slow_was_on: false,
             fanfare_stamp: None,

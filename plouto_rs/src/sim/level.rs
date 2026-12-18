@@ -245,21 +245,32 @@ pub fn make_summoned_enemy(
     enemy
 }
 
-pub fn get_boss_for_wave(wave: i32, rng: &mut SimRng) -> &'static str {
-    const INTRO: [&str; 5] = [
-        "boss_thunder",
-        "boss_laser",
-        "boss_trapmaster",
-        "boss_swarmqueen",
-        "boss_brute",
-    ];
-    const LATE: [&str; 3] = ["boss_abyss_gaze", "boss_womb_core", "boss_eclipse_archon"];
+const INTRO: [&str; 5] = [
+    "boss_thunder",
+    "boss_laser",
+    "boss_trapmaster",
+    "boss_swarmqueen",
+    "boss_brute",
+];
+const LATE: [&str; 3] = ["boss_abyss_gaze", "boss_womb_core", "boss_eclipse_archon"];
 
-    let idx = (wave / 5 - 1).max(0) as usize;
-    if idx < INTRO.len() {
-        return INTRO[idx];
+/// Only preview guaranteed encounters. Later rematches roll at spawn time.
+pub fn scheduled_boss(wave: i32) -> Option<&'static str> {
+    let interval = crate::sim::config::BOSS_WAVE_EVERY;
+    if wave <= 0 || wave % interval != 0 {
+        return None;
     }
-    if let Some(&boss) = LATE.get(idx - INTRO.len()) {
+    INTRO
+        .iter()
+        .chain(&LATE)
+        .nth((wave / interval - 1) as usize)
+        .copied()
+}
+
+pub fn get_boss_for_wave(wave: i32, rng: &mut SimRng) -> &'static str {
+    let interval = crate::sim::config::BOSS_WAVE_EVERY;
+    let idx = (wave / interval - 1).max(0) as usize;
+    if let Some(boss) = scheduled_boss((idx as i32 + 1) * interval) {
         return boss;
     }
     if rng.f32() < 0.28 {

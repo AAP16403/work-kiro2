@@ -53,9 +53,9 @@ D-pad and left stick share one repeat path. If both are active, the D-pad direct
 ## 3. Aiming model
 
 - The right stick sets a direction. The position is `aim_point = player.pos + last_aim_dir * AIM_DISTANCE`, where `AIM_DISTANCE = 260.0` world units.
-- `last_aim_dir` starts at (1, 0).
+- The initial aim points right on screen. Both sticks pass through the inverse isometric projection. Movement preserves the post-deadzone magnitude, and aim uses the normalized world direction.
 - While the right stick is inside the deadzone, `stick_to_aim_dir` returns `None` and `last_aim_dir` is kept. The aim point holds still after the stick is released.
-- In gamepad mode, the virtual aim point is written back to `mouse_screen` each sim step (converted with `to_iso_cam`). The reticle and camera follow it. `aim_world` in `SimInput` is set to this point.
+- In gamepad mode, the virtual aim point is written back to `mouse_screen` each sim step (converted with `to_iso_pointer_cam`). The reticle and camera follow it. `aim_world` in `SimInput` is set to this point.
 - Moving the mouse (or any key or click) switches to keyboard/mouse mode. Aiming then returns to the cursor.
 
 ## 4. Deadzone and thresholds
@@ -212,7 +212,7 @@ Settings UI (`ui/screens.rs`), row 4 of the left column, "controller options":
 - B does nothing during play, and Y does nothing in menus. This is the current mapping, not a bug, but it is unlisted in the on-screen hint.
 - The on-screen hint (`controls_hint`) lists only the gameplay bindings. It does not show menu bindings.
 - Vibration is best effort. Pads without force feedback, or with force feedback reported unreliably, may give no or partial output. Nothing reports this to the player.
-- The gamepad path has no dedicated automated test listed in the verified facts.
+- Unit tests in `input/mapping.rs` and `input/gamepad.rs` cover button mapping, invalid input, eight-way projection and navigation repeats.
 - Open policy questions (not gamepad-specific): abandoned or quit runs count toward `runs_played`-based achievements, and daily retries count as runs.
 
 ## 11. Manual test checklist (human, with a real pad)

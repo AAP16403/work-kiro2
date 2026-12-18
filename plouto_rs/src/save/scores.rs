@@ -203,7 +203,7 @@ pub fn submit_score(
     }
     if rank > 1 {
         let above = tagged[rank - 2].1.score;
-        points_to_next = Some(above - tracker.score + 1);
+        points_to_next = Some(above.saturating_sub(tracker.score).saturating_add(1));
     }
 
     *entries = tagged.into_iter().map(|(_, e)| e).collect();

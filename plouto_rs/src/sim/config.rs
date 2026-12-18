@@ -450,7 +450,8 @@ pub fn normalize_shake_level(level: &str) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RuntimeConfig {
     pub room_radius: f32,
     pub arena_margin: f32,

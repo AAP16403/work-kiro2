@@ -165,6 +165,7 @@ struct Pointer {
     owner: TouchOwner,
     start: [f32; 2],
     current: [f32; 2],
+    max_distance: f32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -218,6 +219,7 @@ impl TouchControls {
                         owner,
                         start: event.pos,
                         current: event.pos,
+                        max_distance: 0.0,
                     },
                 );
                 match owner {
@@ -239,6 +241,7 @@ impl TouchControls {
                     return TouchTransition::default();
                 };
                 pointer.current = event.pos;
+                pointer.max_distance = pointer.max_distance.max(distance(pointer.start, event.pos));
                 TouchTransition {
                     owner: Some(pointer.owner),
                     ..TouchTransition::default()
@@ -254,7 +257,8 @@ impl TouchControls {
                 if self.aim_pointer == Some(event.id) {
                     self.aim_pointer = None;
                 }
-                let moved = distance(pointer.start, event.pos);
+                // A drag that returns to its starting point is still a drag.
+                let moved = pointer.max_distance.max(distance(pointer.start, event.pos));
                 let ui_tap = (pointer.owner == TouchOwner::Ui
                     && moved <= TAP_SLOP_DP * layout.density)
                     .then_some(event.pos);
@@ -346,4 +350,79 @@ fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
     (dx * dx + dy * dy).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(id: u64, phase: TouchPhase, pos: [f32; 2]) -> TouchEvent {
+        TouchEvent { id, phase, pos }
+    }
+
+    #[test]
+    fn ui_drag_returning_to_start_does_not_tap() {
+        let layout = TouchLayout::new(1000, 600, 2.0);
+        let mut controls = TouchControls::default();
+        let start = [100.0, 100.0];
+        controls.on_event(event(1, TouchPhase::Down, start), layout, false);
+        controls.on_event(event(1, TouchPhase::Move, [150.0, 100.0]), layout, false);
+        let result = controls.on_event(event(1, TouchPhase::Up, start), layout, false);
+        assert!(result.ui_tap.is_none());
+
+        controls.on_event(event(2, TouchPhase::Down, start), layout, false);
+        controls.on_event(event(2, TouchPhase::Move, [110.0, 100.0]), layout, false);
+        assert_eq!(
+            controls
+                .on_event(event(2, TouchPhase::Up, start), layout, false)
+                .ui_tap,
+            Some(start)
+        );
+    }
+
+    #[test]
+    fn cancelling_one_stick_preserves_the_other_and_releases_buttons() {
+        let layout = TouchLayout::new(1000, 600, 1.0);
+        let mut controls = TouchControls::default();
+        let movement = layout.move_idle;
+        let aim = layout.aim_idle;
+        assert_eq!(
+            controls
+                .on_event(event(1, TouchPhase::Down, movement), layout, true)
+                .owner,
+            Some(TouchOwner::MoveStick)
+        );
+        assert_eq!(
+            controls
+                .on_event(event(2, TouchPhase::Down, aim), layout, true)
+                .owner,
+            Some(TouchOwner::AimStick)
+        );
+        controls.on_event(
+            event(1, TouchPhase::Move, [movement[0] + 80.0, movement[1]]),
+            layout,
+            true,
+        );
+        controls.on_event(
+            event(2, TouchPhase::Move, [aim[0] - 80.0, aim[1]]),
+            layout,
+            true,
+        );
+        assert!(controls.sample(layout).fire_held);
+        controls.on_event(event(1, TouchPhase::Cancel, movement), layout, true);
+        let sample = controls.sample(layout);
+        assert_eq!(sample.move_dir, [0.0, 0.0]);
+        assert!(sample.fire_held);
+        let boost = layout.boost_button.center();
+        assert_eq!(
+            controls
+                .on_event(event(3, TouchPhase::Down, boost), layout, true)
+                .owner,
+            Some(TouchOwner::Boost)
+        );
+        assert!(controls.sample(layout).boost_held);
+        controls.cancel_all();
+        let sample = controls.sample(layout);
+        assert!(!sample.fire_held && !sample.boost_held);
+    }
 }

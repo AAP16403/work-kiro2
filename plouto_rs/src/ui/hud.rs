@@ -18,6 +18,32 @@ use crate::ui::theme::{
     draw_panel, pt_px, ui_scale, UiRect, ACCENT, DANGER, GOLD, MUTED, PANEL, TEXT,
 };
 
+/// Simulation time freezes during hitstop, pauses, and reward selection.
+fn wave_countdown(state: &SimState) -> Option<(String, f32, [u8; 3])> {
+    use crate::sim::config::{BOSS_WAVE_EVERY, WAVE_COOLDOWN};
+    if state.wave_active || state.game_over || state.pending_boss_reward.is_some() {
+        return None;
+    }
+    let remaining =
+        (WAVE_COOLDOWN - (state.time - state.last_wave_clear)).clamp(0.0, WAVE_COOLDOWN);
+    let boss = state.wave % BOSS_WAVE_EVERY == 0;
+    let label = if let Some(key) = crate::sim::level::scheduled_boss(state.wave) {
+        boss_title(key)
+    } else if boss {
+        "BOSS INBOUND".to_string()
+    } else if state.wave == 1 {
+        "GET READY".to_string()
+    } else {
+        "NEXT WAVE".to_string()
+    };
+    let seconds = (remaining * 10.0).ceil() / 10.0;
+    Some((
+        format!("{label}  ·  {seconds:.1}s"),
+        remaining / WAVE_COOLDOWN,
+        if boss { GOLD } else { ACCENT },
+    ))
+}
+
 pub const TOAST_SECONDS: f32 = 3.2;
 pub const TOAST_FADE_IN_S: f32 = 0.25;
 pub const TOAST_FADE_OUT_S: f32 = 0.45;
@@ -118,6 +144,25 @@ pub fn ultra_ready_alpha(ready: bool, pulse_t: f32, reduce_motion: bool) -> u8 {
 #[cfg(test)]
 mod ultra_gauge_tests {
     use super::ultra_cooldown_fraction;
+
+    #[test]
+    fn countdown_previews_only_scheduled_bosses_and_disappears_at_spawn() {
+        use crate::sim::state::{RunSetup, SimState};
+        let mut state = SimState::new(RunSetup::default());
+        state.wave = 5;
+        state.last_wave_clear = 9.0;
+        state.time = 10.5;
+        let (label, fraction, _) = super::wave_countdown(&state).unwrap();
+        assert!(label.contains("STORM SOVEREIGN"));
+        assert_eq!(fraction, 0.25);
+        state.wave = 45;
+        assert!(super::wave_countdown(&state)
+            .unwrap()
+            .0
+            .contains("BOSS INBOUND"));
+        state.wave_active = true;
+        assert!(super::wave_countdown(&state).is_none());
+    }
 
     #[test]
     fn cooldown_ring_tracks_time_to_use_not_the_charge_count() {
@@ -1532,7 +1577,16 @@ impl HudState {
             add,
         );
         text.draw(
-            format!("{:02}", state.wave),
+            if let Some((label, _, _)) = wave_countdown(state) {
+                fonts.fit_text(
+                    FontId::Head,
+                    text_px(13.0),
+                    &format!("{:02}  {label}", state.wave),
+                    (score_room - 24.0 * d).max(40.0 * d),
+                )
+            } else {
+                format!("{:02}", state.wave)
+            },
             FontId::Head,
             text_px(13.0),
             hud_x + 24.0 * d,
@@ -2279,7 +2333,18 @@ impl HudState {
 
         let wave_title = format!("{}", state.wave);
         let alive_enemies = state.enemies.iter().filter(|e| !e.is_dead).count();
-        let meta_txt = if is_daily_run(state.daily_date.as_deref()) {
+        let countdown = wave_countdown(state);
+        let meta_txt = if countdown.is_some() {
+            if is_daily_run(state.daily_date.as_deref()) {
+                "DAILY".to_string()
+            } else {
+                state.difficulty.to_ascii_uppercase()
+            }
+        } else if alive_enemies == 0 && !state.pending_splits.is_empty() {
+            "SPLIT INCOMING".to_string()
+        } else if state.wave_active && alive_enemies == 0 {
+            "DODGE REFLECTION".to_string()
+        } else if is_daily_run(state.daily_date.as_deref()) {
             format!("{} LEFT  ·  DAILY", alive_enemies)
         } else {
             format!(
@@ -2344,7 +2409,41 @@ impl HudState {
             235,
             false,
         );
-        if state.wave_active && !state.enemy_combo_text.is_empty() {
+        if let Some((label, remaining, color)) = countdown {
+            let px = pt_px(10.0, s, 8.0);
+            let width = wave_w - 24.0 * s;
+            text.draw(
+                fonts.fit_text(FontId::Bold, px, &label, width),
+                FontId::Bold,
+                px,
+                w * 0.5,
+                wave_rect.y + 30.0 * s,
+                AlignX::Center,
+                AlignY::Center,
+                color,
+                255,
+                true,
+            );
+            let y = wave_rect.y + 18.0 * s;
+            sdf.panel(
+                w * 0.5 - width * 0.5,
+                y,
+                width,
+                2.0 * s,
+                s,
+                linear_rgba(color, 60, 1.0),
+            );
+            if remaining > 0.0 {
+                sdf.panel(
+                    w * 0.5 - width * remaining * 0.5,
+                    y,
+                    width * remaining,
+                    2.0 * s,
+                    s,
+                    linear_rgba(color, 245, 1.0),
+                );
+            }
+        } else if state.wave_active && !state.enemy_combo_text.is_empty() {
             let mix_rows: Vec<&str> = state.enemy_combo_text.lines().take(2).collect();
             for (index, row) in mix_rows.iter().enumerate() {
                 let row_y = match mix_rows.len() {
@@ -2888,7 +2987,12 @@ impl HudState {
                     by + bh * 0.63
                 };
                 text.draw_hdr(
-                    ban.title.as_str(),
+                    fonts.fit_text(
+                        FontId::Head,
+                        pt_px(22.0, s, 14.0),
+                        &ban.title,
+                        bw - 24.0 * s,
+                    ),
                     FontId::Head,
                     pt_px(22.0, s, 14.0),
                     w * 0.5,
@@ -2901,7 +3005,12 @@ impl HudState {
                 );
                 if !ban.subtitle.is_empty() {
                     text.draw_hdr(
-                        ban.subtitle.as_str(),
+                        fonts.fit_text(
+                            FontId::Bold,
+                            pt_px(12.0, s, 9.5),
+                            &ban.subtitle,
+                            bw - 24.0 * s,
+                        ),
                         FontId::Bold,
                         pt_px(12.0, s, 9.5),
                         w * 0.5,
@@ -3254,11 +3363,10 @@ fn draw_ability_cluster(
 
         let value = match kind {
             1 if infinite_boost => String::new(),
-            1 if boost_energy <= 0.12 => {
-                format!("{}%", (boost_energy * 100.0).round() as i32)
-            }
+            0 if !dash_ready => format!("{:.1}s", (dash_cd * 10.0).ceil() / 10.0),
+            2 if ultra_cd > 0.0 => format!("{:.1}s", (ultra_cd * 10.0).ceil() / 10.0),
             1 => format!("{}%", (boost_energy * 100.0).round() as i32),
-            2 if holding && hold_tier == 4 => "CATACLYSM".to_string(),
+            2 if holding && hold_tier == 4 => "CAT".to_string(),
             2 if holding => "WAVE".to_string(),
             2 => match ultra_variant {
                 0 => "BEAM".to_string(),

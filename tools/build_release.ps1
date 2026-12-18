@@ -19,6 +19,11 @@ $finals = @(
     @{ Stage = $stageFriendZip; Final = Join-Path $releaseRoot 'Plouto_for_friend.zip'; IsDirectory = $false }
 )
 
+function Get-Sha256FromFile([string]$Path) {
+    $stream = [System.IO.File]::OpenRead($Path)
+    try { return Get-Sha256FromStream $stream } finally { $stream.Dispose() }
+}
+
 function Get-Sha256FromStream([System.IO.Stream]$Stream) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
@@ -182,15 +187,21 @@ try {
     }
     $manifestPath = Join-Path $workspace 'Cargo.toml'
     $cargoCommand = Get-Command cargo -ErrorAction Stop
-    & $cargoCommand.Source build --release --bin plouto --manifest-path $manifestPath
+    & $cargoCommand.Source build --release --bin plouto --example profile_sim --manifest-path $manifestPath
     if ($LASTEXITCODE -ne 0) {
         throw "Rust release build failed with exit code $LASTEXITCODE."
     }
 
     New-Item -ItemType Directory -Path $stageBundle -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $stageBundle 'visual_reviews') -Force | Out-Null
-    $profileBaselinePath = Join-Path $releaseRoot 'profile_sim_baseline.json'
-    $profileRepeatPath = Join-Path $releaseRoot 'profile_sim_repeat.json'
+    # Profile the exact source being packaged. A fresh checkout has no release evidence.
+    $profileBaselinePath = Join-Path $stageRoot 'profile_sim_baseline.json'
+    $profileRepeatPath = Join-Path $stageRoot 'profile_sim_repeat.json'
+    $profiler = Join-Path $workspace 'target\release\examples\profile_sim.exe'
+    foreach ($outputPath in @($profileBaselinePath, $profileRepeatPath)) {
+        & $profiler $outputPath | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Simulation profiling failed with exit code $LASTEXITCODE." }
+    }
     foreach ($profilePath in @($profileBaselinePath, $profileRepeatPath)) {
         if (-not (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
             throw "Required headless performance profile is missing: $profilePath"
@@ -272,11 +283,18 @@ try {
     Copy-Item -LiteralPath (Join-Path $workspace 'archive\python') -Destination (Join-Path $stageArchive 'python') -Recurse
     $stageTools = Join-Path $stageBundle 'tools'
     New-Item -ItemType Directory -Path $stageTools -Force | Out-Null
-    foreach ($toolScript in @('build_release.ps1', 'package_friend.ps1', 'render_model_review.ps1')) {
+    foreach ($toolScript in @('build_release.ps1', 'package_friend.ps1', 'render_model_review.ps1', 'render_world_scale_reviews.ps1')) {
         $source = Join-Path (Join-Path $workspace 'tools') $toolScript
         if (Test-Path -LiteralPath $source -PathType Leaf) {
             Copy-Item -LiteralPath $source -Destination (Join-Path $stageTools $toolScript)
         }
+    }
+
+    if (!(Test-Path -LiteralPath (Join-Path $releaseRoot 'character_render_regular_world_scale_review.png')) -or
+        !(Test-Path -LiteralPath (Join-Path $releaseRoot 'character_render_boss_world_scale_review.png'))) {
+        & $cargoCommand.Source build --example render_enemy_review --manifest-path $manifestPath
+        if ($LASTEXITCODE -ne 0) { throw 'Could not build the character review renderer.' }
+        & (Join-Path $PSScriptRoot 'render_world_scale_reviews.ps1')
     }
 
     $reviewImages = @(
@@ -316,13 +334,13 @@ try {
         Copy-Item -LiteralPath $source -Destination (Join-Path $stageLinkedEvidence $imageName)
     }
 
-    $executableHash = (Get-FileHash -LiteralPath (Join-Path $stageBundle 'Plouto.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+    $executableHash = Get-Sha256FromFile (Join-Path $stageBundle 'Plouto.exe')
     $bundleRoot = [System.IO.Path]::GetFullPath($stageBundle)
     $files = @(Get-ChildItem -LiteralPath $bundleRoot -File -Recurse | Sort-Object FullName | ForEach-Object {
         [ordered]@{
             path = Get-RelativeBundlePath $bundleRoot $_.FullName
             size = $_.Length
-            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            sha256 = Get-Sha256FromFile $_.FullName
         }
     })
     $manifest = [ordered]@{
@@ -353,7 +371,7 @@ Extract the whole ZIP into a folder, then open Plouto.exe.
 Keep the executable, icon, and assets folder together. No Rust installation is needed.
 
 Move: WASD or arrow keys
-Aim and fire: mouse and left click
+Aim and fire: mouse and left click    Auto-fire: F
 Dash: Space    Boost: Shift    Ultra: Q or right click    Pause: Escape
 
 Gamepad: Left stick move; right stick aim; fire with RT, RB, or pushing the right stick
@@ -371,7 +389,7 @@ Progress and settings are stored in %LOCALAPPDATA%\Plouto; they are not included
         [ordered]@{
             path = Get-RelativeBundlePath $friendRoot $_.FullName
             size = $_.Length
-            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            sha256 = Get-Sha256FromFile $_.FullName
         }
     })
     $friendManifest = [ordered]@{
@@ -392,7 +410,7 @@ Progress and settings are stored in %LOCALAPPDATA%\Plouto; they are not included
         [ordered]@{
             path = Get-RelativeBundlePath $friendRoot $_.FullName
             size = $_.Length
-            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            sha256 = Get-Sha256FromFile $_.FullName
         }
     })
     # The manifest intentionally does not hash itself, avoiding a recursive digest.

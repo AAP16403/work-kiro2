@@ -89,6 +89,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle
+            android/gradle.properties
+            android/gradle/wrapper/gradle-wrapper.properties
       - name: Install the Android toolchain
         run: |
           set -euo pipefail
@@ -105,6 +110,7 @@ jobs:
         env:
           PREVIEW_KEYSTORE: ${{ secrets.PLOUTO_ANDROID_PREVIEW_KEYSTORE }}
           PREVIEW_CERT: ${{ vars.PLOUTO_ANDROID_PREVIEW_CERT }}
+          PLOUTO_USE_CENTRAL_MIRROR: '1'
         run: |
           set -euo pipefail
           : "${PREVIEW_KEYSTORE:?Missing Android preview keystore}"
@@ -120,7 +126,15 @@ jobs:
             exit 1
           fi
           chmod +x android/gradlew
-          android/gradlew -p android --no-daemon --console=plain assembleDebug
+          for retry_delay in 10 30 0; do
+            if android/gradlew -p android --no-daemon --console=plain assembleDebug 2>&1 | tee "$RUNNER_TEMP/plouto-gradle.log"; then
+              break
+            fi
+            if [[ "$retry_delay" == 0 ]] || ! grep -Eq 'Received status code (429|50[0234])' "$RUNNER_TEMP/plouto-gradle.log"; then
+              exit 1
+            fi
+            sleep "$retry_delay"
+          done
           apk=android/app/build/outputs/apk/debug/app-debug.apk
           tools="$ANDROID_HOME/build-tools/36.0.0"
           python tools/release_packages.py verify-android "$apk" "$tools/aapt" "$tools/apksigner" "$PREVIEW_CERT"

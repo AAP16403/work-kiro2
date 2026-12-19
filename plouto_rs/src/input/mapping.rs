@@ -1,4 +1,4 @@
-//! Pure stick/trigger mapping helpers for gamepad input.
+//! Input mapping shared by keyboard, pointer, touch and gamepad.
 //!
 //! Nothing in this module touches gilrs or the game state. Inputs are raw
 //! stick values in the range -1..1 with the Y axis pointing UP (positive y),
@@ -8,6 +8,12 @@
 //! them once at the boundary so the ship and reticle follow those directions.
 
 use crate::sim::math::Vec2;
+
+/// Winit reports rightward and downward physical pixels from the top-left.
+/// The HUD and world projection use rightward and upward pixels.
+pub fn window_to_screen(pos: [f32; 2], height: f32) -> [f32; 2] {
+    [pos[0], height - pos[1]]
+}
 
 /// Default radial deadzone applied to both sticks.
 pub const DEFAULT_DEADZONE: f32 = 0.18;

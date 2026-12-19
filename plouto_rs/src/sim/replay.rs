@@ -10,7 +10,7 @@ use crate::sim::math::Vec2;
 use crate::sim::state::{RunSetup, SimInput, SimState};
 use crate::sim::step::{apply_boss_perm_reward, apply_boss_temp_reward, step};
 
-pub const SIMULATION_RULES_VERSION: u32 = 22;
+pub const SIMULATION_RULES_VERSION: u32 = 24;
 pub const REPLAY_CHECKPOINT_INTERVAL: usize = 300;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

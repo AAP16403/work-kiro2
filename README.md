@@ -14,6 +14,8 @@ On Windows, `run.bat` and `run_game.bat` launch the same game. `build_all.bat` c
 
 `run_game.bat` launches the packaged Rust game when a release build exists. Before the first package build, it falls back to `cargo run --bin plouto`. Each build refreshes both `Plouto.exe` and the compatibility name `Plouto-Open-Arena.exe` in the release folder. The archives include a SHA-256 manifest; the friend ZIP contains the game, assets, icon, player instructions, and a package-only manifest, but no progress or development reports.
 
+For a public update, bump the package version in `plouto_rs/Cargo.toml`, update `Cargo.lock`, and push to `main`. The [download release workflow](.github/workflows/release.yml) tests and builds Windows and Android from that commit, checks their shared assets, and publishes both files together. The website follows GitHub's latest release automatically. An interrupted release can be retried from the Actions tab.
+
 ## Controls
 
 | Action | Keyboard / mouse | Gamepad (Xbox layout) |
@@ -47,7 +49,9 @@ Open `android/` in Android Studio, or run `android\gradlew.bat assembleDebug` af
 - Ultra taps cycle between Beam, Tri and Shock. At one or two charges, pressing fires immediately. With at least three charges, hold for 0.3 seconds to spend three on Wave or four on Cataclysm.
 - Arena events create tactical openings: telegraphed meteors and solar flares hit enemy ships too, ranged enemies dodge imminent meteor strikes, and nebula clouds shield enemies that remain inside.
 - Eight named bosses—Storm Sovereign, Prisma Overlord, Forge Warden, Brood Matriarch, Gorgon Juggernaut, Ocular Abyss, Origin Nexus, and Eclipse Archon—scaled monotonically across all difficulties (1,230 to 13,133 HP on Normal). Every boss features dedicated wave escorts, director-gated attack safety, distinct phase shifts, and telegraphed patterns. The in-game Field Guide explains each boss's counterplay.
-- Weapon upgrades, power-ups, boss-earned run relics, skins, mutators, daily runs, 35 achievements, replays, and persistent scores. Relics can pull salvage farther away, repair hull after a wave, or turn dash endings into a damaging phase pulse.
+- Guns found during a run have base timers of 5–20 seconds. Wave milestones drop weapons into the arena. When a timer expires, the Basic Gun returns.
+- After every boss, pick a temporary boon and a run reward from two drafts of three cards. The pool has 18 boons, 10 upgrades and 14 unique relics.
+- Power-ups, boss-earned run relics, skins, mutators, daily runs, 35 achievements, replays, and persistent scores. Relics can pull salvage farther away, repair hull after a wave, or turn dash endings into a damaging phase pulse.
 - The Hangar has an Achievements tab that lists every achievement with its category, your completion percentage, progress bars, and secret entries shown as "???". Game-over screens show new unlocks and up to two "almost there" progress lines.
 - Animated menus and effects, keyboard-focused settings navigation, buff countdown rings, boss phase feedback, screen shake controls, reduced-motion options, color-aware enemy palettes, and configurable display settings.
 
@@ -72,7 +76,7 @@ cargo run --bin plouto -- --replay run.json
 
 Use `--help` to see command options. Replays verify the deterministic simulation result recorded in the file.
 
-- The replay file records `SIMULATION_RULES_VERSION` (currently 22, defined in `plouto_rs\src\sim\replay.rs`). Replays recorded under older rules versions are rejected and must be recorded again.
+- The replay file records `SIMULATION_RULES_VERSION` (currently 23, defined in `plouto_rs\src\sim\replay.rs`). Replays recorded under older rules versions are rejected and must be recorded again.
 - Recordings include the daily date, runtime settings, resizes, auto-fire changes and each boss reward pick. Recording skips progress and leaderboard submissions. Replay verification never grants achievements.
 
 ## Development

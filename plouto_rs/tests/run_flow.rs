@@ -6,7 +6,7 @@ use plouto_rs::sim::replay::{
     load_recording, replay_and_verify, Recorder, RunChangeKind, REPLAY_CHECKPOINT_INTERVAL,
 };
 use plouto_rs::sim::state::{RunSetup, SimEvent, SimInput, SimState};
-use plouto_rs::sim::step::{apply_boss_temp_reward, step};
+use plouto_rs::sim::step::{apply_boss_perm_reward, apply_boss_temp_reward, step};
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -15,6 +15,100 @@ fn fresh() -> SimState {
         auto_shoot: false,
         ..RunSetup::default()
     })
+}
+
+#[test]
+fn final_boon_wave_pays_out_before_expiry() {
+    let mut state = fresh();
+    state.player.hp = 50;
+    state.wave_active = true;
+    apply_boss_temp_reward(&mut state, "temp_field_repairs", 1);
+    apply_boss_temp_reward(&mut state, "temp_cold_front", 1);
+    step(&mut state, &SimInput::default(), DT);
+    assert_eq!(state.player.hp, 58);
+    assert!(state.active_temp_rewards.is_empty());
+    assert!((state.enemy_time - DT * 0.86).abs() < 1e-5);
+
+    state.wave_active = true;
+    step(&mut state, &SimInput::default(), DT);
+    assert_eq!(state.player.hp, 58);
+    assert!((state.enemy_time - DT * 1.86).abs() < 1e-5);
+}
+
+#[test]
+fn salvage_bonuses_extend_the_weapon_timer_and_respect_the_shield_cap() {
+    let mut state = fresh();
+    state.player.shield = plouto_rs::sim::config::SHIELD_MAX - 1;
+    apply_boss_temp_reward(&mut state, "temp_long_fuse", 3);
+    apply_boss_perm_reward(&mut state, "relic_salvage_mesh");
+    apply_boss_perm_reward(&mut state, "relic_salvage_mesh");
+    assert_eq!(state.run_permanent_rewards, ["relic_salvage_mesh"]);
+    state.powerups.push(PowerUp::new(
+        state.player.pos,
+        "weapon",
+        Some("heavy".into()),
+    ));
+    step(&mut state, &SimInput::default(), DT);
+    assert!((state.player.weapon_until - state.time - 10.0).abs() < 1e-5);
+    assert_eq!(state.player.shield, plouto_rs::sim::config::SHIELD_MAX);
+
+    state.time = state.player.weapon_until;
+    step(&mut state, &SimInput::default(), DT);
+    assert_eq!(state.player.current_weapon.key, "basic");
+}
+
+#[test]
+fn static_wake_clears_only_nearby_enemy_shots_when_a_dash_ends() {
+    let mut state = fresh();
+    apply_boss_temp_reward(&mut state, "temp_static_wake", 2);
+    state.player.is_dashing = true;
+    state.player.dash_timer = DT * 0.5;
+    for (x, owner) in [(45.0, "enemy"), (180.0, "enemy"), (45.0, "player")] {
+        state.projectiles.push(Projectile::new(
+            Vec2::new(x, 0.0),
+            Vec2::ZERO,
+            1,
+            2.0,
+            owner,
+            "bullet",
+        ));
+    }
+    step(&mut state, &SimInput::default(), DT);
+    let hostile: Vec<_> = state
+        .projectiles
+        .iter()
+        .filter(|p| p.owner == "enemy")
+        .collect();
+    assert_eq!(hostile.len(), 1);
+    assert!(hostile[0].pos.x > 100.0);
+    assert!(state
+        .projectiles
+        .iter()
+        .any(|p| p.owner == "player" && p.pos.x == 45.0));
+}
+
+#[test]
+fn wave_milestone_gun_drops_and_expires_back_to_basic() {
+    let mut state = fresh();
+    state.wave_active = true;
+    step(&mut state, &SimInput::default(), DT);
+    assert_eq!(state.wave, 2);
+    assert_eq!(state.player.current_weapon.key, "basic");
+    assert_eq!(state.player.weapon_until, 0.0);
+    let drop = state
+        .powerups
+        .iter_mut()
+        .find(|p| p.kind == "weapon" && p.weapon_key.as_deref() == Some("heavy"))
+        .expect("Wave 2 should drop Heavy Cannon");
+    drop.pos = state.player.pos;
+
+    step(&mut state, &SimInput::default(), DT);
+    assert_eq!(state.player.current_weapon.key, "heavy");
+    assert_eq!(state.player.weapon_until, state.time + 8.0);
+    state.time = state.player.weapon_until;
+    step(&mut state, &SimInput::default(), DT);
+    assert_eq!(state.player.current_weapon.key, "basic");
+    assert_eq!(state.player.weapon_until, 0.0);
 }
 
 #[test]

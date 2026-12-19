@@ -18,7 +18,7 @@ The weapon's crit check is rolled once per trigger. A successful crit multiplies
 
 | Weapon | Base projectile damage | Projectiles per trigger | Base interval | Full-connect payload before crit | Practical role and bounds |
 | --- | ---: | ---: | ---: | ---: | --- |
-| Basic Gun | 15 | 1 | 0.28s | 15 | Stable single-target baseline; 10% crit chance at 2×. |
+| Basic Gun | 14 | 1 | 0.28s | 14 | Stable single-target baseline; 10% crit chance at 2×. |
 | Heavy Cannon | 25 | 1 | 0.95s | 25 direct | 10% crit at 2×. Missile blast reaches 112 units. Each additional target in the blast receives 10–20 damage before armor when uncritical (20–40 when the shell is critical), excluding the direct target. Eight seconds is about 8.4 nominal reload slots. |
 | Rapid Fire | 11 | 1 | 0.12s | 11 | Highest steady single-projectile cadence; 10% crit at 2×. Its speed is balanced around low per-shot output. |
 | Hyper Railgun | 45 | 1 | 0.50s | 45 per target | 22% crit at 2.6×. Starts with three pierces, allowing up to four ordered target contacts per shot; four aligned targets would be 180 base damage per trigger. |
@@ -31,7 +31,7 @@ The weapon's crit check is rolled once per trigger. A successful crit multiplies
 
 These are potential ceilings rather than observed damage rates:
 
-- **Single target:** Rapid's raw full-connect cadence is 11 / 0.12 = 91.7 uncritical damage per second. Railgun is 45 / 0.50 = 90 before pierces. Basic Gun is 15 / 0.28 = 53.6.
+- **Single target:** Rapid's raw full-connect cadence is 11 / 0.12 = 91.7 uncritical damage per second. Railgun is 45 / 0.50 = 90 before pierces. Basic Gun is 14 / 0.28 = 50.0.
 - **Spread target:** Spread Shot's 39 / 0.35 = 111.4 and Plasma's 42 / 0.26 = 161.5 require all three projectiles to connect. These are area/alignment ceilings, not likely results against a small target.
 - **Line targets:** Railgun's four-contact upper bound is 180 base damage each half-second, but only if four enemies occupy the swept path and are not removed by earlier effects.
 - **Dense targets:** Heavy Cannon, Flak, and Siege Mortar add area output beyond their direct payload. Heavy offers a fast 112-unit missile blast; Flak covers three diverging shell paths and produces bounded fragments; Mortar trades long travel and deliberate floor placement for one larger 168-unit area hit.
@@ -45,9 +45,9 @@ These are potential ceilings rather than observed damage rates:
 | Hyper Railgun | 12s | 24 |
 | Plasma Rifle | 12s | 46.2 |
 | Siege Mortar | 5s | 3.4 |
-| Basic, Rapid, Spread | 20s | 71.4, 166.7, 57.1 respectively |
+| Rapid Fire, Spread Shot | 20s | 166.7, 57.1 respectively |
 
-The number of complete triggers depends on acquisition time relative to the inherited reload deadline. Temporary swaps preserve that deadline, enforce the replacement weapon's minimum cadence from the last shot when necessary (`preserve_weapon_reload`), and restore the stored base weapon at expiry (`expire_weapon_pickup`).
+The number of complete triggers depends on acquisition time relative to the inherited reload deadline. Temporary swaps preserve that deadline, enforce the replacement weapon's minimum cadence from the last shot when necessary (`preserve_weapon_reload`), and restore the Basic Gun at expiry (`expire_weapon_pickup`). Wave milestone guns drop into the arena. Timers begin on collection. Picking up the same gun restarts its timer, and a different pickup replaces the current gun.
 
 ## Scope limits and next measurement
 

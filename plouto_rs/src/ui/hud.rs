@@ -10,7 +10,7 @@ use crate::sim::daily::is_daily_run;
 use crate::sim::enemy::{boss_title, BossPersona, EnemySubState};
 use crate::sim::mutators::{combined_score_multiplier, format_score_mult, mutator_names};
 use crate::sim::powerup::{powerup_duration_seconds, timed_active, timed_powerup_states};
-use crate::sim::rpg::{format_perm_hud, format_temp_hud, has_relic};
+use crate::sim::rpg::{format_perm_hud, format_temp_hud, has_relic, relic_rewards};
 use crate::sim::score::{combo_window_fraction, COMBO_DECAY_DELAY};
 use crate::sim::state::SimState;
 use crate::sim::weapons::get_weapon_color;
@@ -346,13 +346,13 @@ impl ToastQueue {
 }
 
 const COMMS_MAX_PENDING: usize = 4;
-const RUN_RELIC_KEYS: [&str; 4] = [
-    "relic_graviton",
-    "relic_soul_rivet",
-    "relic_phase_shard",
-    "relic_aegis_relay",
-];
-const RUN_RELIC_NAMES: [&str; 4] = ["Graviton", "Soul Rivet", "Phase Shard", "Aegis Relay"];
+fn run_relic_mask(run_perms: &[String]) -> u32 {
+    relic_rewards()
+        .enumerate()
+        .fold(0, |mask, (index, reward)| {
+            mask | (u32::from(has_relic(run_perms, reward.key)) << index)
+        })
+}
 
 #[derive(Debug, Clone)]
 struct CommsLine {
@@ -371,7 +371,7 @@ pub struct AnimatedComms {
     age: f32,
     last_wave: i32,
     last_boss: Option<(u64, i32)>,
-    last_relic_mask: Option<u8>,
+    last_relic_mask: Option<u32>,
     last_hp_fraction: Option<f32>,
     last_buff_mask: Option<u16>,
     ultra_was_ready: Option<bool>,
@@ -594,24 +594,11 @@ impl AnimatedComms {
         }
         self.last_buff_mask = Some(buffs);
 
-        let mut relic_mask = 0u8;
-        for (idx, key) in RUN_RELIC_KEYS.iter().enumerate() {
-            if has_relic(&state.run_permanent_rewards, key) {
-                relic_mask |= 1 << idx;
-            }
-        }
+        let relic_mask = run_relic_mask(&state.run_permanent_rewards);
         if let Some(previous) = self.last_relic_mask {
             let acquired = relic_mask & !previous;
-            if acquired != 0 {
-                let idx = acquired.trailing_zeros() as usize;
-                let message = if idx == 3 {
-                    "Aegis Relay attuned. Ultra strikes now restore shield.".to_string()
-                } else {
-                    format!(
-                        "{} attuned. Its run bonus is now active.",
-                        RUN_RELIC_NAMES[idx]
-                    )
-                };
+            if let Some(reward) = relic_rewards().nth(acquired.trailing_zeros() as usize) {
+                let message = format!("{} equipped. {}", reward.title, reward.desc);
                 self.queue("RELIC CACHE", message, [115, 220, 250], true);
             }
         }
@@ -987,6 +974,25 @@ impl ComboRingAnim {
         dt: f32,
         reduce_motion: bool,
     ) {
+        self.update_with_window(
+            combo,
+            combo_timer,
+            sim_time,
+            dt,
+            reduce_motion,
+            COMBO_DECAY_DELAY,
+        );
+    }
+
+    fn update_with_window(
+        &mut self,
+        combo: f32,
+        combo_timer: f32,
+        sim_time: f32,
+        dt: f32,
+        reduce_motion: bool,
+        window: f32,
+    ) {
         if combo <= 1.001 {
             self.frac = 0.0;
             self.last_combo = combo;
@@ -996,7 +1002,7 @@ impl ComboRingAnim {
             }
             self.last_combo = combo;
             let elapsed = (sim_time - combo_timer).max(0.0);
-            self.frac = combo_window_fraction(elapsed, COMBO_DECAY_DELAY);
+            self.frac = combo_window_fraction(elapsed, window);
         }
         if reduce_motion {
             self.pulse = 0.0;
@@ -1019,8 +1025,8 @@ pub struct HudState {
     pub combo_ring: ComboRingAnim,
     pub toasts: ToastQueue,
     pub comms: AnimatedComms,
-    relic_flash: [f32; 4],
-    last_relic_mask: Option<u8>,
+    relic_flash: [f32; u32::BITS as usize],
+    last_relic_mask: Option<u32>,
     last_player_hp: Option<i32>,
     pulse_t: f32,
 }
@@ -1045,7 +1051,7 @@ impl HudState {
             combo_ring: ComboRingAnim::default(),
             toasts: ToastQueue::new(),
             comms: AnimatedComms::new(),
-            relic_flash: [0.0; 4],
+            relic_flash: [0.0; u32::BITS as usize],
             last_relic_mask: None,
             last_player_hp: None,
             pulse_t: 0.0,
@@ -1221,40 +1227,18 @@ impl HudState {
         text: &mut TextBatch,
         fonts: &FontPack,
     ) {
-        const RELICS: [(&str, &str, &str, [u8; 3]); 4] = [
-            (
-                "relic_graviton",
-                "GRAVITON",
-                "SALVAGE PULL",
-                [165, 133, 255],
-            ),
-            (
-                "relic_soul_rivet",
-                "SOUL RIVET",
-                "+4 HULL / WAVE",
-                [255, 112, 154],
-            ),
-            (
-                "relic_phase_shard",
-                "PHASE SHARD",
-                "DASH PULSE",
-                [101, 224, 255],
-            ),
-            (
-                "relic_aegis_relay",
-                "AEGIS RELAY",
-                "+14 SHIELD / ULTRA",
-                [105, 225, 245],
-            ),
-        ];
         let badge_w = 122.0 * s;
         let badge_h = 32.0 * s;
         let gap = 7.0 * s;
-        let mut shown = 0usize;
-        for (idx, (key, label, effect, base_col)) in RELICS.iter().enumerate() {
-            if !has_relic(&state.run_permanent_rewards, key) {
-                continue;
-            }
+        let catalog: Vec<_> = relic_rewards().collect();
+        let owned: Vec<_> = state
+            .run_permanent_rewards
+            .iter()
+            .filter_map(|key| catalog.iter().position(|reward| reward.key == key))
+            .collect();
+        let visible = if owned.len() > 4 { 3 } else { owned.len() };
+        for (shown, &idx) in owned[owned.len() - visible..].iter().enumerate() {
+            let reward = catalog[idx];
             let pulse = if state.runtime.reduce_motion {
                 0.0
             } else {
@@ -1263,12 +1247,11 @@ impl HudState {
             let flash = self.relic_flash[idx].clamp(0.0, 1.0);
             let edge_alpha = (145.0 + pulse * 45.0 + flash * 65.0).clamp(0.0, 255.0) as u8;
             let col = mix_rgb(
-                *base_col,
+                [193, 146, 255],
                 [255, 255, 255],
                 (flash * 0.58 + pulse * 0.10).clamp(0.0, 0.7),
             );
             let bx = start_x + shown as f32 * (badge_w + gap);
-            shown += 1;
             let rect = UiRect::new(bx, start_y, badge_w, badge_h);
             draw_panel(
                 sdf,
@@ -1284,7 +1267,7 @@ impl HudState {
 
             let icon_x = bx + 17.0 * s;
             let icon_y = start_y + badge_h * 0.5;
-            if let Some(relic_icon) = crate::render::icons::IconId::from_reward_key(key) {
+            if let Some(relic_icon) = crate::render::icons::IconId::from_reward_key(reward.key) {
                 crate::render::icons::draw_icon(
                     relic_icon,
                     icon_x,
@@ -1309,30 +1292,30 @@ impl HudState {
             }
 
             let title_px = pt_px(8.8, s, 7.5);
-            let title = fonts.fit_text(FontId::Bold, title_px, label, 91.0 * s);
+            let title = fonts.fit_text(FontId::Bold, title_px, reward.title, 91.0 * s);
             text.draw(
                 title,
                 FontId::Bold,
                 title_px,
                 bx + 31.0 * s,
-                start_y + 11.0 * s,
+                icon_y,
                 AlignX::Left,
                 AlignY::Center,
                 TEXT,
                 250,
                 true,
             );
-            let effect_px = pt_px(7.2, s, 6.0);
-            let effect_label = fonts.fit_text(FontId::Regular, effect_px, effect, 91.0 * s);
+        }
+        if owned.len() > visible {
             text.draw(
-                effect_label,
-                FontId::Regular,
-                effect_px,
-                bx + 31.0 * s,
-                start_y + 22.0 * s,
+                format!("+{} relics", owned.len() - visible),
+                FontId::Bold,
+                pt_px(8.8, s, 7.5),
+                start_x + visible as f32 * (badge_w + gap),
+                start_y + badge_h * 0.5,
                 AlignX::Left,
                 AlignY::Center,
-                col,
+                [193, 146, 255],
                 230,
                 false,
             );
@@ -1351,7 +1334,7 @@ impl HudState {
         self.combo_ring = ComboRingAnim::default();
         self.toasts.clear();
         self.comms.reset();
-        self.relic_flash = [0.0; 4];
+        self.relic_flash.fill(0.0);
         self.last_relic_mask = None;
         self.last_player_hp = None;
         self.pulse_t = 0.0;
@@ -1368,20 +1351,17 @@ impl HudState {
         self.toasts.tick(dt);
         self.comms.update(state, dt);
 
-        let mut relic_mask = 0u8;
-        for (idx, key) in RUN_RELIC_KEYS.iter().enumerate() {
-            if has_relic(&state.run_permanent_rewards, key) {
-                relic_mask |= 1 << idx;
-            }
+        let relic_mask = run_relic_mask(&state.run_permanent_rewards);
+        for flash in &mut self.relic_flash {
             if rm {
-                self.relic_flash[idx] = 0.0;
+                *flash = 0.0;
             } else {
-                self.relic_flash[idx] = (self.relic_flash[idx] - dt * 1.8).max(0.0);
+                *flash = (*flash - dt * 1.8).max(0.0);
             }
         }
         if let Some(previous_mask) = self.last_relic_mask {
             if !rm {
-                for idx in 0..RUN_RELIC_KEYS.len() {
+                for idx in 0..self.relic_flash.len() {
                     let bit = 1 << idx;
                     if relic_mask & bit != 0 && previous_mask & bit == 0 {
                         self.relic_flash[idx] = 1.0;
@@ -1415,12 +1395,13 @@ impl HudState {
         self.shield_anim += (sh_target - self.shield_anim) * k;
         self.boost_anim += (bs_target - self.boost_anim) * k;
 
-        self.combo_ring.update(
+        self.combo_ring.update_with_window(
             state.score.combo,
             state.score.combo_timer,
             state.time,
             dt,
             rm,
+            COMBO_DECAY_DELAY + state.temp_mods.combo_grace,
         );
 
         // Track boss HP lag bar

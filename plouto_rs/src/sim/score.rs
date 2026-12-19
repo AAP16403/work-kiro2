@@ -103,8 +103,12 @@ impl ScoreTracker {
     }
 
     pub fn update(&mut self, dt: f32) {
+        self.update_with_grace(dt, 0.0);
+    }
+
+    pub fn update_with_grace(&mut self, dt: f32, extra_grace: f32) {
         self.combo_timer += dt;
-        if self.combo_timer >= COMBO_DECAY_DELAY && self.combo > 1.0 {
+        if self.combo_timer >= COMBO_DECAY_DELAY + extra_grace && self.combo > 1.0 {
             self.combo = (self.combo - COMBO_DECAY_RATE * dt).max(1.0);
         }
     }

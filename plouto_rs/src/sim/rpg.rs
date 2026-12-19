@@ -38,6 +38,16 @@ pub struct TempMods {
     pub crit_chance: f32,
     pub crit_mult: f32,
     pub boost_inf: bool,
+    pub hostile_speed: f32,
+    pub breach_rounds: bool,
+    pub dash_screen: bool,
+    pub hull_on_clear: i32,
+    pub combo_grace: f32,
+    pub ram_damage_mult: f32,
+    pub weapon_time_mult: f32,
+    pub ultra_cover: f32,
+    pub shield_on_spawn: i32,
+    pub dash_cd_mult: f32,
 }
 
 impl Default for TempMods {
@@ -52,6 +62,16 @@ impl Default for TempMods {
             crit_chance: 0.0,
             crit_mult: 0.0,
             boost_inf: false,
+            hostile_speed: 1.0,
+            breach_rounds: false,
+            dash_screen: false,
+            hull_on_clear: 0,
+            combo_grace: 0.0,
+            ram_damage_mult: 1.0,
+            weapon_time_mult: 1.0,
+            ultra_cover: 0.0,
+            shield_on_spawn: 0,
+            dash_cd_mult: 1.0,
         }
     }
 }
@@ -60,49 +80,109 @@ pub const TEMP_REWARD_POOL: &[TempRewardDef] = &[
     TempRewardDef {
         key: "temp_overdrive",
         title: "Overdrive",
-        desc: "+28% damage for 2 waves",
+        desc: "+28% damage.",
         duration: 2,
     },
     TempRewardDef {
         key: "temp_haste",
         title: "Haste Drive",
-        desc: "+22% move speed for 3 waves",
+        desc: "+22% move speed.",
         duration: 3,
     },
     TempRewardDef {
         key: "temp_rapidfire",
         title: "Hot Trigger",
-        desc: "About 19% shorter shot interval for 2 waves",
+        desc: "Fire faster within each weapon's reload limit.",
         duration: 2,
     },
     TempRewardDef {
         key: "temp_magnet",
         title: "Magnet Core",
-        desc: "Wider pickup magnet for 3 waves",
+        desc: "Pull pickups from 80 units farther away.",
         duration: 3,
     },
     TempRewardDef {
         key: "temp_guard",
         title: "Aegis Skin",
-        desc: "-18% incoming damage for 2 waves",
+        desc: "Take 18% less damage.",
         duration: 2,
     },
     TempRewardDef {
         key: "temp_ultra_flux",
         title: "Ultra Flux",
-        desc: "+1 Ultra charge if below cap; 30% shorter Ultra cooldown for 3 waves",
+        desc: "Gain 1 Ultra charge. Ultra cooldown is 30% shorter.",
         duration: 3,
     },
     TempRewardDef {
         key: "temp_boost_overdrive",
         title: "Hyper Overdrive",
-        desc: "Infinite Boost + 25% speed for 2 waves",
+        desc: "Unlimited Boost and +25% move speed.",
         duration: 2,
     },
     TempRewardDef {
         key: "temp_crit_lens",
         title: "Targeting Optics",
-        desc: "+25% Crit Chance & +0.5 Crit Mult for 2 waves",
+        desc: "+25 percentage points to crit chance and +0.5x crit multiplier.",
+        duration: 2,
+    },
+    TempRewardDef {
+        key: "temp_cold_front",
+        title: "Cold Front",
+        desc: "Enemies and hostile projectiles run 14% slower.",
+        duration: 2,
+    },
+    TempRewardDef {
+        key: "temp_breach_rounds",
+        title: "Breach Rounds",
+        desc: "Direct gun hits bypass Tank armor and Warden fields.",
+        duration: 2,
+    },
+    TempRewardDef {
+        key: "temp_static_wake",
+        title: "Static Wake",
+        desc: "Each Dash clears nearby hostile shots where it ends.",
+        duration: 2,
+    },
+    TempRewardDef {
+        key: "temp_field_repairs",
+        title: "Field Repairs",
+        desc: "Repair up to 8 hull after each cleared wave.",
+        duration: 2,
+    },
+    TempRewardDef {
+        key: "temp_signal_lock",
+        title: "Signal Lock",
+        desc: "Your combo gets 1.25 extra seconds before it starts to decay.",
+        duration: 3,
+    },
+    TempRewardDef {
+        key: "temp_ramjet",
+        title: "Ramjet",
+        desc: "Boost rams deal 50% more damage.",
+        duration: 2,
+    },
+    TempRewardDef {
+        key: "temp_long_fuse",
+        title: "Long Fuse",
+        desc: "Weapons you pick up get 25% more time on their timer.",
+        duration: 3,
+    },
+    TempRewardDef {
+        key: "temp_flux_screen",
+        title: "Flux Screen",
+        desc: "Become invulnerable for 0.75 seconds when you fire Ultra.",
+        duration: 3,
+    },
+    TempRewardDef {
+        key: "temp_reserve_array",
+        title: "Reserve Array",
+        desc: "Gain up to 12 shield at the start of each wave.",
+        duration: 2,
+    },
+    TempRewardDef {
+        key: "temp_slipdrive",
+        title: "Slipdrive",
+        desc: "Dash recharge takes 30% less time.",
         duration: 2,
     },
 ];
@@ -178,6 +258,56 @@ pub const PERM_REWARD_POOL: &[PermRewardDef] = &[
         title: "Aegis Relay",
         desc: "Ultra strikes restore up to 14 shield",
     },
+    PermRewardDef {
+        key: "relic_deadeye",
+        title: "Deadeye Lens",
+        desc: "Direct gun hits deal +20% damage to non-boss enemies at 25% hull or less.",
+    },
+    PermRewardDef {
+        key: "relic_vector_jets",
+        title: "Vector Jets",
+        desc: "Starting a Dash restores up to 16 Boost energy.",
+    },
+    PermRewardDef {
+        key: "relic_counterweight",
+        title: "Counterweight",
+        desc: "Take 25% less contact damage.",
+    },
+    PermRewardDef {
+        key: "relic_feedback_coil",
+        title: "Feedback Coil",
+        desc: "A Boost ram knocks 0.4 seconds off your current Dash recharge.",
+    },
+    PermRewardDef {
+        key: "relic_impact_loom",
+        title: "Impact Loom",
+        desc: "When a hit breaks your shield, gain at least 0.65 seconds of cover.",
+    },
+    PermRewardDef {
+        key: "relic_salvage_mesh",
+        title: "Salvage Mesh",
+        desc: "Weapon pickups also restore up to 6 shield.",
+    },
+    PermRewardDef {
+        key: "relic_pulse_capacitor",
+        title: "Pulse Capacitor",
+        desc: "Firing Ultra completely refills your Boost energy.",
+    },
+    PermRewardDef {
+        key: "relic_rangefinder",
+        title: "Rangefinder",
+        desc: "Direct gun hits deal +15% damage when the target is 240 units or more from you.",
+    },
+    PermRewardDef {
+        key: "relic_cold_start",
+        title: "Cold Start",
+        desc: "Refill 1 Dash charge at the start of each wave.",
+    },
+    PermRewardDef {
+        key: "relic_bounty_mark",
+        title: "Bounty Mark",
+        desc: "Score 25% more points for credited elite kills.",
+    },
 ];
 
 pub const DASH_CD_FLOOR: f32 = 0.6;
@@ -193,7 +323,10 @@ pub fn temp_reward_short_name(key: &str) -> Option<&'static str> {
         "temp_ultra_flux" => Some("Ultra Flux"),
         "temp_boost_overdrive" => Some("Hyper Boost"),
         "temp_crit_lens" => Some("Optics"),
-        _ => None,
+        _ => TEMP_REWARD_POOL
+            .iter()
+            .find(|reward| reward.key == key)
+            .map(|reward| reward.title),
     }
 }
 
@@ -213,26 +346,29 @@ pub fn perm_reward_short_name(key: &str) -> Option<&'static str> {
         "relic_soul_rivet" => Some("Soul Rivet"),
         "relic_phase_shard" => Some("Phase Shard"),
         "relic_aegis_relay" => Some("Aegis Relay"),
-        _ => None,
+        _ => PERM_REWARD_POOL
+            .iter()
+            .find(|reward| reward.key == key)
+            .map(|reward| reward.title),
     }
 }
 
 pub fn reward_category(key: &str) -> &'static str {
     match key {
         "temp_overdrive" | "temp_rapidfire" | "temp_crit_lens" | "perm_damage" | "perm_fire"
-        | "perm_crit" => "OFFENSE",
+        | "perm_crit" | "temp_breach_rounds" | "temp_ramjet" => "OFFENSE",
         "temp_haste"
         | "temp_boost_overdrive"
+        | "temp_slipdrive"
         | "perm_speed"
         | "perm_dash"
         | "perm_double_dash"
         | "perm_boost_cap" => "MOBILITY",
-        "temp_guard" | "perm_hp" | "perm_shield" => "DEFENSE",
-        "temp_magnet" => "UTILITY",
-        "temp_ultra_flux" | "perm_ultra" => "ULTRA",
-        "relic_graviton" | "relic_soul_rivet" | "relic_phase_shard" | "relic_aegis_relay" => {
-            "RELIC"
-        }
+        "temp_guard" | "perm_hp" | "perm_shield" | "temp_static_wake" | "temp_field_repairs"
+        | "temp_reserve_array" => "DEFENSE",
+        "temp_magnet" | "temp_cold_front" | "temp_signal_lock" | "temp_long_fuse" => "UTILITY",
+        "temp_ultra_flux" | "temp_flux_screen" | "perm_ultra" => "ULTRA",
+        _ if key.starts_with("relic_") => "RELIC",
         _ => "BOON",
     }
 }
@@ -267,6 +403,16 @@ pub fn recompute_temp_mods(active: &[ActiveTempReward]) -> TempMods {
                 m.crit_chance += 0.25;
                 m.crit_mult += 0.50;
             }
+            "temp_cold_front" => m.hostile_speed = 0.86,
+            "temp_breach_rounds" => m.breach_rounds = true,
+            "temp_static_wake" => m.dash_screen = true,
+            "temp_field_repairs" => m.hull_on_clear = 8,
+            "temp_signal_lock" => m.combo_grace = 1.25,
+            "temp_ramjet" => m.ram_damage_mult = 1.50,
+            "temp_long_fuse" => m.weapon_time_mult = 1.25,
+            "temp_flux_screen" => m.ultra_cover = 0.75,
+            "temp_reserve_array" => m.shield_on_spawn = 12,
+            "temp_slipdrive" => m.dash_cd_mult = 0.70,
             _ => {}
         }
     }
@@ -358,14 +504,15 @@ pub fn apply_perm_reward(
             player.crit_mult_bonus += 0.40;
             true
         }
-        "relic_graviton" | "relic_soul_rivet" | "relic_phase_shard" | "relic_aegis_relay" => {
-            !run_perms.iter().any(|owned| owned == &k)
+        _ if PERM_REWARD_POOL.iter().any(|reward| reward.key == k)
+            && reward_category(&k) == "RELIC" =>
+        {
+            !has_relic(run_perms, &k)
         }
         _ => false,
     };
 
-    let is_relic = reward_category(&k) == "RELIC";
-    if applied && (!is_relic || !run_perms.iter().any(|p| p == &k)) {
+    if applied {
         run_perms.push(k);
     }
     applied
@@ -378,13 +525,12 @@ fn perm_is_noop(key: &str, player: &Player, dash_cd_mult: f32, run_perms: &[Stri
         "perm_ultra" => player.ultra_max_charges >= ULTRA_MAX_CHARGES_HARD_CAP,
         "perm_double_dash" => player.dash_max_charges >= 2,
         "perm_fire" => player.fire_rate <= FIRE_RATE_FLOOR,
-        "relic_graviton" | "relic_soul_rivet" | "relic_phase_shard" | "relic_aegis_relay" => {
-            run_perms.iter().any(|owned| owned == key)
-        }
+        _ if reward_category(key) == "RELIC" => has_relic(run_perms, key),
         _ => false,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn roll_boss_rewards(
     active_temp: &[ActiveTempReward],
     last_temp_key: &str,
@@ -392,24 +538,31 @@ pub fn roll_boss_rewards(
     player: &Player,
     dash_cd_mult: f32,
     run_perms: &[String],
+    pickups_enabled: bool,
     rng: &mut SimRng,
 ) -> (Vec<&'static TempRewardDef>, Vec<&'static PermRewardDef>) {
-    let mut temp_candidates: Vec<&'static TempRewardDef> = TEMP_REWARD_POOL
-        .iter()
+    let eligible_boons = TEMP_REWARD_POOL.iter().filter(|reward| {
+        pickups_enabled || !matches!(reward.key, "temp_long_fuse" | "temp_magnet")
+    });
+    let mut temp_candidates: Vec<&'static TempRewardDef> = eligible_boons
+        .clone()
         .filter(|x| !active_temp.iter().any(|a| a.key == x.key) && x.key != last_temp_key)
         .collect();
     if temp_candidates.len() < 3 {
-        temp_candidates = TEMP_REWARD_POOL
-            .iter()
+        temp_candidates = eligible_boons
+            .clone()
             .filter(|x| !active_temp.iter().any(|a| a.key == x.key))
             .collect();
-        if temp_candidates.is_empty() {
-            temp_candidates = TEMP_REWARD_POOL.iter().collect();
+        if temp_candidates.len() < 3 {
+            temp_candidates = eligible_boons.collect();
         }
     }
 
     let perm_candidates: Vec<&'static PermRewardDef> = PERM_REWARD_POOL
         .iter()
+        .filter(|reward| {
+            pickups_enabled || !matches!(reward.key, "relic_graviton" | "relic_salvage_mesh")
+        })
         .filter(|x| x.key != last_perm_key && !perm_is_noop(x.key, player, dash_cd_mult, run_perms))
         .collect();
 
@@ -441,6 +594,10 @@ fn category_balanced_draw<T: Copy>(
     categories.sort_unstable();
     categories.dedup();
     rng.shuffle(&mut categories);
+    // Make a unique relic part of the run draft when one is still available.
+    if let Some(index) = categories.iter().position(|&category| category == "RELIC") {
+        categories.swap(0, index);
+    }
 
     let mut selected = Vec::with_capacity(count.min(candidates.len()));
     let mut selected_keys = Vec::with_capacity(count.min(candidates.len()));
@@ -525,16 +682,18 @@ pub fn has_relic(run_perms: &[String], key: &str) -> bool {
     run_perms.iter().any(|owned| owned == key)
 }
 
+pub fn relic_rewards() -> impl Iterator<Item = &'static PermRewardDef> {
+    PERM_REWARD_POOL
+        .iter()
+        .filter(|reward| reward_category(reward.key) == "RELIC")
+}
+
 pub fn format_relic_hud(run_perms: &[String]) -> String {
-    let names: Vec<&str> = [
-        ("relic_graviton", "Graviton"),
-        ("relic_soul_rivet", "Soul Rivet"),
-        ("relic_phase_shard", "Phase Shard"),
-        ("relic_aegis_relay", "Aegis Relay"),
-    ]
-    .iter()
-    .filter_map(|(key, name)| has_relic(run_perms, key).then_some(*name))
-    .collect();
+    let names: Vec<&str> = run_perms
+        .iter()
+        .filter(|key| reward_category(key) == "RELIC")
+        .filter_map(|key| perm_reward_short_name(key))
+        .collect();
     if names.is_empty() {
         String::new()
     } else {

@@ -27,7 +27,7 @@ use crate::input::gamepad::{GamepadManager, PadButton, PadEvent, PadSnapshot};
 use crate::input::glyphs::InputDevice;
 use crate::input::mapping::{
     apply_radial_deadzone, screen_to_world_input, stick_to_aim_dir, stick_to_move, stick_to_nav,
-    NavDir4, NavRepeat, AIM_DISTANCE, AIM_FIRE_THRESHOLD, TRIGGER_THRESHOLD,
+    window_to_screen, NavDir4, NavRepeat, AIM_DISTANCE, AIM_FIRE_THRESHOLD, TRIGGER_THRESHOLD,
 };
 use crate::input::rumble::{rumble_for_events, RumbleRequest};
 use crate::input::touch::{TouchControls, TouchEvent, TouchLayout, TouchOwner, TouchPhase};
@@ -431,11 +431,6 @@ impl PloutoApp {
     }
 
     fn handle_touch(&mut self, touch: WinitTouch, event_loop: &ActiveEventLoop) {
-        let (_, h) = self.view_size();
-        let pos = [
-            touch.location.x as f32,
-            (h as f32 - touch.location.y as f32).clamp(0.0, h as f32),
-        ];
         let phase = match touch.phase {
             WinitTouchPhase::Started => TouchPhase::Down,
             WinitTouchPhase::Moved => TouchPhase::Move,
@@ -443,17 +438,24 @@ impl PloutoApp {
             WinitTouchPhase::Cancelled => TouchPhase::Cancel,
         };
         let layout = self.touch_layout();
-        let transition = self.touch.on_event(
-            TouchEvent {
-                id: touch.id,
-                phase,
-                pos,
-            },
+        let event = TouchEvent::from_window(
+            touch.id,
+            phase,
+            [touch.location.x as f32, touch.location.y as f32],
             layout,
-            self.screen == AppScreen::Playing,
         );
+        let pos = event.pos;
+        let transition = self
+            .touch
+            .on_event(event, layout, self.screen == AppScreen::Playing);
 
-        if phase == TouchPhase::Down {
+        if phase == TouchPhase::Down
+            || (phase == TouchPhase::Move
+                && matches!(
+                    transition.owner,
+                    Some(TouchOwner::MoveStick | TouchOwner::AimStick)
+                ))
+        {
             self.input_device = InputDevice::Touch;
         }
         if transition.dash_pressed {
@@ -1006,12 +1008,10 @@ impl PloutoApp {
             let layout = self.touch_layout();
             let touch = self.touch.sample(layout);
             if mx == 0.0 && my == 0.0 {
-                // handle_touch already converted OS positions to bottom-left coordinates.
-                move_dir = screen_to_world_input(Vec2::new(touch.move_dir[0], touch.move_dir[1]));
+                move_dir = touch.move_dir;
             }
             if let Some(dir) = touch.aim_dir {
-                // Keep touch aim in the same world-axis convention as firing and rendering.
-                self.last_aim_dir = screen_to_world_input(Vec2::new(dir[0], dir[1])).normalized();
+                self.last_aim_dir = dir;
             }
             let aim_point = state.player.pos + self.last_aim_dir * AIM_DISTANCE;
             let (sx, sy) = crate::sim::math::to_iso_pointer_cam(
@@ -1074,10 +1074,11 @@ impl PloutoApp {
 
         let (view_w, view_h) = self.view_size();
         let rm = self.settings.reduced_motion;
-        self.menu.input_device = if self.gamepad_on() {
-            self.input_device
-        } else {
+        self.menu.input_device = if self.input_device == InputDevice::Gamepad && !self.gamepad_on()
+        {
             InputDevice::KeyboardMouse
+        } else {
+            self.input_device
         };
 
         match self.screen {
@@ -1164,6 +1165,14 @@ impl PloutoApp {
                             &active_temp,
                             &run_perms,
                         );
+                        if let Some(state) = self.sim.as_ref() {
+                            let boss = state.enemy_combo_text.strip_prefix("BOSS ").unwrap_or("");
+                            self.boss_reward_ui.set_victory(
+                                state.wave - 1,
+                                boss,
+                                self.settings.colorblind_palette,
+                            );
+                        }
                         self.enter_screen(AppScreen::BossReward);
                         break;
                     }
@@ -1378,6 +1387,7 @@ impl PloutoApp {
                 );
             }
             AppScreen::BossReward => {
+                self.boss_reward_ui.input_device = self.input_device;
                 self.boss_reward_ui.draw(
                     &mut renderer.ui_alpha,
                     &mut renderer.ui_add,
@@ -1947,6 +1957,9 @@ impl ApplicationHandler for PloutoApp {
             }
             WindowEvent::Resized(new_size) => {
                 if new_size.width > 0 && new_size.height > 0 {
+                    if self.view_size() != (new_size.width, new_size.height) {
+                        self.touch.cancel_all();
+                    }
                     #[cfg(target_os = "android")]
                     self.touch.cancel_all();
                     let (sim_view_w, sim_view_h) =
@@ -2000,9 +2013,9 @@ impl ApplicationHandler for PloutoApp {
                 }
                 self.last_os_cursor = Some(raw);
                 let (w, h) = self.view_size();
-                let sx = (position.x as f32).clamp(0.0, w as f32);
-                // Convert top-left OS coordinates into bottom-up (+y up) Pyglet/SDF space
-                let sy = ((h as f32) - (position.y as f32)).clamp(0.0, h as f32);
+                let [x, y] = window_to_screen(raw, h as f32);
+                let sx = x.clamp(0.0, w as f32);
+                let sy = y.clamp(0.0, h as f32);
                 self.mouse_screen = [sx, sy];
                 match self.screen {
                     AppScreen::Menu => self.menu.on_mouse_move(sx, sy),

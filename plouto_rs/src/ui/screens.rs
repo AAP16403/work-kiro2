@@ -2,7 +2,7 @@ use std::f32::consts::TAU;
 
 use crate::input::glyphs::InputDevice;
 use crate::render::icons::{draw_icon, draw_title_crest, IconId};
-use crate::render::sdf::{linear_rgba, linear_rgba_f, mix_rgb, SdfBatch};
+use crate::render::sdf::{linear_rgba, mix_rgb, SdfBatch};
 use crate::render::text::{AlignX, AlignY, FontId, FontPack, TextBatch};
 use crate::save::progress::DailyEntry;
 use crate::save::scores::SubmitOutcome;
@@ -20,10 +20,10 @@ use crate::sim::mutators::{
     combined_score_multiplier, format_score_mult, mutator_by_id, mutator_names, toggle_selection,
     MUTATORS,
 };
-use crate::sim::rpg::{
-    category_color, reward_category, ActiveTempReward, PermRewardDef, TempRewardDef,
-};
 use crate::sim::skins::{get_skin, SkinDef, SKINS};
+pub use crate::ui::boss_reward::{
+    BossRewardAction, BossRewardScreen, BossRewardStep, RewardCardEntry,
+};
 use crate::ui::hud::format_score_commas;
 use crate::ui::theme::{
     draw_button, draw_chip, draw_panel, draw_slider, pt_px, ui_logical_dimensions, ui_scale,
@@ -1808,6 +1808,7 @@ impl SettingsScreen {
         );
         let panel_top = l.panel.y + l.panel.h;
         let header_x = l.left_x;
+        let right_edge = l.panel.x + l.panel.w - (l.left_x - l.panel.x);
         ui_text.draw_hdr(
             "SETTINGS",
             FontId::Head,
@@ -1819,6 +1820,22 @@ impl SettingsScreen {
             TEXT,
             1.0,
             true,
+        );
+        ui_text.draw(
+            format!(
+                "v{}  ·  Rules {}",
+                env!("CARGO_PKG_VERSION"),
+                crate::sim::replay::SIMULATION_RULES_VERSION
+            ),
+            FontId::Regular,
+            13.0 * s,
+            right_edge,
+            panel_top - 33.0 * s,
+            AlignX::Right,
+            AlignY::Center,
+            MUTED,
+            230,
+            false,
         );
         ui_text.draw(
             if cfg!(target_os = "android") {
@@ -1839,7 +1856,6 @@ impl SettingsScreen {
 
         let footer_y = l.back_btn.y + l.back_btn.h + 10.0 * s;
         let divider_y = panel_top - 83.0 * s;
-        let right_edge = l.panel.x + l.panel.w - (l.left_x - l.panel.x);
         let rule = linear_rgba(ACCENT, 55, 1.0);
         ui_alpha.line(header_x, divider_y, right_edge, divider_y, s, rule);
         ui_alpha.line(header_x, footer_y, right_edge, footer_y, s, rule);
@@ -3037,7 +3053,7 @@ impl GuideScreen {
                 key: "run_relics",
                 name: "Boss Relics".to_string(),
                 icon: "RL",
-                what: "Boss rewards can grant one-of-a-kind relics: Graviton Charm pulls salvage from farther away, Soul Rivet repairs 4 hull after a wave, Phase Shard damages nearby enemies when a dash ends, and Aegis Relay restores up to 14 shield when Ultra fires.".to_string(),
+                what: "Every boss clear offers a temporary boon followed by a run upgrade. Each run draft offers a unique relic while any remain. Relics can change how Dash, Boost, Ultra, weapons, and scoring interact.".to_string(),
                 deal: "Relics stay active for the rest of the run and appear as labeled HUD badges.".to_string(),
                 lore: "Choose a relic to steer your build, then adapt your route and dodges around it.".to_string(),
                 accent: [194, 132, 255],
@@ -3673,529 +3689,6 @@ impl PauseScreen {
             AlignY::Center,
             MUTED,
             210,
-            false,
-        );
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Boss Reward Selection Screen (2-step: Temp Boon -> Perm Upgrade)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BossRewardStep {
-    TempBoon,
-    PermUpgrade,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RewardCardEntry {
-    pub key: &'static str,
-    pub title: &'static str,
-    pub desc: &'static str,
-    pub duration: i32,
-    pub tag: String,
-    pub category: &'static str,
-    pub accent: [u8; 3],
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BossRewardAction {
-    None,
-    TempPicked { key: &'static str, duration: i32 },
-    PermPicked { key: &'static str },
-}
-
-pub struct BossRewardScreen {
-    pub step: BossRewardStep,
-    pub temp_cards: Vec<RewardCardEntry>,
-    pub perm_cards: Vec<RewardCardEntry>,
-    selected_idx: usize,
-    hovered_idx: Option<usize>,
-    lifts: [f32; 3],
-    enters: [f32; 3],
-    panel_enter: f32,
-    t: f32,
-    hovered_pos: [f32; 2],
-    has_pointer: bool,
-}
-
-impl Default for BossRewardScreen {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl BossRewardScreen {
-    pub fn new() -> Self {
-        Self {
-            step: BossRewardStep::TempBoon,
-            temp_cards: Vec::new(),
-            perm_cards: Vec::new(),
-            selected_idx: 0,
-            hovered_idx: None,
-            lifts: [0.0; 3],
-            enters: [0.0; 3],
-            panel_enter: 0.0,
-            t: 0.0,
-            hovered_pos: [0.0, 0.0],
-            has_pointer: false,
-        }
-    }
-
-    pub fn open(&mut self, temps: &[&'static TempRewardDef], perms: &[&'static PermRewardDef]) {
-        self.open_with_context(temps, perms, &[], &[]);
-    }
-
-    pub fn open_with_context(
-        &mut self,
-        temps: &[&'static TempRewardDef],
-        perms: &[&'static PermRewardDef],
-        active_temp: &[ActiveTempReward],
-        run_perms: &[String],
-    ) {
-        self.step = BossRewardStep::TempBoon;
-        self.temp_cards = temps
-            .iter()
-            .map(|r| {
-                let cat = reward_category(r.key);
-                let tag = active_temp
-                    .iter()
-                    .find(|active| active.key == r.key)
-                    .map(|active| {
-                        format!(
-                            "ACTIVE {} / PICK {}",
-                            active.waves_left,
-                            active.waves_left.max(r.duration)
-                        )
-                    })
-                    .unwrap_or_else(|| format!("{} WAVES", r.duration));
-                RewardCardEntry {
-                    key: r.key,
-                    title: r.title,
-                    desc: r.desc,
-                    duration: r.duration,
-                    tag,
-                    category: cat,
-                    accent: category_color(cat),
-                }
-            })
-            .collect();
-        self.perm_cards = perms
-            .iter()
-            .map(|r| {
-                let cat = reward_category(r.key);
-                let owned = run_perms.iter().filter(|key| key.as_str() == r.key).count();
-                let tag = if cat == "RELIC" {
-                    "NEW RELIC".to_string()
-                } else if owned == 0 {
-                    "NEW · STACKABLE".to_string()
-                } else {
-                    format!("STACK {owned} to {}", owned + 1)
-                };
-                RewardCardEntry {
-                    key: r.key,
-                    title: r.title,
-                    desc: r.desc,
-                    duration: 0,
-                    tag,
-                    category: cat,
-                    accent: category_color(cat),
-                }
-            })
-            .collect();
-        self.reset_anim();
-        // If no temp options exist (edge fallback), advance immediately
-        if self.temp_cards.is_empty() && !self.perm_cards.is_empty() {
-            self.step = BossRewardStep::PermUpgrade;
-        }
-    }
-
-    fn reset_anim(&mut self) {
-        self.selected_idx = 0;
-        self.hovered_idx = None;
-        self.lifts = [0.0; 3];
-        self.enters = [0.0; 3];
-        self.panel_enter = 0.0;
-        self.t = 0.0;
-    }
-
-    pub fn active_cards(&self) -> &[RewardCardEntry] {
-        match self.step {
-            BossRewardStep::TempBoon => &self.temp_cards,
-            BossRewardStep::PermUpgrade => &self.perm_cards,
-        }
-    }
-
-    pub fn update(&mut self, dt: f32, view_w: u32, view_h: u32, reduce_motion: bool) {
-        self.t += dt;
-        if reduce_motion {
-            self.panel_enter = 1.0;
-            self.enters = [1.0; 3];
-        } else {
-            self.panel_enter = (self.t / 0.20).clamp(0.0, 1.0);
-            for i in 0..3 {
-                let delay = (i as f32) * 0.07;
-                self.enters[i] = ((self.t - delay) / 0.22).clamp(0.0, 1.0);
-            }
-        }
-        let rects = Self::card_rects(view_w, view_h, self.active_cards().len());
-        self.hovered_idx = if self.has_pointer {
-            rects
-                .iter()
-                .position(|r| r.contains(self.hovered_pos[0], self.hovered_pos[1]))
-        } else {
-            None
-        };
-        for i in 0..3 {
-            let target = if self.hovered_idx == Some(i) || self.selected_idx == i {
-                1.0
-            } else {
-                0.0
-            };
-            if reduce_motion {
-                self.lifts[i] = target;
-            } else {
-                let k = (dt * 14.0).clamp(0.0, 1.0);
-                self.lifts[i] += (target - self.lifts[i]) * k;
-            }
-        }
-    }
-
-    pub fn on_mouse_move(&mut self, x: f32, y: f32) {
-        self.hovered_pos = [x, y];
-        self.has_pointer = true;
-    }
-
-    pub fn on_mouse_press(&mut self, x: f32, y: f32, view_w: u32, view_h: u32) -> BossRewardAction {
-        let rects = Self::card_rects(view_w, view_h, self.active_cards().len());
-        if let Some(idx) = rects.iter().position(|r| r.contains(x, y)) {
-            return self.pick_index(idx);
-        }
-        BossRewardAction::None
-    }
-
-    pub fn on_key(
-        &mut self,
-        num_1_3: Option<usize>,
-        dir_delta: isize,
-        confirm: bool,
-    ) -> BossRewardAction {
-        let count = self.active_cards().len();
-        if count == 0 {
-            return BossRewardAction::None;
-        }
-        if let Some(idx) = num_1_3 {
-            if idx < count {
-                return self.pick_index(idx);
-            }
-        }
-        if dir_delta != 0 {
-            self.selected_idx =
-                ((self.selected_idx as isize) + dir_delta).rem_euclid(count as isize) as usize;
-        }
-        if confirm {
-            return self.pick_index(self.selected_idx);
-        }
-        BossRewardAction::None
-    }
-
-    pub fn pick_index(&mut self, idx: usize) -> BossRewardAction {
-        match self.step {
-            BossRewardStep::TempBoon => {
-                let Some(card) = self.temp_cards.get(idx).cloned() else {
-                    return BossRewardAction::None;
-                };
-                self.step = BossRewardStep::PermUpgrade;
-                self.reset_anim();
-                BossRewardAction::TempPicked {
-                    key: card.key,
-                    duration: card.duration,
-                }
-            }
-            BossRewardStep::PermUpgrade => {
-                let Some(card) = self.perm_cards.get(idx).cloned() else {
-                    return BossRewardAction::None;
-                };
-                BossRewardAction::PermPicked { key: card.key }
-            }
-        }
-    }
-
-    fn card_rects(view_w: u32, view_h: u32, count: usize) -> Vec<UiRect> {
-        let s = ui_scale_cap(ui_scale(view_w, view_h), 1.30);
-        let w = view_w as f32;
-        let h = view_h as f32;
-        let panel_w = (w * 0.86).min(760.0 * s);
-        let card_h = 96.0 * s;
-        let card_gap = 12.0 * s;
-        let total_cards_h = (count as f32) * card_h + (count.saturating_sub(1) as f32) * card_gap;
-        let start_top = h * 0.5 + total_cards_h * 0.5 - 12.0 * s;
-        let card_x = (w - (panel_w - 44.0 * s)) * 0.5;
-        let card_w = panel_w - 44.0 * s;
-        (0..count)
-            .map(|i| {
-                let y = start_top - ((i + 1) as f32) * card_h - (i as f32) * card_gap;
-                UiRect::new(card_x, y, card_w, card_h)
-            })
-            .collect()
-    }
-
-    pub fn draw(
-        &self,
-        ui_alpha: &mut SdfBatch,
-        ui_add: &mut SdfBatch,
-        ui_text: &mut TextBatch,
-        fonts: &FontPack,
-        view_w: u32,
-        view_h: u32,
-        reduce_motion: bool,
-    ) {
-        let w = view_w as f32;
-        let h = view_h as f32;
-        let s = ui_scale_cap(ui_scale(view_w, view_h), 1.30);
-        let pa = self.panel_enter;
-        let panel_dy = if reduce_motion {
-            0.0
-        } else {
-            -(1.0 - pa) * 16.0 * s
-        };
-
-        ui_alpha.panel(
-            0.0,
-            0.0,
-            w,
-            h,
-            0.0,
-            linear_rgba([4, 8, 16], (196.0 * pa) as u8, 1.0),
-        );
-
-        let cards = self.active_cards();
-        let rects = Self::card_rects(view_w, view_h, cards.len());
-        let panel_w = (w * 0.86).min(760.0 * s);
-        let top_y = rects.first().map(|r| r.y + r.h).unwrap_or(h * 0.55) + 92.0 * s;
-        let bot_y = rects.last().map(|r| r.y).unwrap_or(h * 0.40) - 46.0 * s;
-        let panel = UiRect::new(
-            (w - panel_w) * 0.5,
-            bot_y + panel_dy,
-            panel_w,
-            (top_y - bot_y).max(200.0),
-        );
-
-        draw_panel(
-            ui_alpha,
-            panel,
-            12.0 * s,
-            1.8,
-            PANEL,
-            (225.0 * pa) as u8,
-            ACCENT,
-            (110.0 * pa) as u8,
-            10.0 * s,
-        );
-
-        let (title, sub) = match self.step {
-            BossRewardStep::TempBoon => (
-                "STEP 1 / 2 · CHOOSE A TEMPORARY BOON",
-                "Press [1], [2], [3] or click a card — lasts multiple waves",
-            ),
-            BossRewardStep::PermUpgrade => (
-                "STEP 2 / 2 · CHOOSE A RUN UPGRADE OR RELIC",
-                "Press [1], [2], [3] or click a card — permanent for this run",
-            ),
-        };
-        ui_text.draw_hdr(
-            title,
-            FontId::Head,
-            pt_px(18.5, s, 13.0),
-            w * 0.5,
-            top_y + panel_dy - 26.0 * s,
-            AlignX::Center,
-            AlignY::Center,
-            GOLD,
-            1.05 * pa,
-            true,
-        );
-        ui_text.draw(
-            sub,
-            FontId::Regular,
-            pt_px(11.0, s, 9.0),
-            w * 0.5,
-            top_y + panel_dy - 54.0 * s,
-            AlignX::Center,
-            AlignY::Center,
-            MUTED,
-            (235.0 * pa) as u8,
-            true,
-        );
-
-        for (i, (card, rect)) in cards.iter().zip(rects.iter()).enumerate() {
-            let ea = (pa * self.enters[i.min(2)]).clamp(0.0, 1.0);
-            if ea <= 0.01 {
-                continue;
-            }
-            let lift = self.lifts[i.min(2)];
-            let card_dy = if reduce_motion {
-                0.0
-            } else {
-                (-(1.0 - self.enters[i.min(2)]) * 18.0 + 4.0 * lift) * s
-            };
-            let r = UiRect::new(rect.x, rect.y + panel_dy + card_dy, rect.w, rect.h);
-
-            if lift > 0.05 {
-                ui_add.panel_outline(
-                    r.x - 3.0,
-                    r.y - 3.0,
-                    r.w + 6.0,
-                    r.h + 6.0,
-                    10.0 * s,
-                    2.6,
-                    linear_rgba_f(card.accent, 0.55 * lift * ea, 1.35),
-                );
-            }
-
-            let fill = mix_rgb([16, 22, 34], card.accent, 0.08 + 0.14 * lift);
-            let border = mix_rgb([80, 96, 128], card.accent, 0.45 + 0.55 * lift);
-            draw_panel(
-                ui_alpha,
-                r,
-                8.0 * s,
-                1.8,
-                fill,
-                (236.0 * ea) as u8,
-                border,
-                ((110.0 + 135.0 * lift) * ea) as u8,
-                4.0 * s,
-            );
-            // Category left stripe
-            ui_alpha.panel(
-                r.x,
-                r.y,
-                (6.0 * s).max(4.0),
-                r.h,
-                2.0,
-                linear_rgba_f(card.accent, ea, 1.0),
-            );
-
-            // 3D spinning Reward / Relic emblem centerpiece + small corner [1]/[2]/[3] slot key
-            let icon_cx = r.x + 48.0 * s;
-            let icon_cy = r.y + r.h * 0.5;
-            if let Some(reward_icon) = IconId::from_reward_key(card.key) {
-                draw_icon(
-                    reward_icon,
-                    icon_cx,
-                    icon_cy,
-                    22.0 * s,
-                    card.accent,
-                    ea,
-                    self.t + i as f32 * 0.55,
-                    reduce_motion,
-                    ui_alpha,
-                    ui_add,
-                );
-            }
-            let bs = 20.0 * s;
-            let bx = r.x + 12.0 * s;
-            let by = r.y + r.h - bs - 8.0 * s;
-            ui_alpha.panel(
-                bx,
-                by,
-                bs,
-                bs,
-                5.0 * s,
-                linear_rgba_f(card.accent, ea * 0.88, 1.0),
-            );
-            ui_text.draw(
-                format!("{}", i + 1),
-                FontId::Head,
-                pt_px(11.0, s, 9.0),
-                bx + bs * 0.5,
-                by + bs * 0.5,
-                AlignX::Center,
-                AlignY::Center,
-                [10, 14, 22],
-                (255.0 * ea) as u8,
-                false,
-            );
-
-            let text_x = r.x + 86.0 * s;
-            let max_desc_w = (r.w - (text_x - r.x) - 124.0 * s).max(110.0);
-            ui_text.draw(
-                card.title,
-                FontId::Bold,
-                pt_px(16.5, s, 12.0),
-                text_x,
-                r.y + r.h * 0.66,
-                AlignX::Left,
-                AlignY::Center,
-                TEXT,
-                (255.0 * ea) as u8,
-                true,
-            );
-            let d_px = pt_px(12.0, s, 9.5);
-            ui_text.draw(
-                fonts.fit_text(FontId::Regular, d_px, card.desc, max_desc_w),
-                FontId::Regular,
-                d_px,
-                text_x,
-                r.y + r.h * 0.30,
-                AlignX::Left,
-                AlignY::Center,
-                [195, 212, 232],
-                (245.0 * ea) as u8,
-                false,
-            );
-
-            // Category Seal icon + label & stack/active tag right column
-            let cat_icon = IconId::from_category(card.category);
-            draw_icon(
-                cat_icon,
-                r.x + r.w - 92.0 * s,
-                r.y + r.h * 0.68,
-                7.8 * s,
-                card.accent,
-                ea,
-                self.t,
-                reduce_motion,
-                ui_alpha,
-                ui_add,
-            );
-            ui_text.draw(
-                card.category,
-                FontId::Bold,
-                pt_px(10.5, s, 8.5),
-                r.x + r.w - 18.0 * s,
-                r.y + r.h * 0.68,
-                AlignX::Right,
-                AlignY::Center,
-                card.accent,
-                (255.0 * ea) as u8,
-                true,
-            );
-            ui_text.draw(
-                card.tag.as_str(),
-                FontId::Regular,
-                pt_px(9.5, s, 8.0),
-                r.x + r.w - 18.0 * s,
-                r.y + r.h * 0.32,
-                AlignX::Right,
-                AlignY::Center,
-                MUTED,
-                (220.0 * ea) as u8,
-                false,
-            );
-        }
-
-        ui_text.draw(
-            "LEFT/RIGHT choose · ENTER confirm · ESC skips nothing until card selected",
-            FontId::Regular,
-            pt_px(10.0, s, 8.5),
-            w * 0.5,
-            bot_y + panel_dy + 18.0 * s,
-            AlignX::Center,
-            AlignY::Center,
-            MUTED,
-            (215.0 * pa) as u8,
             false,
         );
     }

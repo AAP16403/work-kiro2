@@ -45,9 +45,8 @@ use crate::sim::player::{
     compute_dash_cd, perform_dash, recharge_dash, shorten_dash_cooldown, update_boost,
 };
 use crate::sim::powerup::{
-    apply_powerup, enemy_time_scale, equip_permanent_weapon, expire_timed_effects,
-    expire_weapon_pickup, is_rare_powerup, pickup_magnet_mods, tick_powerups, timed_active,
-    PickupSound,
+    apply_powerup, enemy_time_scale, expire_timed_effects, expire_weapon_pickup, is_rare_powerup,
+    pickup_magnet_mods, tick_powerups, timed_active, PickupSound,
 };
 use crate::sim::projectile::{spawn_player_projectiles, Projectile};
 use crate::sim::rpg::{
@@ -65,8 +64,7 @@ use crate::sim::state::{
 use crate::sim::steer::compute_formation_targets;
 use crate::sim::tactics::evaluate_squad_tactics;
 use crate::sim::weapons::{
-    get_effective_fire_rate, get_weapon_color, permanent_weapon_unlock, shot_sfx_for_weapon,
-    weapon_min_cooldown,
+    get_effective_fire_rate, get_weapon_color, shot_sfx_for_weapon, weapon_min_cooldown,
 };
 
 pub const WAVE_COOLDOWN_S: f32 = crate::sim::config::WAVE_COOLDOWN;
@@ -79,10 +77,14 @@ fn trigger_dash(state: &mut SimState, direction: Vec2, events: &mut Vec<SimEvent
         &mut state.player,
         state.time,
         state.dash_cd_difficulty,
-        state.dash_cd_mult,
+        state.dash_cd_mult * state.temp_mods.dash_cd_mult,
         direction,
         position,
     ) {
+        if has_relic(&state.run_permanent_rewards, "relic_vector_jets") {
+            state.player.boost_energy =
+                (state.player.boost_energy + 16.0).min(state.player.boost_max_energy);
+        }
         state.run_stats.on_dash();
         events.push(SimEvent::Audio {
             clip: "dash",
@@ -100,6 +102,40 @@ fn trigger_dash(state: &mut SimState, direction: Vec2, events: &mut Vec<SimEvent
         });
         events.push(SimEvent::ScreenFlashDash(0.7));
     }
+}
+
+fn restore_reward_shield(state: &mut SimState, amount: i32, events: &mut Vec<SimEvent>) {
+    let restored = (crate::sim::config::SHIELD_MAX - state.player.shield).clamp(0, amount);
+    if restored > 0 {
+        state.player.shield += restored;
+        events.push(SimEvent::Popup {
+            pos: state.player.pos,
+            text: format!("+{restored} SHIELD"),
+            color: [115, 235, 250],
+            big: false,
+        });
+        events.push(SimEvent::PickupCollection {
+            pos: state.player.pos,
+            color: [115, 235, 250],
+        });
+    }
+}
+
+fn trigger_static_wake(state: &mut SimState, events: &mut Vec<SimEvent>) {
+    if !state.temp_mods.dash_screen {
+        return;
+    }
+    let pos = state.player.pos;
+    const RADIUS: f32 = 92.0;
+    state.projectiles.retain(|projectile| {
+        projectile.owner != "enemy" || dist_sq(projectile.pos, pos) > RADIUS * RADIUS
+    });
+    events.push(SimEvent::Shockwave {
+        pos,
+        color: [112, 230, 255],
+        max_radius: RADIUS,
+        ttl: 0.24,
+    });
 }
 
 fn trigger_phase_shard(state: &mut SimState, events: &mut Vec<SimEvent>) {
@@ -183,7 +219,14 @@ fn resolve_player_damage(
     if state.player.is_boosting {
         amount = (((amount as f32) * (1.0 - BOOST_DAMAGE_REDUCTION)).round() as i32).max(1);
     }
-    let mult = state.incoming_damage_mult * state.temp_mods.incoming_damage;
+    let mut mult = state.incoming_damage_mult * state.temp_mods.incoming_damage;
+    if matches!(
+        candidate.source,
+        "enemy contact" | "boss contact" | "boost ram contact"
+    ) && has_relic(&state.run_permanent_rewards, "relic_counterweight")
+    {
+        mult *= 0.75;
+    }
     if (mult - 1.0).abs() > 1e-6 {
         amount = (((amount as f32) * mult).round() as i32).max(1);
     }
@@ -211,6 +254,12 @@ fn resolve_player_damage(
         .player
         .invincibility_timer
         .max(candidate.grace_seconds);
+    if result.shield_damage > 0
+        && state.player.shield == 0
+        && has_relic(&state.run_permanent_rewards, "relic_impact_loom")
+    {
+        state.player.invincibility_timer = state.player.invincibility_timer.max(0.65);
+    }
 
     result.health_damage = amount.max(0);
     // Achievement tracking: only health loss counts as a hit. A shield-only block keeps the
@@ -324,7 +373,27 @@ fn damage_enemy_idx(
     }
     let pos = state.enemies[idx].pos;
     let raw_damage = amount;
-    let bypass_armor = source == "ultra";
+    let direct_gun_hit = matches!(
+        source,
+        "player weapon projectile"
+            | "heavy cannon direct hit"
+            | "siege mortar direct hit"
+            | "flak shell direct hit"
+    );
+    if direct_gun_hit {
+        let target = &state.enemies[idx];
+        let finisher = !target.is_boss()
+            && target.hp <= target.max_hp / 4
+            && has_relic(&state.run_permanent_rewards, "relic_deadeye");
+        let distant = dist_sq(pos, state.player.pos) >= 240.0 * 240.0
+            && has_relic(&state.run_permanent_rewards, "relic_rangefinder");
+        if finisher || distant {
+            // Add the two situational bonuses when they overlap.
+            let bonus = 1.0 + if finisher { 0.20 } else { 0.0 } + if distant { 0.15 } else { 0.0 };
+            amount = (amount as f32 * bonus).round() as i32;
+        }
+    }
+    let bypass_armor = source == "ultra" || (direct_gun_hit && state.temp_mods.breach_rounds);
     if !bypass_armor && state.enemies[idx].behavior == "tank" && state.enemies[idx].ai.push_t > 0.0
     {
         amount = ((amount as f32) * 0.65).round().max(1.0) as i32;
@@ -830,7 +899,13 @@ fn kill_enemy_inner(
     );
 
     let mult = if e.is_elite {
-        crate::sim::config::ELITE_SCORE_MULT
+        let bounty_mult = if credit && has_relic(&state.run_permanent_rewards, "relic_bounty_mark")
+        {
+            1.25
+        } else {
+            1.0
+        };
+        crate::sim::config::ELITE_SCORE_MULT * bounty_mult
     } else {
         1.0
     };
@@ -1495,21 +1570,15 @@ fn trigger_ultra_tier(
     }
 
     if has_relic(&state.run_permanent_rewards, "relic_aegis_relay") {
-        let restored = (crate::sim::config::SHIELD_MAX - state.player.shield).clamp(0, 14);
-        if restored > 0 {
-            state.player.shield += restored;
-            events.push(SimEvent::Popup {
-                pos: state.player.pos,
-                text: format!("+{restored} SHIELD"),
-                color: [115, 235, 250],
-                big: false,
-            });
-            events.push(SimEvent::PickupCollection {
-                pos: state.player.pos,
-                color: [115, 235, 250],
-            });
-        }
+        restore_reward_shield(state, 14, events);
     }
+    if has_relic(&state.run_permanent_rewards, "relic_pulse_capacitor") {
+        state.player.boost_energy = state.player.boost_max_energy;
+    }
+    state.player.invincibility_timer = state
+        .player
+        .invincibility_timer
+        .max(state.temp_mods.ultra_cover);
 
     events.push(SimEvent::UltraFlash {
         pos: state.player.pos,
@@ -1620,6 +1689,7 @@ pub fn apply_boss_temp_reward(state: &mut SimState, key: &str, duration: i32) ->
     let k = key.trim().to_ascii_lowercase();
     let previous_fire_rate = state.effective_player_fire_rate();
     let previous_ultra_cooldown_mult = state.temp_mods.ultra_cd;
+    let previous_dash_cooldown_mult = state.temp_mods.dash_cd_mult;
     if !apply_temp_reward(&mut state.active_temp_rewards, &k, duration) {
         return events;
     }
@@ -1631,6 +1701,16 @@ pub fn apply_boss_temp_reward(state: &mut SimState, key: &str, duration: i32) ->
     state.temp_mods = recompute_temp_mods(&state.active_temp_rewards);
     shorten_pending_fire_cooldown(state, previous_fire_rate);
     shorten_active_ultra_cooldown(state, previous_ultra_cooldown_mult);
+    if state.temp_mods.dash_cd_mult < previous_dash_cooldown_mult {
+        shorten_dash_cooldown(
+            &mut state.player,
+            state.time,
+            compute_dash_cd(
+                state.dash_cd_difficulty,
+                state.dash_cd_mult * state.temp_mods.dash_cd_mult,
+            ),
+        );
+    }
     events.push(SimEvent::Audio {
         clip: "pickup_rare",
         volume: 0.8,
@@ -1662,7 +1742,10 @@ pub fn apply_boss_perm_reward(state: &mut SimState, key: &str) -> Vec<SimEvent> 
             shorten_dash_cooldown(
                 &mut state.player,
                 state.time,
-                compute_dash_cd(state.dash_cd_difficulty, state.dash_cd_mult),
+                compute_dash_cd(
+                    state.dash_cd_difficulty,
+                    state.dash_cd_mult * state.temp_mods.dash_cd_mult,
+                ),
             );
         }
         state.last_reward_perm_key = k;
@@ -1943,7 +2026,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         events.push(SimEvent::AudioCue("time_slow_off"));
     }
     state.time_slow_was_on = slow_on;
-    let enemy_dt = dt * enemy_time_scale(&state.player, state.time);
+    let enemy_dt = dt * enemy_time_scale(&state.player, state.time) * state.temp_mods.hostile_speed;
     state.enemy_time += enemy_dt;
     for enemy in &mut state.enemies {
         enemy.ai.reflect_cd_left = (enemy.ai.reflect_cd_left - enemy_dt).max(0.0);
@@ -1953,7 +2036,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         &mut state.player,
         state.time,
         state.dash_cd_difficulty,
-        state.dash_cd_mult,
+        state.dash_cd_mult * state.temp_mods.dash_cd_mult,
     );
     if let Some((direction, expires)) = state.buffered_dash {
         if state.time > expires {
@@ -2000,6 +2083,18 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     // Spawn next wave when cooldown elapsed
     if !state.wave_active && (state.time - state.last_wave_clear) >= WAVE_COOLDOWN_S {
         state.wave_active = true;
+        restore_reward_shield(state, state.temp_mods.shield_on_spawn, &mut events);
+        if state.player.dash_charges < state.player.dash_max_charges
+            && has_relic(&state.run_permanent_rewards, "relic_cold_start")
+        {
+            state.player.dash_cooldown = state.time;
+            recharge_dash(
+                &mut state.player,
+                state.time,
+                state.dash_cd_difficulty,
+                state.dash_cd_mult * state.temp_mods.dash_cd_mult,
+            );
+        }
         let spawned = spawn_wave_enemies(
             state.wave,
             &state.difficulty,
@@ -2359,6 +2454,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         });
     }
     if dash_ended {
+        trigger_static_wake(state, &mut events);
         trigger_phase_shard(state, &mut events);
     }
     state
@@ -2901,7 +2997,15 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 if ram_ready {
                     state.enemies[idx].ai.boost_ram_ready_at =
                         state.time + BOOST_RAM_COOLDOWN_SECONDS;
-                    damage_enemy_idx(state, idx, BOOST_RAM_DAMAGE, true, "boost ram", &mut events);
+                    let ram_damage =
+                        (BOOST_RAM_DAMAGE as f32 * state.temp_mods.ram_damage_mult).round() as i32;
+                    damage_enemy_idx(state, idx, ram_damage, true, "boost ram", &mut events);
+                    if state.player.dash_charges < state.player.dash_max_charges
+                        && has_relic(&state.run_permanent_rewards, "relic_feedback_coil")
+                    {
+                        state.player.dash_cooldown =
+                            (state.player.dash_cooldown - 0.4).max(state.time);
+                    }
                     state.add_shake(8.0, Some(8.0));
                     let diff = state.enemies[idx].pos - state.player.pos;
                     let cur_d = d2.sqrt();
@@ -3826,6 +3930,16 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 &mut state.repulsor,
                 &mut state.rng,
             );
+            if pu.kind == "weapon" {
+                if state.temp_mods.weapon_time_mult > 1.0 {
+                    let duration = state.player.weapon_until - state.time;
+                    state.player.weapon_until =
+                        state.time + duration * state.temp_mods.weapon_time_mult;
+                }
+                if has_relic(&state.run_permanent_rewards, "relic_salvage_mesh") {
+                    restore_reward_shield(state, 6, &mut events);
+                }
+            }
             shorten_pending_fire_cooldown(state, previous_fire_rate);
             state.run_stats.on_pickup();
             events.push(SimEvent::Audio {
@@ -3917,10 +4031,16 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         }
         state.last_wave_clear = state.time;
         state.wave += 1;
+        let relic_repair = if has_relic(&state.run_permanent_rewards, "relic_soul_rivet") {
+            4
+        } else {
+            0
+        };
+        let repair = relic_repair + state.temp_mods.hull_on_clear;
         advance_temp_rewards(&mut state.active_temp_rewards);
         state.temp_mods = recompute_temp_mods(&state.active_temp_rewards);
-        if !state.game_over && has_relic(&state.run_permanent_rewards, "relic_soul_rivet") {
-            let recovered = (state.player.max_hp - state.player.hp).clamp(0, 4);
+        if repair > 0 {
+            let recovered = (state.player.max_hp - state.player.hp).clamp(0, repair);
             state.player.hp += recovered;
             if recovered > 0 {
                 events.push(SimEvent::Popup {
@@ -3956,25 +4076,6 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         if new_segment != state.layout_segment {
             state.layout_segment = new_segment;
         }
-        let permanent_weapon = state
-            .player
-            .weapon_base
-            .as_ref()
-            .unwrap_or(&state.player.current_weapon);
-        if let Some(upgrade) = permanent_weapon_unlock(permanent_weapon, state.wave) {
-            let label = if state.player.weapon_base.is_some() {
-                "NEXT LOADOUT"
-            } else {
-                "EQUIPPED"
-            };
-            events.push(SimEvent::Popup {
-                pos: state.player.pos,
-                text: format!("{label} · {}", upgrade.name),
-                color: get_weapon_color(&upgrade.projectile_type),
-                big: true,
-            });
-            equip_permanent_weapon(&mut state.player, upgrade);
-        }
         maybe_spawn_wave_powerup(
             state.wave,
             &state.difficulty,
@@ -3997,6 +4098,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 &state.player,
                 state.dash_cd_mult,
                 &state.run_permanent_rewards,
+                state.rules.pickups_enabled,
                 &mut state.rng,
             );
             state.pending_boss_reward = Some(BossRewardOffer {
@@ -4020,7 +4122,9 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         state.shake = (state.shake - dt * SHAKE_DECAY).max(0.0);
     }
 
-    state.score.update(dt);
+    state
+        .score
+        .update_with_grace(dt, state.temp_mods.combo_grace);
     state.chain.prune(state.time);
 
     if state.player.hp <= 0 {

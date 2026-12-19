@@ -12,7 +12,9 @@ use crate::sim::math::{clamp_entity_to_map, random_spawn_map_edge, Vec2};
 use crate::sim::mutators::RunRules;
 use crate::sim::powerup::PowerUp;
 use crate::sim::rng::SimRng;
-use crate::sim::weapons::{get_upgrade_key_for_wave, get_weapon_key_for_wave, Weapon};
+use crate::sim::weapons::{
+    get_upgrade_key_for_wave, milestone_weapon_key, weapon_drop_key, Weapon,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct DifficultyMods {
@@ -719,7 +721,7 @@ fn pick_powerup_kind_for_wave(
 
 fn make_powerup(pos: Vec2, kind: &str, wave: i32, rng: &mut SimRng) -> PowerUp {
     if kind == "weapon" {
-        let wkey = get_weapon_key_for_wave(wave, rng);
+        let wkey = weapon_drop_key(wave, rng);
         PowerUp::new(pos, "weapon", Some(wkey.to_string()))
     } else {
         PowerUp::new(pos, kind, None)
@@ -760,6 +762,16 @@ pub fn maybe_spawn_wave_powerup(
             pity.last_ultra_wave = wave;
             pity.kills_since_ultra = 0;
         }
+    }
+
+    if let Some(weapon) = milestone_weapon_key(wave) {
+        let pos = clamp_entity_to_map(
+            random_spawn_map_edge(Vec2::ZERO, room_radius * 0.68, map_type, rng),
+            room_radius,
+            18.0,
+            map_type,
+        );
+        powerups.push(PowerUp::new(pos, "weapon", Some(weapon.to_string())));
     }
 }
 

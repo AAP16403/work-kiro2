@@ -25,7 +25,7 @@ For a single-device native build, adjust the ABI list in `app/build.gradle` to o
 
 ## Touch mapping
 
-- Left floating stick: movement.
+- Left floating stick: drag in the direction you want the ship to move.
 - Right floating stick: aim; it fires when deflected beyond the shared aim threshold if Auto-fire
   is off, and otherwise keeps the current aim direction.
 - Dash is a tap action. Boost is held while its touch is down. Ultra Overdrive supports both tap (Tier 1 Focused Ultra Laser) and hold (Tier 2–4 Overdrive waves) with dynamic radial charge rings.
@@ -33,6 +33,7 @@ For a single-device native build, adjust the ABI list in `app/build.gradle` to o
 - Android Back pauses an active run; returning from the background also pauses and releases every
   held touch.
 - Cooldown and charge rings read the live simulation values. Reduced motion is respected.
+- The Settings header shows the game version and simulation rules. Both should match the Windows build when comparing combat and progression.
 
 Android uses no audio backend or audio assets. The desktop audio implementation and gamepad
 support remain target-specific to desktop.

@@ -4,10 +4,12 @@
 
 use std::collections::HashMap;
 
-use crate::input::mapping::apply_radial_deadzone;
+use crate::input::mapping::{
+    stick_to_move, window_to_screen, AIM_FIRE_THRESHOLD, DEFAULT_DEADZONE,
+};
+use crate::sim::math::Vec2;
 
 const STICK_RADIUS_DP: f32 = 80.0;
-const STICK_DEADZONE: f32 = 0.18;
 const TAP_SLOP_DP: f32 = 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +25,16 @@ pub struct TouchEvent {
     pub id: u64,
     pub phase: TouchPhase,
     pub pos: [f32; 2],
+}
+
+impl TouchEvent {
+    pub fn from_window(id: u64, phase: TouchPhase, pos: [f32; 2], layout: TouchLayout) -> Self {
+        Self {
+            id,
+            phase,
+            pos: window_to_screen(pos, layout.height),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,9 +192,8 @@ pub struct TouchTransition {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TouchSample {
-    pub move_dir: [f32; 2],
-    pub aim_dir: Option<[f32; 2]>,
-    pub aim_strength: f32,
+    pub move_dir: Vec2,
+    pub aim_dir: Option<Vec2>,
     pub fire_held: bool,
     pub boost_held: bool,
     pub ultra_held: bool,
@@ -286,29 +297,25 @@ impl TouchControls {
         }
     }
 
-    pub fn sample(&mut self, layout: TouchLayout) -> TouchSample {
-        let move_dir = self
+    pub fn sample(&self, layout: TouchLayout) -> TouchSample {
+        let move_stick = self
             .move_pointer
             .and_then(|id| self.pointers.get(&id))
             .map(|p| stick_vector(p.start, p.current, layout))
             .unwrap_or([0.0, 0.0]);
-        let aim_raw = self
+        let aim_stick = self
             .aim_pointer
             .and_then(|id| self.pointers.get(&id))
-            .map(|p| stick_vector(p.start, p.current, layout));
-        let aim = aim_raw;
-        let aim_strength = aim
-            .map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt())
-            .unwrap_or(0.0);
-        let sample = TouchSample {
-            move_dir,
-            aim_dir: aim.filter(|v| v[0] * v[0] + v[1] * v[1] > 1.0e-8),
-            aim_strength,
-            fire_held: aim_strength > 0.5,
+            .map(|p| stick_vector(p.start, p.current, layout))
+            .unwrap_or([0.0, 0.0]);
+        let aim = stick_to_move(aim_stick, DEFAULT_DEADZONE);
+        TouchSample {
+            move_dir: stick_to_move(move_stick, DEFAULT_DEADZONE),
+            aim_dir: (aim.length_squared() > 1e-12).then(|| aim.normalized()),
+            fire_held: aim.length() > AIM_FIRE_THRESHOLD,
             boost_held: self.pointers.values().any(|p| p.owner == TouchOwner::Boost),
             ultra_held: self.pointers.values().any(|p| p.owner == TouchOwner::Ultra),
-        };
-        sample
+        }
     }
 
     pub fn stick_visuals(&self) -> (Option<([f32; 2], [f32; 2])>, Option<([f32; 2], [f32; 2])>) {
@@ -335,15 +342,11 @@ impl TouchControls {
 }
 
 fn stick_vector(origin: [f32; 2], current: [f32; 2], layout: TouchLayout) -> [f32; 2] {
-    let radius = STICK_RADIUS_DP * layout.density;
-    let dx = current[0] - origin[0];
-    let dy = current[1] - origin[1];
-    let mag = (dx * dx + dy * dy).sqrt();
-    if mag <= 0.001 {
-        return [0.0, 0.0];
-    }
-    let scale = mag.min(radius) / radius / mag;
-    apply_radial_deadzone([dx * scale, dy * scale], STICK_DEADZONE)
+    let radius = layout.stick_radius();
+    [
+        (current[0] - origin[0]) / radius,
+        (current[1] - origin[1]) / radius,
+    ]
 }
 
 fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -355,9 +358,75 @@ fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::mapping::AIM_DISTANCE;
+    use crate::sim::math::{iso_to_world_cam, to_iso_vec};
+    use crate::sim::state::{RunSetup, SimInput, SimState};
+    use crate::sim::step::step;
 
     fn event(id: u64, phase: TouchPhase, pos: [f32; 2]) -> TouchEvent {
         TouchEvent { id, phase, pos }
+    }
+
+    #[test]
+    fn window_touch_drags_match_desktop_bearings_for_movement_aim_and_fire() {
+        for (width, height, density) in [(1280, 720, 1.0), (2400, 1080, 3.0)] {
+            let layout = TouchLayout::new(width, height, density);
+            for (dx, dy) in [
+                (1.0, 0.0),
+                (-1.0, 0.0),
+                (0.0, 1.0),
+                (0.0, -1.0),
+                (1.0, 1.0),
+                (1.0, -1.0),
+                (-1.0, 1.0),
+                (-1.0, -1.0),
+            ] {
+                let mut controls = TouchControls::default();
+                for (id, origin, owner) in [
+                    (1, layout.move_idle, TouchOwner::MoveStick),
+                    (2, layout.aim_idle, TouchOwner::AimStick),
+                ] {
+                    let os_origin = [origin[0], layout.height - origin[1]];
+                    let down = TouchEvent::from_window(id, TouchPhase::Down, os_origin, layout);
+                    assert_eq!(controls.on_event(down, layout, true).owner, Some(owner));
+                    let distance = layout.stick_radius() * 0.8;
+                    let os_end = [os_origin[0] + dx * distance, os_origin[1] + dy * distance];
+                    let drag = TouchEvent::from_window(id, TouchPhase::Move, os_end, layout);
+                    controls.on_event(drag, layout, true);
+                }
+                let touch = controls.sample(layout);
+                let expected_screen = Vec2::new(dx, -dy).normalized();
+                let direction = touch.aim_dir.expect("aim outside the deadzone");
+                let desktop_aim = iso_to_world_cam(
+                    layout.width * 0.5 + dx * 100.0,
+                    layout.height * 0.5 - dy * 100.0,
+                    Vec2::ZERO,
+                    layout.width,
+                    layout.height,
+                );
+                assert!(direction.dot(desktop_aim.normalized()) > 0.9999);
+
+                let mut state = SimState::new(RunSetup::default());
+                let start = state.player.pos;
+                step(
+                    &mut state,
+                    &SimInput {
+                        move_dir: touch.move_dir,
+                        aim_world: start + direction * AIM_DISTANCE,
+                        fire_held: touch.fire_held,
+                        ..SimInput::default()
+                    },
+                    1.0 / 60.0,
+                );
+                assert!(to_iso_vec(state.player.pos - start).dot(expected_screen) > 0.9999);
+                let shot = state
+                    .projectiles
+                    .iter()
+                    .find(|shot| shot.owner == "player")
+                    .expect("touch fires");
+                assert!(to_iso_vec(shot.vel).dot(expected_screen) > 0.995);
+            }
+        }
     }
 
     #[test]
@@ -411,7 +480,7 @@ mod tests {
         assert!(controls.sample(layout).fire_held);
         controls.on_event(event(1, TouchPhase::Cancel, movement), layout, true);
         let sample = controls.sample(layout);
-        assert_eq!(sample.move_dir, [0.0, 0.0]);
+        assert_eq!(sample.move_dir, Vec2::ZERO);
         assert!(sample.fire_held);
         let boost = layout.boost_button.center();
         assert_eq!(

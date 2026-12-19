@@ -2,6 +2,19 @@
 
 All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — Simulation rules 24
+
+- Windows and Android show the shared game and rules versions in Settings. The Android package takes its version from Cargo and refreshes cached assets when their contents change.
+- Touch movement and aiming use the same directional mapping as desktop controls. Changing the viewport clears old touch anchors.
+- Redesigned boss salvage with a named victory header, two reward stages, and layouts for landscape and portrait play.
+- Added ten temporary boons and ten unique relics. The run draft includes one available relic and two choices in different upgrade categories.
+- Long Fuse extends new weapon pickups by 25% while active. The weapon still expires on its own timer.
+
+## [Unreleased] — Simulation rules 23
+
+- Reduced the Basic Gun's starting uncritical shot damage from 15 to 14. The fire rate is unchanged.
+- Wave milestone guns drop as timed pickups. Picking up the same gun resets its timer, and taking another gun starts that gun's timer. The Basic Gun returns on expiry.
+
 ## [Unreleased] — Simulation rules 22
 
 - Keyboard, gamepad and touch movement now follow screen directions. Analog input preserves steering strength. F toggles auto-fire during play.

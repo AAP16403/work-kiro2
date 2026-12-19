@@ -77,7 +77,7 @@ pub const WEAPONS: &[WeaponDef] = &[
         key: "basic",
         name: "Basic Gun",
         rank: 1,
-        damage: 10,
+        damage: 9,
         fire_rate: 0.28,
         projectile_count: 1,
         spread_angle: 0.0,
@@ -280,17 +280,23 @@ pub fn is_weapon_upgrade(current: Option<&Weapon>, candidate: &Weapon) -> bool {
     }
 }
 
-/// The next permanent weapon unlocks at a known wave. Advance a single
-/// rank so an early lucky pickup cannot skip the rest of the loadout.
-pub fn permanent_weapon_unlock(current: &Weapon, next_wave: i32) -> Option<Weapon> {
-    const UNLOCK_WAVES: [i32; 7] = [2, 3, 5, 7, 9, 12, 16];
-    WEAPONS
-        .iter()
-        .skip(1)
-        .zip(UNLOCK_WAVES)
-        .filter(|(weapon, wave)| weapon.rank > current.rank && next_wave >= *wave)
-        .min_by_key(|(weapon, _)| weapon.rank)
-        .map(|(weapon, _)| weapon.into())
+/// Guaranteed timed weapon drops on the existing progression milestones.
+pub(crate) fn milestone_weapon_key(wave: i32) -> Option<&'static str> {
+    match wave {
+        2 => Some("heavy"),
+        3 => Some("rapid"),
+        5 => Some("railgun"),
+        7 => Some("spread"),
+        9 => Some("plasma"),
+        12 => Some("flak"),
+        16 => Some("mortar"),
+        _ => None,
+    }
+}
+
+/// Pick a gun from the wave's pool, excluding the default loadout.
+pub(crate) fn weapon_drop_key(wave: i32, rng: &mut SimRng) -> &'static str {
+    get_upgrade_key_for_wave(wave.max(2), Some(&get_weapon("basic")), rng)
 }
 
 pub fn get_upgrade_key_for_wave(

@@ -134,8 +134,30 @@ fn replacing_a_temporary_weapon_keeps_the_original_and_restarts_its_timer() {
     assert_eq!(player.current_weapon.key, "railgun");
     assert_eq!(player.weapon_base.as_ref().unwrap().key, "basic");
     assert!((player.weapon_until - 24.0).abs() < 1.0e-5);
-    assert!(!expire_weapon_pickup(&mut player, 18.0));
-    assert!(expire_weapon_pickup(&mut player, 24.0));
+    apply(
+        &mut player,
+        "weapon",
+        Some("railgun"),
+        13.0,
+        &mut chain,
+        &mut repulsor,
+        &mut rng,
+    );
+    assert_eq!(player.weapon_until, 25.0);
+
+    apply(
+        &mut player,
+        "weapon",
+        Some("heavy"),
+        14.0,
+        &mut chain,
+        &mut repulsor,
+        &mut rng,
+    );
+    assert_eq!(player.current_weapon.key, "heavy");
+    assert_eq!(player.weapon_until, 22.0);
+    assert!(!expire_weapon_pickup(&mut player, 21.99));
+    assert!(expire_weapon_pickup(&mut player, 22.0));
     assert_eq!(player.current_weapon.key, "basic");
     assert!(player.weapon_base.is_none());
 }

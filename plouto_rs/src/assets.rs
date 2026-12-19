@@ -60,19 +60,20 @@ pub fn extract_android_assets(
         .read_to_string(&mut index)
         .map_err(|e| format!("read Android asset index: {e}"))?;
     let index_path = app_root.join(".asset-index");
+    let entries = index
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
     let already_extracted = std::fs::read_to_string(&index_path).ok().as_deref()
         == Some(index.as_str())
-        && index
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .all(|line| app_root.join(line).is_file());
+        && entries.clone().all(|line| app_root.join(line).is_file());
     if already_extracted {
         return Ok(());
     }
 
     std::fs::create_dir_all(app_root)
         .map_err(|e| format!("create Android app data directory: {e}"))?;
-    for entry in index.lines().map(str::trim).filter(|line| !line.is_empty()) {
+    for entry in entries {
         let rel = Path::new(entry);
         if rel.is_absolute()
             || rel

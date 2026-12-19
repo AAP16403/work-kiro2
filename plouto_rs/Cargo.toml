@@ -1,6 +1,6 @@
 [package]
 name = "plouto_rs"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "PLOUTO (Stellar Survival) - High-performance multi-core & GPU Rust rewrite"
 autobins = false

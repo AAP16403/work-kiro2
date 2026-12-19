@@ -9,8 +9,8 @@ use crate::sim::player::Player;
 use crate::sim::rng::SimRng;
 use crate::sim::specials::{ChainSystem, RepulsorSystem};
 use crate::sim::weapons::{
-    get_weapon_for_wave, is_weapon_upgrade, try_get_weapon, weapon_min_cooldown,
-    weapon_pickup_seconds, Weapon, PLAYER_FIRE_RATE_EFFECTIVE_FLOOR,
+    get_weapon, try_get_weapon, weapon_drop_key, weapon_min_cooldown, weapon_pickup_seconds,
+    Weapon, PLAYER_FIRE_RATE_EFFECTIVE_FLOOR,
 };
 
 #[derive(Debug, Clone)]
@@ -281,14 +281,6 @@ pub fn expire_timed_effects(player: &mut Player, now: f32) -> Vec<&'static str> 
     expired
 }
 
-pub fn equip_permanent_weapon(player: &mut Player, weapon: Weapon) {
-    if player.weapon_base.is_some() {
-        player.weapon_base = Some(weapon);
-    } else {
-        player.current_weapon = weapon;
-    }
-}
-
 pub fn expire_weapon_pickup(player: &mut Player, now: f32) -> bool {
     if player.weapon_until <= 0.0 || now < player.weapon_until {
         return false;
@@ -345,7 +337,7 @@ pub fn apply_powerup(
     repulsor: &mut RepulsorSystem,
     rng: &mut SimRng,
 ) -> PickupOutcome {
-    let mut sound = if is_rare_powerup(&pu.kind) {
+    let sound = if is_rare_powerup(&pu.kind) {
         PickupSound::Rare
     } else {
         PickupSound::Normal
@@ -447,35 +439,14 @@ pub fn apply_powerup(
                 .weapon_key
                 .as_deref()
                 .and_then(try_get_weapon)
-                .unwrap_or_else(|| get_weapon_for_wave(wave, rng));
-            let current = &player.current_weapon;
-            let sidegrade = player.weapon_base.is_none()
-                && wave >= 7
-                && candidate.key != current.key
-                && candidate.rank >= current.rank - 2;
-            if !is_weapon_upgrade(Some(current), &candidate) && !sidegrade {
-                sound = PickupSound::Normal;
-                if player.shield < SHIELD_MAX {
-                    player.shield = (player.shield + 20).min(SHIELD_MAX);
-                    popup_override = Some("SHIELD UP".to_string());
-                } else if player.hp < player.max_hp {
-                    player.hp = (player.hp + 10).min(player.max_hp);
-                    popup_override = Some("HULL RESTORED".to_string());
-                } else {
-                    player.damage += 1;
-                    popup_override = Some("DAMAGE UP".to_string());
-                }
-            } else {
-                if player.weapon_base.is_none() {
-                    player.weapon_base = Some(player.current_weapon.clone());
-                }
-                preserve_weapon_reload(player, &candidate);
-                weapon_label = Some(candidate.name.clone());
-                player.current_weapon = candidate;
-                player.weapon_until = time
-                    + powerup_duration_seconds("weapon", Some(&player.current_weapon))
-                        .unwrap_or(0.0);
+                .unwrap_or_else(|| get_weapon(weapon_drop_key(wave, rng)));
+            if player.weapon_base.is_none() {
+                player.weapon_base = Some(player.current_weapon.clone());
             }
+            preserve_weapon_reload(player, &candidate);
+            weapon_label = Some(candidate.name.clone());
+            player.weapon_until = time + weapon_pickup_seconds(&candidate);
+            player.current_weapon = candidate;
         }
         _ => {}
     }
@@ -525,6 +496,7 @@ pub fn powerup_timing_description(kind: &str) -> Option<String> {
     if kind == "weapon" {
         let entries = crate::sim::weapons::WEAPONS
             .iter()
+            .filter(|definition| definition.key != "basic")
             .map(|definition| {
                 let weapon = Weapon::from(definition);
                 format!(
@@ -535,7 +507,9 @@ pub fn powerup_timing_description(kind: &str) -> Option<String> {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        return Some(format!("Temporary pod: {entries}."));
+        return Some(format!(
+            "Timed weapons: {entries}. The Basic Gun returns at expiry."
+        ));
     }
     powerup_duration_seconds(kind, None)
         .map(|seconds| format!("Active for {}s.", seconds.round() as i32))
@@ -655,20 +629,6 @@ mod tests {
         );
         assert_eq!(player.hp, hull_before + 10);
         assert_eq!(outcome.popup_text.as_deref(), Some("HULL RESTORED"));
-
-        player.shield = 0;
-        let capped_weapon = PowerUp::new(Vec2::ZERO, "weapon", Some("basic".to_string()));
-        let outcome = apply_powerup(
-            &mut player,
-            &capped_weapon,
-            2.75,
-            1,
-            &mut chain,
-            &mut repulsor,
-            &mut rng,
-        );
-        assert_eq!(outcome.popup_text.as_deref(), Some("SHIELD UP"));
-        assert!(player.shield > 0);
 
         player.ultra_charges = player.ultra_max_charges;
         player.shield = 0;

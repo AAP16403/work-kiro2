@@ -1250,7 +1250,7 @@ fn boss_reward_offers_always_show_three_reward_categories() {
     let player = Player::new(Vec2::ZERO, 100);
     for seed in 0..128 {
         let mut rng = SimRng::new(seed);
-        let (temps, perms) = roll_boss_rewards(&[], "", "", &player, 1.0, &[], &mut rng);
+        let (temps, perms) = roll_boss_rewards(&[], "", "", &player, 1.0, &[], true, &mut rng);
         assert_eq!(
             temps.len(),
             3,
@@ -1279,7 +1279,42 @@ fn boss_reward_offers_always_show_three_reward_categories() {
             3,
             "seed {seed} offered duplicate run-upgrade categories"
         );
+        assert_eq!(
+            perms
+                .iter()
+                .filter(|reward| reward_category(reward.key) == "RELIC")
+                .count(),
+            1,
+            "seed {seed} should offer one unique relic"
+        );
+        let (iron_temp, iron_run) =
+            roll_boss_rewards(&[], "", "", &player, 1.0, &[], false, &mut rng);
+        assert!(iron_temp
+            .iter()
+            .all(|reward| !matches!(reward.key, "temp_long_fuse" | "temp_magnet")));
+        assert!(iron_run
+            .iter()
+            .all(|reward| !matches!(reward.key, "relic_graviton" | "relic_salvage_mesh")));
     }
+    let owned: Vec<_> = PERM_REWARD_POOL
+        .iter()
+        .filter(|reward| reward_category(reward.key) == "RELIC")
+        .map(|reward| reward.key.to_string())
+        .collect();
+    let (_, upgrades) = roll_boss_rewards(
+        &[],
+        "",
+        "",
+        &player,
+        1.0,
+        &owned,
+        true,
+        &mut SimRng::new(42),
+    );
+    assert_eq!(upgrades.len(), 3);
+    assert!(upgrades
+        .iter()
+        .all(|reward| reward_category(reward.key) != "RELIC"));
 }
 
 #[test]
@@ -1427,6 +1462,7 @@ fn boss_reward_pool_omits_owned_relics_and_capped_upgrades() {
         &player,
         plouto_rs::sim::rpg::DASH_CD_FLOOR,
         &run_rewards,
+        true,
         &mut rng,
     );
     for unavailable in [

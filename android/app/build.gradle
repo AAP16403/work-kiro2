@@ -5,6 +5,20 @@ plugins {
 def repoRoot = rootProject.projectDir.parentFile
 def androidAssetsDir = layout.buildDirectory.dir('generated/rustAssets')
 def packagedJniLibs = file('src/main/jniLibs')
+def cargoVersion = new File(repoRoot, 'plouto_rs/Cargo.toml').getText('UTF-8') =~ /(?m)^version\s*=\s*"([^"]+)"/
+if (!cargoVersion.find()) {
+    throw new GradleException('Could not read the PLOUTO version from Cargo.toml.')
+}
+def appVersion = cargoVersion.group(1)
+def versionParts = appVersion.tokenize('.')
+if (!(appVersion ==~ /(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)/) ||
+        versionParts.any { it.length() > 4 }) {
+    throw new GradleException("Invalid PLOUTO release version: ${appVersion}")
+}
+def (major, minor, patch) = versionParts.collect { it.toInteger() }
+if (major >= 2100 || minor > 999 || patch > 999 || major + minor + patch == 0) {
+    throw new GradleException("PLOUTO version cannot be used as an Android versionCode: ${appVersion}")
+}
 
 android {
     namespace 'com.plouto.stellarsurvival'
@@ -15,8 +29,8 @@ android {
         applicationId 'com.plouto.stellarsurvival'
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '0.2.0'
+        versionCode major * 1000000 + minor * 1000 + patch
+        versionName appVersion
     }
 
     sourceSets {
@@ -42,15 +56,23 @@ tasks.register('stageRustAssets') {
         def packageRoot = new File(outputRoot, 'plouto')
         def assetRoot = new File(packageRoot, 'assets')
         def paths = []
-        fileTree(sourceAssets).matching { exclude 'audio/**' }.files.each { source ->
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        def fileDigest = java.security.MessageDigest.getInstance('SHA-256')
+        fileTree(sourceAssets).matching { exclude 'audio/**' }.files.sort { it.path }.each { source ->
             def relative = sourceAssets.toPath().relativize(source.toPath()).toString().replace('\\', '/')
             def destination = new File(assetRoot, relative)
             destination.parentFile.mkdirs()
-            source.withInputStream { input -> destination.withOutputStream { output -> output << input } }
+            def bytes = source.bytes
+            destination.bytes = bytes
+            digest.update(relative.getBytes('UTF-8'))
+            digest.update((byte) 0)
+            digest.update(fileDigest.digest(bytes))
             paths << "assets/${relative}"
         }
         packageRoot.mkdirs()
-        new File(packageRoot, 'index.txt').setText(paths.sort().join('\n') + '\n', 'UTF-8')
+        def assetRevision = java.util.HexFormat.of().formatHex(digest.digest())
+        new File(packageRoot, 'index.txt').setText(
+            "# sha256 ${assetRevision}\n" + paths.sort().join('\n') + '\n', 'UTF-8')
     }
 }
 
@@ -76,7 +98,7 @@ tasks.register('buildRustAndroid', Exec) {
         '-t', 'arm64-v8a',
         '-t', 'x86_64',
         '-o', packagedJniLibs.absolutePath,
-        'build', '--release',
+        'build', '--release', '--locked',
         '--manifest-path', new File(repoRoot, 'Cargo.toml').absolutePath,
         '--package', 'plouto_rs', '--lib'
 }

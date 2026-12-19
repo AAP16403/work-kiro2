@@ -32,6 +32,7 @@ fn print_usage() {
     println!("  plouto                  Launch interactive desktop game");
     println!("  plouto --record <file>  Record deterministic run inputs to JSON");
     println!("  plouto --replay <file>  Verify deterministic replay hash from JSON");
+    println!("  plouto --version        Show the game and simulation versions");
     println!("  plouto --help           Show this message");
 }
 
@@ -51,6 +52,14 @@ fn main() -> ExitCode {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--version" | "-V" => {
+                println!(
+                    "PLOUTO {} (rules {})",
+                    env!("CARGO_PKG_VERSION"),
+                    plouto_rs::sim::replay::SIMULATION_RULES_VERSION
+                );
+                return ExitCode::SUCCESS;
+            }
             "--help" | "-h" => {
                 print_usage();
                 return ExitCode::SUCCESS;

@@ -5,6 +5,11 @@ on:
     branches: [main]
     paths: [plouto_rs/Cargo.toml, .github/workflows/release.yml, tools/release_packages.py, .gitattributes]
   workflow_dispatch:
+    inputs:
+      verify_only:
+        description: Build and verify the current version without publishing it
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,6 +25,7 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       rules: ${{ steps.version.outputs.rules }}
+      build: ${{ steps.version.outputs.build }}
       publish: ${{ steps.version.outputs.publish }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -28,22 +34,27 @@ jobs:
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
         run: |
           set -euo pipefail
           build=$(python tools/release_packages.py identify)
           read -r version rules _ <<< "$build"
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           newest=$(printf '%s\n' "${latest#v}" "$version" | sort -V | tail -1)
+          build=false
           publish=false
-          if [[ "$version" != "${latest#v}" && "$version" == "$newest" ]]; then
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            build=true
+          elif [[ "$version" != "${latest#v}" && "$version" == "$newest" ]]; then
+            build=true
             publish=true
           fi
-          echo "Latest published: $latest. Checkout: v$version. Publish: $publish."
-          printf 'tag=v%s\nrules=%s\npublish=%s\n' "$version" "$rules" "$publish" >> "$GITHUB_OUTPUT"
+          echo "Latest published: $latest. Checkout: v$version. Build: $build. Publish: $publish."
+          printf 'tag=v%s\nrules=%s\nbuild=%s\npublish=%s\n' "$version" "$rules" "$build" "$publish" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: plan
-    if: needs.plan.outputs.publish == 'true'
+    if: needs.plan.outputs.build == 'true'
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
@@ -67,7 +78,7 @@ jobs:
 
   android:
     needs: plan
-    if: needs.plan.outputs.publish == 'true'
+    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -99,10 +110,15 @@ jobs:
           : "${PREVIEW_KEYSTORE:?Missing Android preview keystore}"
           : "${PREVIEW_CERT:?Missing Android preview certificate}"
           umask 077
-          mkdir -p ~/.android
-          trap 'rm -f ~/.android/debug.keystore' EXIT
-          printf '%s' "$PREVIEW_KEYSTORE" | base64 --decode > ~/.android/debug.keystore
+          export PLOUTO_PREVIEW_KEYSTORE_PATH="$RUNNER_TEMP/plouto-preview.keystore"
+          trap 'rm -f -- "$PLOUTO_PREVIEW_KEYSTORE_PATH"' EXIT
+          printf '%s' "$PREVIEW_KEYSTORE" | base64 --decode > "$PLOUTO_PREVIEW_KEYSTORE_PATH"
           unset PREVIEW_KEYSTORE
+          cert=$(keytool -exportcert -keystore "$PLOUTO_PREVIEW_KEYSTORE_PATH" -storepass android -alias androiddebugkey | sha256sum | cut -d ' ' -f1)
+          if [[ "$cert" != "$PREVIEW_CERT" ]]; then
+            echo 'Android preview keystore does not match the public signing certificate.' >&2
+            exit 1
+          fi
           chmod +x android/gradlew
           android/gradlew -p android --no-daemon --console=plain assembleDebug
           apk=android/app/build/outputs/apk/debug/app-debug.apk
@@ -131,6 +147,7 @@ jobs:
           merge-multiple: true
       - run: python tools/release_packages.py verify-pair downloads
       - name: Publish both verified downloads together
+        if: needs.plan.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}

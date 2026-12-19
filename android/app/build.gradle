@@ -5,6 +5,7 @@ plugins {
 def repoRoot = rootProject.projectDir.parentFile
 def androidAssetsDir = layout.buildDirectory.dir('generated/rustAssets')
 def packagedJniLibs = file('src/main/jniLibs')
+def previewKeystore = providers.environmentVariable('PLOUTO_PREVIEW_KEYSTORE_PATH')
 def cargoVersion = new File(repoRoot, 'plouto_rs/Cargo.toml').getText('UTF-8') =~ /(?m)^version\s*=\s*"([^"]+)"/
 if (!cargoVersion.find()) {
     throw new GradleException('Could not read the PLOUTO version from Cargo.toml.')
@@ -31,6 +32,17 @@ android {
         targetSdk 35
         versionCode major * 1000000 + minor * 1000 + patch
         versionName appVersion
+    }
+
+    if (previewKeystore.isPresent()) {
+        signingConfigs {
+            debug {
+                storeFile file(previewKeystore.get())
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
     }
 
     sourceSets {

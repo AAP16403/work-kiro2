@@ -3,7 +3,7 @@ name: Publish PLOUTO downloads
 on:
   push:
     branches: [main]
-    paths: [plouto_rs/Cargo.toml]
+    paths: [plouto_rs/Cargo.toml, .github/workflows/release.yml, tools/release_packages.py]
   workflow_dispatch:
 
 permissions:
@@ -85,8 +85,11 @@ jobs:
           rustup default stable
           rustup target add aarch64-linux-android x86_64-linux-android
           cargo install cargo-ndk --version 4.1.2 --locked
-          (set +o pipefail; yes | sdkmanager --licenses >/dev/null)
-          sdkmanager --install 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (set +o pipefail; yes | "$sdkmanager" --licenses >/dev/null)
+          "$sdkmanager" --install 'cmdline-tools;22.0'
+          "$ANDROID_HOME/cmdline-tools/22.0/bin/sdkmanager" --install \
+            'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;28.2.13676358'
       - name: Build and verify the Android preview
         env:
           PREVIEW_KEYSTORE: ${{ secrets.PLOUTO_ANDROID_PREVIEW_KEYSTORE }}

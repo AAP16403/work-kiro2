@@ -3,7 +3,7 @@ name: Publish PLOUTO downloads
 on:
   push:
     branches: [main]
-    paths: [plouto_rs/Cargo.toml, .github/workflows/release.yml, tools/release_packages.py]
+    paths: [plouto_rs/Cargo.toml, .github/workflows/release.yml, tools/release_packages.py, .gitattributes]
   workflow_dispatch:
 
 permissions:

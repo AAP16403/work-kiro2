@@ -1,0 +1,2 @@
+# Keep shared asset text identical in Windows and Android release packages.
+/assets/**/*.txt text eol=lf

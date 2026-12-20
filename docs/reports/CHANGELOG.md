@@ -2,6 +2,12 @@
 
 All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.5] — 2026-12-20 (Simulation rules 25)
+
+- Fixed the Android `UnsatisfiedLinkError: cannot locate symbol "__cxa_pure_virtual"` launch crash by linking `libc++_static` and `libc++abi` via `plouto_rs/build.rs` (left unlinked by `oboe-sys 0.6.1`).
+- Removed the duplicate `ndk_context::initialize_android_context(...)` call added in `0.2.4` (verified on Android 14 hardware that `android-activity` / `winit` already initializes `ndk-context`, so calling it twice triggered `assertion failed: previous.is_none()`).
+- Removed the now-unnecessary `libc++_shared.so` copy from `android/app/build.gradle` (shrinking the APK to ~50 MB).
+
 ## [0.2.4] — 2026-12-20 (Simulation rules 25)
 
 - Fixed an immediate Android startup crash ("PLOUTO keeps stopping") in `0.2.3`: initialized `ndk-context` from `AndroidApp` before opening `rodio`/`oboe` audio (`android-activity 0.6` does not populate it automatically).

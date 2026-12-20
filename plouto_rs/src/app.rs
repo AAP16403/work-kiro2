@@ -30,7 +30,9 @@ use crate::input::mapping::{
     window_to_screen, NavDir4, NavRepeat, AIM_DISTANCE, AIM_FIRE_THRESHOLD, TRIGGER_THRESHOLD,
 };
 use crate::input::rumble::{rumble_for_events, RumbleRequest};
-use crate::input::touch::{TouchControls, TouchEvent, TouchLayout, TouchOwner, TouchPhase};
+use crate::input::touch::{
+    TouchConfig, TouchControls, TouchEvent, TouchLayout, TouchOwner, TouchPhase, TouchStickMode,
+};
 use crate::render::bloom::PostFxUniform;
 use crate::render::text::{AlignX, AlignY, FontId};
 use crate::render::world::WorldRenderer;
@@ -377,9 +379,17 @@ impl PloutoApp {
         self.gamepad.rumble(RUMBLE_STOP);
     }
 
+    fn touch_config(&self) -> TouchConfig {
+        TouchConfig {
+            deadzone: self.settings.touch_deadzone,
+            stick_mode: TouchStickMode::from_setting(&self.settings.touch_stick_mode),
+            scale: self.settings.touch_scale,
+        }
+    }
+
     fn touch_layout(&self) -> TouchLayout {
         let (w, h) = self.view_size();
-        TouchLayout::new(w, h, self.touch_density)
+        TouchLayout::new_with_config(w, h, self.touch_density, self.touch_config())
     }
 
     fn toggle_auto_fire(&mut self) {
@@ -1292,7 +1302,18 @@ impl PloutoApp {
                     self.hud.draw_touch(
                         sim,
                         self.world.particles.banners.front(),
-                        TouchLayout::new(view_w, view_h, self.touch_density),
+                        TouchLayout::new_with_config(
+                            view_w,
+                            view_h,
+                            self.touch_density,
+                            TouchConfig {
+                                deadzone: self.settings.touch_deadzone,
+                                stick_mode: TouchStickMode::from_setting(
+                                    &self.settings.touch_stick_mode,
+                                ),
+                                scale: self.settings.touch_scale,
+                            },
+                        ),
                         &self.touch,
                         self.screen == AppScreen::Playing,
                         &mut renderer.ui_alpha,

@@ -1,6 +1,10 @@
 use std::f32::consts::TAU;
 
 use crate::input::glyphs::InputDevice;
+use crate::input::touch::{
+    TouchStickMode, TOUCH_DEADZONE_MAX, TOUCH_DEADZONE_MIN, TOUCH_DEADZONE_STEP, TOUCH_SCALE_MAX,
+    TOUCH_SCALE_MIN, TOUCH_SCALE_STEP,
+};
 use crate::render::icons::{draw_icon, draw_title_crest, IconId};
 use crate::render::sdf::{linear_rgba, mix_rgb, SdfBatch};
 use crate::render::text::{AlignX, AlignY, FontId, FontPack, TextBatch};
@@ -1146,6 +1150,42 @@ fn cycle_gamepad_deadzone(current: f32) -> f32 {
     }
 }
 
+fn cycle_touch_deadzone(current: f32) -> f32 {
+    let base = if current.is_finite() {
+        current
+    } else {
+        TOUCH_DEADZONE_MIN
+    };
+    if base + TOUCH_DEADZONE_STEP * 0.5 < TOUCH_DEADZONE_MAX {
+        ((base + TOUCH_DEADZONE_STEP) * 100.0).round() / 100.0
+    } else {
+        TOUCH_DEADZONE_MIN
+    }
+}
+
+fn cycle_touch_scale(current: f32) -> f32 {
+    let base = if current.is_finite() { current } else { 1.0 };
+    if base + TOUCH_SCALE_STEP * 0.5 < TOUCH_SCALE_MAX {
+        ((base + TOUCH_SCALE_STEP) * 100.0).round() / 100.0
+    } else {
+        TOUCH_SCALE_MIN
+    }
+}
+
+/// Exact rect test first (with a modest touch slop) so tightly stacked Android
+/// settings chips never steal taps from neighboring rows.
+fn chip_hit(rect: UiRect, x: f32, y: f32) -> bool {
+    if cfg!(target_os = "android") {
+        let slop = 3.0 * crate::ui::theme::ui_density();
+        x >= rect.x - slop
+            && x <= rect.x + rect.w + slop
+            && y >= rect.y - slop
+            && y <= rect.y + rect.h + slop
+    } else {
+        rect.contains(x, y)
+    }
+}
+
 pub struct SettingsScreen {
     pub settings: UserSettings,
     pub enable_advanced_fx: bool,
@@ -1342,32 +1382,52 @@ impl SettingsScreen {
                 arena_resized: false,
             };
         }
-        if !cfg!(target_os = "android") && l.btn_gamepad.contains(x, y) {
-            self.focus_idx = Some(SettingsFocus::GamepadEnabled);
-            self.settings.gamepad_enabled = !self.settings.gamepad_enabled;
-            return SettingsAction::Changed {
-                resize_window: None,
-                toggle_fullscreen: None,
-                arena_resized: false,
-            };
-        }
-        if !cfg!(target_os = "android") && l.btn_vibration.contains(x, y) {
-            self.focus_idx = Some(SettingsFocus::GamepadVibration);
-            self.settings.gamepad_vibration = !self.settings.gamepad_vibration;
-            return SettingsAction::Changed {
-                resize_window: None,
-                toggle_fullscreen: None,
-                arena_resized: false,
-            };
-        }
-        if !cfg!(target_os = "android") && l.btn_deadzone.contains(x, y) {
-            self.focus_idx = Some(SettingsFocus::GamepadDeadzone);
-            self.settings.gamepad_deadzone = cycle_gamepad_deadzone(self.settings.gamepad_deadzone);
-            return SettingsAction::Changed {
-                resize_window: None,
-                toggle_fullscreen: None,
-                arena_resized: false,
-            };
+        if cfg!(target_os = "android") {
+            if chip_hit(l.btn_gamepad, x, y) {
+                self.settings.touch_stick_mode =
+                    TouchStickMode::from_setting(&self.settings.touch_stick_mode)
+                        .toggled()
+                        .as_str()
+                        .to_string();
+                return Self::settings_changed(false);
+            }
+            if chip_hit(l.btn_vibration, x, y) {
+                self.settings.touch_deadzone = cycle_touch_deadzone(self.settings.touch_deadzone);
+                return Self::settings_changed(false);
+            }
+            if chip_hit(l.btn_deadzone, x, y) {
+                self.settings.touch_scale = cycle_touch_scale(self.settings.touch_scale);
+                return Self::settings_changed(false);
+            }
+        } else {
+            if l.btn_gamepad.contains(x, y) {
+                self.focus_idx = Some(SettingsFocus::GamepadEnabled);
+                self.settings.gamepad_enabled = !self.settings.gamepad_enabled;
+                return SettingsAction::Changed {
+                    resize_window: None,
+                    toggle_fullscreen: None,
+                    arena_resized: false,
+                };
+            }
+            if l.btn_vibration.contains(x, y) {
+                self.focus_idx = Some(SettingsFocus::GamepadVibration);
+                self.settings.gamepad_vibration = !self.settings.gamepad_vibration;
+                return SettingsAction::Changed {
+                    resize_window: None,
+                    toggle_fullscreen: None,
+                    arena_resized: false,
+                };
+            }
+            if l.btn_deadzone.contains(x, y) {
+                self.focus_idx = Some(SettingsFocus::GamepadDeadzone);
+                self.settings.gamepad_deadzone =
+                    cycle_gamepad_deadzone(self.settings.gamepad_deadzone);
+                return SettingsAction::Changed {
+                    resize_window: None,
+                    toggle_fullscreen: None,
+                    arena_resized: false,
+                };
+            }
         }
         if l.btn_motion.contains(x, y) {
             self.focus_idx = Some(SettingsFocus::ReducedMotion);
@@ -2035,20 +2095,50 @@ impl SettingsScreen {
             1.0,
         );
 
-        // Controller options
+        // Controller / touch options
         if cfg!(target_os = "android") {
             draw_sec(ui_text, l.left_x, l.y4 - 6.0 * s, "Touch Controls", "");
-            ui_text.draw(
-                "Twin-stick · floating · 18% deadzone",
-                FontId::Regular,
+            let mode = TouchStickMode::from_setting(&self.settings.touch_stick_mode);
+            let mode_lbl = format!("Stick: {}", mode.label());
+            let dz_pct = (self.settings.touch_deadzone * 100.0).round() as i32;
+            let dz_lbl = format!("Deadzone: {dz_pct}%");
+            let size_pct = (self.settings.touch_scale * 100.0).round() as i32;
+            let size_lbl = format!("Size: {size_pct}%");
+            draw_chip(
+                ui_alpha,
+                ui_text,
+                l.btn_gamepad,
+                &mode_lbl,
+                mode == TouchStickMode::Dynamic,
+                self.has_pointer && l.btn_gamepad.contains(mx, my),
+                ACCENT,
                 chip_px,
-                l.left_x,
-                l.y4 - 42.0 * s,
-                AlignX::Left,
-                AlignY::Center,
-                MUTED,
-                235,
+                s,
+                1.0,
+            );
+            draw_chip(
+                ui_alpha,
+                ui_text,
+                l.btn_vibration,
+                &dz_lbl,
                 false,
+                self.has_pointer && l.btn_vibration.contains(mx, my),
+                GOLD,
+                chip_px,
+                s,
+                1.0,
+            );
+            draw_chip(
+                ui_alpha,
+                ui_text,
+                l.btn_deadzone,
+                &size_lbl,
+                false,
+                self.has_pointer && l.btn_deadzone.contains(mx, my),
+                SUCCESS,
+                chip_px,
+                s,
+                1.0,
             );
         } else {
             draw_sec(ui_text, l.left_x, l.y4 - 6.0 * s, "Controller", "");

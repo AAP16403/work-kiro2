@@ -16,6 +16,16 @@ pub const DEFAULT_SFX_VOLUME: f32 = 0.8;
 pub const DEFAULT_GAMEPAD_DEADZONE: f32 = 0.18;
 pub const GAMEPAD_DEADZONE_MIN: f32 = 0.05;
 pub const GAMEPAD_DEADZONE_MAX: f32 = 0.5;
+pub const DEFAULT_TOUCH_DEADZONE: f32 = crate::input::touch::DEFAULT_TOUCH_DEADZONE;
+pub const TOUCH_DEADZONE_MIN: f32 = crate::input::touch::TOUCH_DEADZONE_MIN;
+pub const TOUCH_DEADZONE_MAX: f32 = crate::input::touch::TOUCH_DEADZONE_MAX;
+pub const DEFAULT_TOUCH_SCALE: f32 = crate::input::touch::DEFAULT_TOUCH_SCALE;
+pub const TOUCH_SCALE_MIN: f32 = crate::input::touch::TOUCH_SCALE_MIN;
+pub const TOUCH_SCALE_MAX: f32 = crate::input::touch::TOUCH_SCALE_MAX;
+
+pub fn normalize_touch_stick_mode(value: &str) -> &'static str {
+    crate::input::touch::TouchStickMode::from_setting(value).as_str()
+}
 
 #[derive(Debug, Clone)]
 pub struct UserSettings {
@@ -38,6 +48,9 @@ pub struct UserSettings {
     pub gamepad_enabled: bool,
     pub gamepad_vibration: bool,
     pub gamepad_deadzone: f32,
+    pub touch_deadzone: f32,
+    pub touch_stick_mode: String,
+    pub touch_scale: f32,
     pub extra: BTreeMap<String, Value>,
 }
 
@@ -63,6 +76,9 @@ impl Default for UserSettings {
             gamepad_enabled: true,
             gamepad_vibration: true,
             gamepad_deadzone: DEFAULT_GAMEPAD_DEADZONE,
+            touch_deadzone: DEFAULT_TOUCH_DEADZONE,
+            touch_stick_mode: "dynamic".to_string(),
+            touch_scale: DEFAULT_TOUCH_SCALE,
             extra: BTreeMap::new(),
         }
     }
@@ -166,6 +182,19 @@ pub fn load_settings(path: &Path) -> UserSettings {
             s.gamepad_deadzone = (f as f32).clamp(GAMEPAD_DEADZONE_MIN, GAMEPAD_DEADZONE_MAX);
         }
     }
+    if let Some(Value::Number(n)) = map.get("touch_deadzone") {
+        if let Some(f) = n.as_f64().filter(|f| f.is_finite()) {
+            s.touch_deadzone = (f as f32).clamp(TOUCH_DEADZONE_MIN, TOUCH_DEADZONE_MAX);
+        }
+    }
+    if let Some(Value::String(mode)) = map.get("touch_stick_mode") {
+        s.touch_stick_mode = normalize_touch_stick_mode(mode).to_string();
+    }
+    if let Some(Value::Number(n)) = map.get("touch_scale") {
+        if let Some(f) = n.as_f64().filter(|f| f.is_finite()) {
+            s.touch_scale = (f as f32).clamp(TOUCH_SCALE_MIN, TOUCH_SCALE_MAX);
+        }
+    }
     if let Some(Value::Array(arr)) = map.get("display_size") {
         if arr.len() == 2 {
             if let (Some(w), Some(h)) = (value_to_i64(&arr[0]), value_to_i64(&arr[1])) {
@@ -203,6 +232,9 @@ pub fn load_settings(path: &Path) -> UserSettings {
         "gamepad_enabled",
         "gamepad_vibration",
         "gamepad_deadzone",
+        "touch_deadzone",
+        "touch_stick_mode",
+        "touch_scale",
     ];
     for (k, v) in map {
         if !known.contains(&k.as_str()) {
@@ -292,6 +324,24 @@ pub fn save_settings(path: &Path, settings: &UserSettings) -> bool {
         DEFAULT_GAMEPAD_DEADZONE
     };
     map.insert("gamepad_deadzone".to_string(), serde_json::json!(deadzone));
+    let touch_dz = if settings.touch_deadzone.is_finite() {
+        settings
+            .touch_deadzone
+            .clamp(TOUCH_DEADZONE_MIN, TOUCH_DEADZONE_MAX)
+    } else {
+        DEFAULT_TOUCH_DEADZONE
+    };
+    map.insert("touch_deadzone".to_string(), serde_json::json!(touch_dz));
+    map.insert(
+        "touch_stick_mode".to_string(),
+        Value::String(normalize_touch_stick_mode(&settings.touch_stick_mode).to_string()),
+    );
+    let touch_scale = if settings.touch_scale.is_finite() {
+        settings.touch_scale.clamp(TOUCH_SCALE_MIN, TOUCH_SCALE_MAX)
+    } else {
+        DEFAULT_TOUCH_SCALE
+    };
+    map.insert("touch_scale".to_string(), serde_json::json!(touch_scale));
     map.insert("mutators".to_string(), serde_json::json!(settings.mutators));
     save_versioned(path, &map, USER_SETTINGS_VERSION)
 }
@@ -338,5 +388,40 @@ mod tests {
         settings.display_size = None;
         assert!(save_settings(&path, &settings));
         assert_eq!(load_settings(&path).display_size, None);
+    }
+
+    #[test]
+    fn touch_settings_default_clamp_and_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let defaults = load_settings(&path);
+        assert!((defaults.touch_deadzone - DEFAULT_TOUCH_DEADZONE).abs() < 1e-6);
+        assert_eq!(defaults.touch_stick_mode, "dynamic");
+        assert!((defaults.touch_scale - 1.0).abs() < 1e-6);
+
+        let settings = UserSettings {
+            touch_deadzone: 0.10,
+            touch_stick_mode: "fixed".to_string(),
+            touch_scale: 0.90,
+            ..defaults
+        };
+        assert!(save_settings(&path, &settings));
+        let loaded = load_settings(&path);
+        assert!((loaded.touch_deadzone - 0.10).abs() < 1e-6);
+        assert_eq!(loaded.touch_stick_mode, "fixed");
+        assert!((loaded.touch_scale - 0.90).abs() < 1e-6);
+
+        // Non-finite / out-of-range values sanitize cleanly when saving.
+        let invalid = UserSettings {
+            touch_deadzone: f32::NAN,
+            touch_stick_mode: "unknown".to_string(),
+            touch_scale: 99.0,
+            ..loaded
+        };
+        assert!(save_settings(&path, &invalid));
+        let sanitized = load_settings(&path);
+        assert!((sanitized.touch_deadzone - DEFAULT_TOUCH_DEADZONE).abs() < 1e-6);
+        assert_eq!(sanitized.touch_stick_mode, "dynamic");
+        assert!((sanitized.touch_scale - TOUCH_SCALE_MAX).abs() < 1e-6);
     }
 }

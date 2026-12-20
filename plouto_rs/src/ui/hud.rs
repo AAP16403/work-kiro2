@@ -231,6 +231,50 @@ mod comms_tests {
             "reduced-motion mode should omit the blinking cursor"
         );
     }
+
+    #[test]
+    fn draw_touch_renders_cleanly_on_small_phone_and_tablet() {
+        use crate::input::touch::{TouchControls, TouchEvent, TouchLayout, TouchPhase};
+        use crate::ui::hud::HudState;
+
+        let fonts = FontPack::load().expect("HUD fonts should load");
+        let mut state = SimState::new(RunSetup::default());
+        state.auto_shoot = false;
+        let hud = HudState::new();
+        for (w, h, d) in [(1136, 640, 2.0), (1280, 720, 2.0), (2880, 1800, 2.5)] {
+            let layout = TouchLayout::new(w, h, d);
+            let mut touch = TouchControls::default();
+            touch.on_event(
+                TouchEvent {
+                    id: 1,
+                    phase: TouchPhase::Down,
+                    pos: layout.move_idle,
+                },
+                layout,
+                true,
+            );
+            touch.on_event(
+                TouchEvent {
+                    id: 1,
+                    phase: TouchPhase::Move,
+                    pos: [
+                        layout.move_idle[0] + layout.stick_radius() * 0.5,
+                        layout.move_idle[1],
+                    ],
+                },
+                layout,
+                true,
+            );
+            let mut sdf = SdfBatch::default();
+            let mut add = SdfBatch::default();
+            let mut text = TextBatch::default();
+            hud.draw_touch(
+                &state, None, layout, &touch, true, &mut sdf, &mut add, &mut text, &fonts,
+            );
+            assert!(!sdf.instances.is_empty());
+            assert!(!text.items.is_empty());
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -646,6 +690,32 @@ impl AnimatedComms {
         text: &mut TextBatch,
         fonts: &FontPack,
     ) {
+        self.draw_positioned(
+            reduce_motion,
+            pulse_t,
+            view_w,
+            view_h,
+            None,
+            sdf,
+            add,
+            text,
+            fonts,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_positioned(
+        &self,
+        reduce_motion: bool,
+        pulse_t: f32,
+        view_w: u32,
+        view_h: u32,
+        touch_override: Option<(f32, f32, f32)>,
+        sdf: &mut SdfBatch,
+        add: &mut SdfBatch,
+        text: &mut TextBatch,
+        fonts: &FontPack,
+    ) {
         let Some(line) = self.current.as_ref() else {
             return;
         };
@@ -664,12 +734,18 @@ impl AnimatedComms {
             return;
         }
 
-        let s = ui_scale(view_w, view_h);
+        let s = touch_override
+            .map(|(_, _, scale)| scale)
+            .unwrap_or_else(|| ui_scale(view_w, view_h));
         let w = view_w as f32;
         let margin = 12.0 * s;
-        let panel_w = (430.0 * s).min((w - margin * 2.0).max(140.0 * s));
+        let max_w = touch_override
+            .map(|(_, max_w, _)| max_w)
+            .unwrap_or(430.0 * s)
+            .max(120.0 * s);
+        let panel_w = max_w.min((w - margin * 2.0).max(120.0 * s));
         let message_px = pt_px(9.6, s, 8.0);
-        let message_width = panel_w - 48.0 * s;
+        let message_width = (panel_w - 48.0 * s).max(40.0 * s);
         let full_text_mode = reduce_motion || line.instant;
         let wrapped_lines = if full_text_mode {
             fonts.wrap_lines(FontId::Regular, message_px, &line.message, message_width)
@@ -685,7 +761,9 @@ impl AnimatedComms {
         let x = (w - panel_w) * 0.5;
         // Keep chatter below the boss health strip and away from the wave chip,
         // which occupies the lower-center edge of the HUD.
-        let y = margin + 78.0 * s + slide;
+        let y = touch_override
+            .map(|(y_base, _, _)| y_base + slide)
+            .unwrap_or(margin + 78.0 * s + slide);
         draw_panel(
             sdf,
             UiRect::new(x, y, panel_w, panel_h),
@@ -1455,16 +1533,19 @@ impl HudState {
         let w = layout.width;
         let h = layout.height;
         let d = layout.density;
-        let safe = layout.safe;
+        let hs = layout.hud_scale;
+        let safe_x = layout.safe_x;
+        let safe_y = layout.safe_y;
         let rm = state.runtime.reduce_motion;
-        let top = h - safe;
-        let panel = UiRect::new(safe, top - 61.0 * d, 196.0 * d, 61.0 * d);
-        draw_panel(sdf, panel, 7.0 * d, 1.4, PANEL, 220, ACCENT, 120, 1.5 * d);
+        let top = h - safe_y;
+        let panel_h = 50.0 * hs;
+        let panel = UiRect::new(safe_x, top - panel_h, 190.0 * hs, panel_h);
+        draw_panel(sdf, panel, 7.0 * hs, 1.3, PANEL, 218, ACCENT, 118, 1.4 * hs);
 
-        let text_px = |sp: f32| sp * d * (96.0 / 72.0);
-        let bar_x = panel.x + 49.0 * d;
-        let bar_w = 96.0 * d;
-        let value_x = panel.x + panel.w - 9.0 * d;
+        let text_px = |sp: f32| (sp * hs).max(7.2 * d) * (96.0 / 72.0);
+        let bar_x = panel.x + 44.0 * hs;
+        let bar_w = 92.0 * hs;
+        let value_x = panel.x + panel.w - 8.0 * hs;
         let draw_bar = |sdf: &mut SdfBatch,
                         add: &mut SdfBatch,
                         text: &mut TextBatch,
@@ -1475,9 +1556,9 @@ impl HudState {
                         color: [u8; 3]| {
             crate::render::icons::draw_icon(
                 icon,
-                panel.x + 24.0 * d,
-                y + 5.5 * d,
-                9.5 * d,
+                panel.x + 21.0 * hs,
+                y + 4.5 * hs,
+                8.5 * hs,
                 color,
                 0.96,
                 self.pulse_t,
@@ -1487,28 +1568,28 @@ impl HudState {
             );
             sdf.panel(
                 bar_x,
-                y + 1.0 * d,
+                y + 0.5 * hs,
                 bar_w,
-                9.0 * d,
-                3.0 * d,
+                8.0 * hs,
+                3.0 * hs,
                 linear_rgba([31, 42, 57], 245, 1.0),
             );
             if frac > 0.002 {
                 sdf.panel(
                     bar_x,
-                    y + 1.0 * d,
-                    (bar_w * frac.clamp(0.0, 1.0)).max(3.0 * d),
-                    9.0 * d,
-                    3.0 * d,
+                    y + 0.5 * hs,
+                    (bar_w * frac.clamp(0.0, 1.0)).max(3.0 * hs),
+                    8.0 * hs,
+                    3.0 * hs,
                     linear_rgba(color, 250, 1.0),
                 );
             }
             text.draw(
                 value,
                 FontId::Bold,
-                text_px(10.0),
+                text_px(9.2),
                 value_x,
-                y + 5.5 * d,
+                y + 4.5 * hs,
                 AlignX::Right,
                 AlignY::Center,
                 TEXT,
@@ -1520,7 +1601,7 @@ impl HudState {
             sdf,
             add,
             text,
-            panel.y + 36.0 * d,
+            panel.y + 30.0 * hs,
             crate::render::icons::IconId::HudHull,
             format!("{}/{}", state.player.hp.max(0), state.player.max_hp),
             self.hp_anim,
@@ -1536,20 +1617,33 @@ impl HudState {
             sdf,
             add,
             text,
-            panel.y + 14.0 * d,
+            panel.y + 11.0 * hs,
             crate::render::icons::IconId::HudShield,
             state.player.shield.to_string(),
             self.shield_anim,
             [84, 176, 232],
         );
 
-        let hud_x = panel.x + panel.w + 12.0 * d;
-        let score_room = (w - safe - hud_x - 155.0 * d).max(60.0 * d);
+        let pause = UiRect::new(
+            layout.pause_button.x,
+            layout.pause_button.y,
+            layout.pause_button.w,
+            layout.pause_button.h,
+        );
+        let right_reserved = pause.w
+            + 8.0 * hs
+            + if state.score.combo > 1.001 {
+                68.0 * hs
+            } else {
+                0.0
+            };
+        let hud_x = panel.x + panel.w + 10.0 * hs;
+        let score_room = (w - safe_x - hud_x - right_reserved).max(48.0 * hs);
         crate::render::icons::draw_icon(
             crate::render::icons::IconId::HudWave,
-            hud_x + 9.0 * d,
-            top - 16.0 * d,
-            8.5 * d,
+            hud_x + 8.0 * hs,
+            top - 14.0 * hs,
+            8.0 * hs,
             ACCENT,
             0.96,
             self.pulse_t,
@@ -1561,17 +1655,17 @@ impl HudState {
             if let Some((label, _, _)) = wave_countdown(state) {
                 fonts.fit_text(
                     FontId::Head,
-                    text_px(13.0),
+                    text_px(12.0),
                     &format!("{:02}  {label}", state.wave),
-                    (score_room - 24.0 * d).max(40.0 * d),
+                    (score_room - 22.0 * hs).max(36.0 * hs),
                 )
             } else {
                 format!("{:02}", state.wave)
             },
             FontId::Head,
-            text_px(13.0),
-            hud_x + 24.0 * d,
-            top - 16.0 * d,
+            text_px(12.0),
+            hud_x + 21.0 * hs,
+            top - 14.0 * hs,
             AlignX::Left,
             AlignY::Center,
             ACCENT,
@@ -1580,9 +1674,9 @@ impl HudState {
         );
         crate::render::icons::draw_icon(
             crate::render::icons::IconId::HudScore,
-            hud_x + 9.0 * d,
-            top - 39.0 * d,
-            8.5 * d,
+            hud_x + 8.0 * hs,
+            top - 34.0 * hs,
+            8.0 * hs,
             GOLD,
             0.96,
             self.pulse_t,
@@ -1593,14 +1687,14 @@ impl HudState {
         text.draw(
             fonts.fit_text(
                 FontId::Head,
-                text_px(13.0),
+                text_px(12.0),
                 &format_score_commas(state.score.score),
-                (score_room - 24.0 * d).max(40.0 * d),
+                (score_room - 22.0 * hs).max(36.0 * hs),
             ),
             FontId::Head,
-            text_px(13.0),
-            hud_x + 24.0 * d,
-            top - 39.0 * d,
+            text_px(12.0),
+            hud_x + 21.0 * hs,
+            top - 34.0 * hs,
             AlignX::Left,
             AlignY::Center,
             TEXT,
@@ -1622,12 +1716,12 @@ impl HudState {
         draw_panel(
             sdf,
             auto_rect,
-            8.0 * d,
+            7.0 * hs,
             1.3,
             [14, 26, 39],
-            225,
+            220,
             auto_col,
-            190,
+            195,
             0.0,
         );
         crate::render::icons::draw_icon(
@@ -1636,9 +1730,9 @@ impl HudState {
             } else {
                 crate::render::icons::IconId::HudAutoOff
             },
-            auto_rect.x + 15.0 * d,
+            auto_rect.x + 13.0 * hs,
             auto_rect.y + auto_rect.h * 0.5,
-            8.5 * d,
+            7.8 * hs,
             auto_col,
             1.0,
             self.pulse_t,
@@ -1649,8 +1743,8 @@ impl HudState {
         text.draw(
             if state.auto_shoot { "AUTO" } else { "MANUAL" },
             FontId::Bold,
-            text_px(10.0),
-            auto_rect.x + 28.0 * d,
+            text_px(9.2),
+            auto_rect.x + 25.0 * hs,
             auto_rect.y + auto_rect.h * 0.5,
             AlignX::Left,
             AlignY::Center,
@@ -1661,8 +1755,10 @@ impl HudState {
 
         let weapon = state.player.current_weapon.name.to_ascii_uppercase();
         let weapon_color = get_weapon_color(&state.player.current_weapon.projectile_type);
-        let weapon_x = auto_rect.x + auto_rect.w + 10.0 * d;
-        let weapon_room = (w - safe - weapon_x - 54.0 * d).min(180.0 * d).max(1.0);
+        let weapon_x = auto_rect.x + auto_rect.w + 9.0 * hs;
+        let weapon_room = (w - safe_x - weapon_x - pause.w - 16.0 * hs)
+            .min(176.0 * hs)
+            .max(1.0);
         let weapon_label = if timed_active(state.player.weapon_until, state.time) {
             format!(
                 "{} · {}s",
@@ -1674,9 +1770,9 @@ impl HudState {
         };
         crate::render::icons::draw_icon(
             crate::render::icons::IconId::from_weapon(&state.player.current_weapon.key),
-            weapon_x + 10.0 * d,
-            auto_rect.y + auto_rect.h * 0.59,
-            10.5 * d,
+            weapon_x + 9.0 * hs,
+            auto_rect.y + auto_rect.h * 0.58,
+            9.2 * hs,
             weapon_color,
             1.0,
             self.pulse_t,
@@ -1687,63 +1783,70 @@ impl HudState {
         text.draw(
             fonts.fit_text(
                 FontId::Bold,
-                text_px(11.0),
+                text_px(10.0),
                 &weapon_label,
-                (weapon_room - 24.0 * d).max(32.0 * d),
+                (weapon_room - 22.0 * hs).max(30.0 * hs),
             ),
             FontId::Bold,
-            text_px(11.0),
-            weapon_x + 24.0 * d,
-            auto_rect.y + auto_rect.h * 0.59,
+            text_px(10.0),
+            weapon_x + 22.0 * hs,
+            auto_rect.y + auto_rect.h * 0.58,
             AlignX::Left,
             AlignY::Center,
             weapon_color,
             250,
             true,
         );
-        draw_weapon_reload(sdf, state, weapon_x, auto_rect.y + 7.0 * d, weapon_room, d);
-
-        let pause = UiRect::new(
-            layout.pause_button.x,
-            layout.pause_button.y,
-            layout.pause_button.w,
-            layout.pause_button.h,
+        draw_weapon_reload(
+            sdf,
+            state,
+            weapon_x,
+            auto_rect.y + 4.5 * hs,
+            weapon_room,
+            hs,
         );
+
         draw_panel(
             sdf,
             pause,
-            9.0 * d,
-            1.4,
+            8.0 * hs,
+            1.3,
             [12, 22, 35],
-            230,
+            228,
             ACCENT,
             180,
             0.0,
         );
-        let bar_y = pause.y + 14.0 * d;
+        let bar_h = pause.h * 0.42;
+        let bar_w_p = (pause.w * 0.095).max(2.6 * d);
+        let bar_y = pause.y + (pause.h - bar_h) * 0.5;
+        let bar_gap = pause.w * 0.14;
         sdf.panel(
-            pause.x + 17.0 * d,
+            pause.x + pause.w * 0.5 - bar_gap * 0.5 - bar_w_p,
             bar_y,
-            4.0 * d,
-            20.0 * d,
-            1.0 * d,
+            bar_w_p,
+            bar_h,
+            1.0 * hs,
             linear_rgba(TEXT, 255, 1.0),
         );
         sdf.panel(
-            pause.x + 27.0 * d,
+            pause.x + pause.w * 0.5 + bar_gap * 0.5,
             bar_y,
-            4.0 * d,
-            20.0 * d,
-            1.0 * d,
+            bar_w_p,
+            bar_h,
+            1.0 * hs,
             linear_rgba(TEXT, 255, 1.0),
         );
 
         if state.score.combo > 1.001 {
-            let combo_x = pause.x - 74.0 * d;
+            let combo_w = 58.0 * hs;
+            let combo_h = (pause.h * 0.80).max(26.0 * d);
+            let combo_x = pause.x - combo_w - 8.0 * hs;
+            let combo_y = pause.y + (pause.h - combo_h) * 0.5;
             draw_panel(
                 sdf,
-                UiRect::new(combo_x, pause.y + 6.0 * d, 64.0 * d, 36.0 * d),
-                8.0 * d,
+                UiRect::new(combo_x, combo_y, combo_w, combo_h),
+                7.0 * hs,
                 1.2,
                 [15, 24, 37],
                 210,
@@ -1754,9 +1857,9 @@ impl HudState {
             text.draw(
                 format!("x{:.1}", state.score.combo),
                 FontId::Bold,
-                text_px(16.0),
-                combo_x + 32.0 * d,
-                pause.y + 24.0 * d,
+                text_px(13.5),
+                combo_x + combo_w * 0.5,
+                combo_y + combo_h * 0.5,
                 AlignX::Center,
                 AlignY::Center,
                 GOLD,
@@ -1765,16 +1868,21 @@ impl HudState {
             );
         }
 
-        // Boss status occupies the upper-center strip only while a boss exists.
+        // Boss status sits neatly beneath the compact top rows so small screens keep
+        // the center arena and thumb controls completely clear.
         let boss = state
             .enemies
             .iter()
             .find(|enemy| enemy.behavior.starts_with("boss_") && !enemy.is_dead);
-        if let Some(boss) = boss {
-            let bw = (w * 0.36).clamp(190.0 * d, 340.0 * d).min(w - safe * 2.0);
+        let boss_panel_y = if let Some(boss) = boss {
+            let bw = (w * 0.38)
+                .clamp(170.0 * hs, 320.0 * hs)
+                .min(w - safe_x * 2.0);
             let bx = (w - bw) * 0.5;
-            let by = top - 139.0 * d;
-            let bh = 12.0 * d;
+            let bh = 10.0 * hs;
+            let panel_bh = 28.0 * hs;
+            let by_panel = auto_rect.y - 7.0 * hs - panel_bh;
+            let by = by_panel + 5.0 * hs;
             let frac = (boss.hp as f32 / boss.ai.boss_max_hp.max(boss.max_hp).max(1) as f32)
                 .clamp(0.0, 1.0);
             let edge = if boss.ai.rage {
@@ -1784,22 +1892,22 @@ impl HudState {
             };
             draw_panel(
                 sdf,
-                UiRect::new(bx - 7.0 * d, by - 6.0 * d, bw + 14.0 * d, 34.0 * d),
-                6.0 * d,
+                UiRect::new(bx - 6.0 * hs, by_panel, bw + 12.0 * hs, panel_bh),
+                6.0 * hs,
                 1.2,
                 PANEL,
                 220,
                 edge,
                 170,
-                1.0 * d,
+                1.0 * hs,
             );
             let title = boss_title(&boss.behavior);
             text.draw(
-                fonts.fit_text(FontId::Head, text_px(10.0), &title, bw - 8.0 * d),
+                fonts.fit_text(FontId::Head, text_px(9.2), &title, bw - 8.0 * hs),
                 FontId::Head,
-                text_px(10.0),
+                text_px(9.2),
                 w * 0.5,
-                by + 21.0 * d,
+                by + bh + 6.5 * hs,
                 AlignX::Center,
                 AlignY::Center,
                 if boss.ai.rage {
@@ -1810,13 +1918,20 @@ impl HudState {
                 255,
                 true,
             );
-            sdf.panel(bx, by, bw, bh, 4.0 * d, linear_rgba([32, 18, 28], 245, 1.0));
             sdf.panel(
                 bx,
                 by,
-                (bw * frac).max(3.0 * d),
+                bw,
                 bh,
-                4.0 * d,
+                3.5 * hs,
+                linear_rgba([32, 18, 28], 245, 1.0),
+            );
+            sdf.panel(
+                bx,
+                by,
+                (bw * frac).max(3.0 * hs),
+                bh,
+                3.5 * hs,
                 linear_rgba(
                     if boss.ai.rage {
                         [255, 70, 60]
@@ -1831,46 +1946,55 @@ impl HudState {
                 let x = bx + bw * phase as f32 / 3.0;
                 sdf.line(
                     x,
-                    by + 1.0 * d,
+                    by + 1.0 * hs,
                     x,
-                    by + bh - 1.0 * d,
-                    1.5 * d,
+                    by + bh - 1.0 * hs,
+                    1.4 * hs,
                     linear_rgba([18, 16, 27], 240, 1.0),
                 );
             }
-        }
+            Some(by_panel)
+        } else {
+            None
+        };
 
-        // Current temporary rewards and run relics remain visible in the compact HUD.
-        let status_y = top - if boss.is_some() { 174.0 * d } else { 136.0 * d };
-        let rows = self.draw_active_buff_badges(state, safe, status_y, d, sdf, add, text);
-        let relic_scale = d.min((w - 2.0 * safe).max(1.0) / 509.0);
-        let relic_y = status_y - (30.0 * rows.saturating_sub(1) as f32 + 38.0) * d;
-        self.draw_run_relic_badges(state, safe, relic_y, relic_scale, sdf, add, text, fonts);
+        // Current temporary rewards and run relics stay high on the left edge,
+        // clear of the move stick even on compact 320-360 dp landscape phones.
+        let badge_s = hs * 0.88;
+        let status_y = boss_panel_y
+            .map(|y| y - 26.0 * badge_s)
+            .unwrap_or(auto_rect.y - 30.0 * badge_s);
+        let rows = self.draw_active_buff_badges(state, safe_x, status_y, badge_s, sdf, add, text);
+        let relic_scale = badge_s.min((w - 2.0 * safe_x).max(1.0) / 509.0);
+        let relic_y = status_y - (28.0 * rows.saturating_sub(1) as f32 + 34.0) * badge_s;
+        if relic_y > layout.move_idle[1] + layout.stick_radius() + 12.0 * d {
+            self.draw_run_relic_badges(state, safe_x, relic_y, relic_scale, sdf, add, text, fonts);
+        }
 
         if let Some(toast) = &self.toasts.current {
             let alpha = self.toasts.alpha(rm);
             if alpha > 0.02 {
-                let tw = (w * 0.48).clamp(230.0 * d, 400.0 * d);
-                let th = 46.0 * d;
+                let tw = (w * 0.44).clamp(200.0 * hs, 380.0 * hs);
+                let th = 42.0 * hs;
                 let tx = (w - tw) * 0.5;
                 let ty = h * 0.52 - th * 0.5;
                 draw_panel(
                     sdf,
                     UiRect::new(tx, ty, tw, th),
-                    7.0 * d,
+                    7.0 * hs,
                     1.3,
                     [12, 22, 36],
                     (230.0 * alpha) as u8,
                     GOLD,
                     (205.0 * alpha) as u8,
-                    1.0 * d,
+                    1.0 * hs,
                 );
                 text.draw_hdr(
-                    fonts.fit_text(FontId::Bold, text_px(11.0), &toast.title, tw - 16.0 * d),
+                    fonts.fit_text(FontId::Bold, text_px(10.2), &toast.title, tw - 16.0 * hs),
                     FontId::Bold,
-                    text_px(11.0),
-                    tx + 9.0 * d,
-                    ty + 30.0 * d,
+                    text_px(10.2),
+                    tx + 9.0 * hs,
+                    ty + 27.0 * hs,
                     AlignX::Left,
                     AlignY::Center,
                     GOLD,
@@ -1880,14 +2004,14 @@ impl HudState {
                 text.draw_hdr(
                     fonts.fit_text(
                         FontId::Regular,
-                        text_px(10.0),
+                        text_px(9.2),
                         &toast.subtitle,
-                        tw - 16.0 * d,
+                        tw - 16.0 * hs,
                     ),
                     FontId::Regular,
-                    text_px(10.0),
-                    tx + 9.0 * d,
-                    ty + 13.0 * d,
+                    text_px(9.2),
+                    tx + 9.0 * hs,
+                    ty + 12.0 * hs,
                     AlignX::Left,
                     AlignY::Center,
                     TEXT,
@@ -1896,16 +2020,23 @@ impl HudState {
                 );
             }
         }
-        self.comms.draw(
-            rm,
-            self.pulse_t,
-            layout.width as u32,
-            layout.height as u32,
-            sdf,
-            add,
-            text,
-            fonts,
-        );
+        // Keep comms inside the open bottom-center lane between the move stick and Dash button.
+        let lane_left = layout.move_idle[0] + layout.stick_radius() + 10.0 * d;
+        let lane_right = layout.dash_button.x - 10.0 * d;
+        let lane_w = (lane_right - lane_left).max(0.0);
+        if lane_w >= 145.0 * d {
+            self.comms.draw_positioned(
+                rm,
+                self.pulse_t,
+                layout.width as u32,
+                layout.height as u32,
+                Some((safe_y + 4.0 * hs, lane_w.min(360.0 * hs), hs * 0.88)),
+                sdf,
+                add,
+                text,
+                fonts,
+            );
+        }
 
         if let Some(banner) = banner {
             let progress = (banner.elapsed / banner.duration.max(0.1)).clamp(0.0, 1.0);
@@ -1918,28 +2049,28 @@ impl HudState {
             }
             .clamp(0.0, 1.0);
             if alpha > 0.02 {
-                let bw = (w * 0.48).min(w - safe * 2.0);
+                let bw = (w * 0.46).min(w - safe_x * 2.0);
                 let bh = if banner.subtitle.is_empty() {
-                    52.0 * d
+                    46.0 * hs
                 } else {
-                    68.0 * d
+                    60.0 * hs
                 };
-                let rect = UiRect::new((w - bw) * 0.5, h * 0.68 - bh * 0.5, bw, bh);
+                let rect = UiRect::new((w - bw) * 0.5, h * 0.64 - bh * 0.5, bw, bh);
                 draw_panel(
                     sdf,
                     rect,
-                    8.0 * d,
-                    1.6,
+                    8.0 * hs,
+                    1.5,
                     mix_rgb(PANEL, banner.color, 0.12),
                     (222.0 * alpha) as u8,
                     banner.color,
                     (205.0 * alpha) as u8,
-                    2.0 * d,
+                    2.0 * hs,
                 );
                 text.draw_hdr(
-                    fonts.fit_text(FontId::Head, text_px(19.0), &banner.title, bw - 24.0 * d),
+                    fonts.fit_text(FontId::Head, text_px(16.5), &banner.title, bw - 20.0 * hs),
                     FontId::Head,
-                    text_px(19.0),
+                    text_px(16.5),
                     w * 0.5,
                     rect.y + bh * 0.63,
                     AlignX::Center,
@@ -1952,14 +2083,14 @@ impl HudState {
                     text.draw_hdr(
                         fonts.fit_text(
                             FontId::Regular,
-                            text_px(11.0),
+                            text_px(10.0),
                             &banner.subtitle,
-                            bw - 24.0 * d,
+                            bw - 20.0 * hs,
                         ),
                         FontId::Regular,
-                        text_px(11.0),
+                        text_px(10.0),
                         w * 0.5,
-                        rect.y + bh * 0.25,
+                        rect.y + bh * 0.26,
                         AlignX::Center,
                         AlignY::Center,
                         TEXT,
@@ -1971,23 +2102,26 @@ impl HudState {
         }
 
         if interactive {
+            let (move_vis, aim_vis) = touch.stick_visuals();
             draw_touch_stick(
                 sdf,
                 add,
                 layout.move_idle,
-                touch.stick_visuals().0,
-                layout.stick_radius(),
-                [95, 208, 244],
-                d,
+                move_vis,
+                layout,
+                false,
+                false,
+                state.auto_shoot,
             );
             draw_touch_stick(
                 sdf,
                 add,
                 layout.aim_idle,
-                touch.stick_visuals().1,
-                layout.stick_radius(),
-                [120, 224, 255],
-                d,
+                aim_vis,
+                layout,
+                true,
+                touch.is_aim_firing(),
+                state.auto_shoot,
             );
             draw_ability_cluster(
                 state,
@@ -1996,7 +2130,7 @@ impl HudState {
                     layout.boost_button.center(),
                     layout.ultra_button.center(),
                 ],
-                30.0 * d,
+                layout.button_radius,
                 d,
                 [
                     touch.is_held(TouchOwner::Dash),
@@ -3018,86 +3152,163 @@ impl HudState {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_touch_stick(
     sdf: &mut SdfBatch,
     add: &mut SdfBatch,
     idle: [f32; 2],
     active: Option<([f32; 2], [f32; 2])>,
-    radius: f32,
-    color: [u8; 3],
-    density: f32,
+    layout: TouchLayout,
+    is_aim: bool,
+    aim_firing: bool,
+    auto_shoot: bool,
 ) {
-    let (origin, current, alpha) = if let Some((origin, current)) = active {
-        (origin, current, 0.74)
+    let radius = layout.stick_radius();
+    let d = layout.density;
+    let dz = layout.config.sanitized().deadzone;
+    let is_fixed = layout.config.stick_mode == crate::input::touch::TouchStickMode::Fixed;
+    let base_color = if !is_aim {
+        [95, 212, 248]
+    } else if auto_shoot {
+        [130, 224, 255]
+    } else if aim_firing {
+        [255, 132, 72]
     } else {
-        (idle, idle, 0.22)
+        [255, 202, 98]
     };
-    sdf.circle(
-        origin[0],
-        origin[1],
-        radius,
-        linear_rgba([7, 18, 31], (alpha * 82.0) as u8, 1.0),
-    );
-    sdf.ring(
-        origin[0],
-        origin[1],
-        radius,
-        radius,
-        2.0 * density,
-        linear_rgba(color, (alpha * 235.0) as u8, 1.0),
-    );
-    sdf.ring(
-        origin[0],
-        origin[1],
-        radius * 0.48,
-        radius * 0.48,
-        1.4 * density,
-        linear_rgba(color, (alpha * 160.0) as u8, 1.0),
-    );
-    sdf.circle(
-        origin[0],
-        origin[1],
-        5.0 * density,
-        linear_rgba(color, (alpha * 165.0) as u8, 1.0),
-    );
+
+    let (origin, current, alpha) = if let Some((origin, current)) = active {
+        (origin, current, 0.84)
+    } else {
+        (idle, idle, if is_fixed { 0.40 } else { 0.26 })
+    };
+
     let dx = current[0] - origin[0];
     let dy = current[1] - origin[1];
     let mag = (dx * dx + dy * dy).sqrt();
+    let norm = (mag / radius.max(1.0)).clamp(0.0, 1.0);
+    let outside_dz = active.is_some() && norm > dz;
     let scale = if mag > radius && mag > 0.001 {
         radius / mag
     } else {
         1.0
     };
     let knob = [origin[0] + dx * scale, origin[1] + dy * scale];
-    if active.is_some() {
+    let knob_r = (radius * 0.34).clamp(13.0 * d, 22.0 * d);
+
+    // Subtle frosted base disc
+    sdf.circle(
+        origin[0],
+        origin[1],
+        radius,
+        linear_rgba([7, 18, 31], (alpha * 74.0) as u8, 1.0),
+    );
+    // Outer ring with crisp cardinal ticks for fast angular orientation
+    sdf.ring(
+        origin[0],
+        origin[1],
+        radius,
+        radius,
+        (1.8 * d).max(1.2),
+        linear_rgba(base_color, (alpha * 225.0) as u8, 1.0),
+    );
+    let tick_in = radius - 5.5 * d;
+    let tick_out = radius + 0.5 * d;
+    for dir in [[1.0_f32, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
+        sdf.line(
+            origin[0] + dir[0] * tick_in,
+            origin[1] + dir[1] * tick_in,
+            origin[0] + dir[0] * tick_out,
+            origin[1] + dir[1] * tick_out,
+            (1.3 * d).max(1.0),
+            linear_rgba(base_color, (alpha * 165.0) as u8, 1.0),
+        );
+    }
+
+    // Truthful deadzone indicator ring
+    let dz_r = (radius * dz).max(3.0 * d);
+    sdf.ring(
+        origin[0],
+        origin[1],
+        dz_r,
+        dz_r,
+        (1.0 * d).max(0.9),
+        linear_rgba(base_color, (alpha * 120.0) as u8, 1.0),
+    );
+
+    // In manual mode, mark the exact raw deflection where firing engages
+    if is_aim && !auto_shoot {
+        let fire_r = radius * layout.config.aim_fire_raw_on();
+        sdf.ring(
+            origin[0],
+            origin[1],
+            fire_r,
+            fire_r,
+            (1.2 * d).max(1.0),
+            linear_rgba(
+                if aim_firing {
+                    [255, 132, 72]
+                } else {
+                    [255, 202, 98]
+                },
+                (alpha * if aim_firing { 215.0 } else { 130.0 }) as u8,
+                1.0,
+            ),
+        );
+    }
+
+    if outside_dz && mag > 0.001 {
+        let angle = dy.atan2(dx);
+        let sweep = 0.52 + 0.34 * norm;
+        sdf.arc(
+            origin[0],
+            origin[1],
+            radius + 1.5 * d,
+            (2.8 * d).max(2.0),
+            angle - sweep * 0.5,
+            sweep,
+            linear_rgba(base_color, 235, 1.0),
+        );
         sdf.line(
             origin[0],
             origin[1],
             knob[0],
             knob[1],
-            3.0 * density,
-            linear_rgba(color, 120, 1.0),
+            (2.4 * d).max(1.6),
+            linear_rgba(base_color, 135, 1.0),
         );
-        add.circle(
+        add.glow(
             knob[0],
             knob[1],
-            13.0 * density,
-            linear_rgba(color, 48, 1.2),
+            knob_r * 1.15,
+            1.6,
+            linear_rgba(base_color, if aim_firing { 78 } else { 52 }, 1.15),
         );
     }
+
     sdf.circle(
         knob[0],
         knob[1],
-        23.0 * density,
-        linear_rgba([10, 24, 40], (alpha * 205.0) as u8, 1.0),
+        knob_r,
+        linear_rgba([10, 24, 40], (alpha * 220.0) as u8, 1.0),
     );
     sdf.ring(
         knob[0],
         knob[1],
-        23.0 * density,
-        23.0 * density,
-        2.0 * density,
-        linear_rgba(color, (alpha * 255.0) as u8, 1.0),
+        knob_r,
+        knob_r,
+        (2.0 * d).max(1.4),
+        linear_rgba(base_color, (alpha * 255.0) as u8, 1.0),
+    );
+    sdf.circle(
+        knob[0],
+        knob[1],
+        (knob_r * 0.28).max(3.0 * d),
+        linear_rgba(
+            base_color,
+            (alpha * if outside_dz { 235.0 } else { 165.0 }) as u8,
+            1.0,
+        ),
     );
 }
 
@@ -3164,6 +3375,7 @@ fn draw_ability_cluster(
         0.0
     };
 
+    let btn_scale = scale * (radius / (30.0 * scale.max(1.0))).clamp(0.65, 1.2);
     for kind in 0..3 {
         let center = centers[kind];
         let (label, color, ready, progress) = match kind {
@@ -3189,20 +3401,20 @@ fn draw_ability_cluster(
             center[1],
             button_radius,
             button_radius,
-            2.2 * scale,
+            (2.1 * btn_scale).max(1.3),
             linear_rgba(color, glow_alpha, 1.0),
         );
         if ready && !reduce_motion {
             add.glow(
                 center[0],
                 center[1],
-                button_radius + 5.0 * scale,
+                button_radius + 4.5 * btn_scale,
                 1.7,
                 linear_rgba(color, 58, 1.15),
             );
         }
 
-        let ring_radius = button_radius + 4.0 * scale;
+        let ring_radius = button_radius + 3.6 * btn_scale;
         if kind == 1 {
             let segments = 8;
             let step = TAU / segments as f32;
@@ -3214,7 +3426,7 @@ fn draw_ability_cluster(
                     center[0],
                     center[1],
                     ring_radius,
-                    2.4 * scale,
+                    (2.3 * btn_scale).max(1.4),
                     start,
                     sweep,
                     linear_rgba([61, 48, 34], 225, 1.0),
@@ -3225,7 +3437,7 @@ fn draw_ability_cluster(
                         center[0],
                         center[1],
                         ring_radius,
-                        2.4 * scale,
+                        (2.3 * btn_scale).max(1.4),
                         start,
                         sweep * segment_fill,
                         linear_rgba(color, 235, 1.0),
@@ -3238,7 +3450,7 @@ fn draw_ability_cluster(
                 center[1],
                 ring_radius,
                 ring_radius,
-                2.0 * scale,
+                (1.9 * btn_scale).max(1.2),
                 linear_rgba([44, 57, 72], 210, 1.0),
             );
             if progress > 0.002 {
@@ -3247,7 +3459,7 @@ fn draw_ability_cluster(
                     center[0],
                     center[1],
                     ring_radius,
-                    2.6 * scale,
+                    (2.5 * btn_scale).max(1.5),
                     FRAC_PI_2 - progress * TAU,
                     progress * TAU,
                     linear_rgba(
@@ -3272,17 +3484,17 @@ fn draw_ability_cluster(
             sdf.ring(
                 center[0],
                 center[1],
-                button_radius + 8.0 * scale,
-                button_radius + 8.0 * scale,
-                1.5 * scale,
+                button_radius + 7.2 * btn_scale,
+                button_radius + 7.2 * btn_scale,
+                (1.4 * btn_scale).max(1.0),
                 linear_rgba(hold_color, if holding { 115 } else { 60 }, 1.0),
             );
             if holding && hold_progress > 0.002 {
                 sdf.arc(
                     center[0],
                     center[1],
-                    button_radius + 8.0 * scale,
-                    2.8 * scale,
+                    button_radius + 7.2 * btn_scale,
+                    (2.6 * btn_scale).max(1.6),
                     FRAC_PI_2 - hold_progress * TAU,
                     hold_progress * TAU,
                     linear_rgba(hold_color, 250, 1.0),
@@ -3295,7 +3507,7 @@ fn draw_ability_cluster(
                 sdf,
                 center[0],
                 center[1] + button_radius * 0.62,
-                scale,
+                btn_scale,
                 dash_charges,
                 dash_max,
                 dash_color,
@@ -3305,7 +3517,7 @@ fn draw_ability_cluster(
                 sdf,
                 center[0],
                 center[1] + button_radius * 0.62,
-                scale,
+                btn_scale,
                 state.player.ultra_charges,
                 state.player.ultra_max_charges,
                 ultra_color,
@@ -3332,7 +3544,7 @@ fn draw_ability_cluster(
             sdf,
             add,
             center,
-            11.0 * scale,
+            10.5 * btn_scale,
             icon_color,
             kind,
             ultra_variant,
@@ -3365,9 +3577,9 @@ fn draw_ability_cluster(
             text.draw(
                 value,
                 FontId::Bold,
-                7.0 * scale * (96.0 / 72.0),
+                (6.8 * btn_scale).max(6.2 * scale) * (96.0 / 72.0),
                 center[0],
-                center[1] - 10.0 * scale,
+                center[1] - 9.2 * btn_scale,
                 AlignX::Center,
                 AlignY::Center,
                 value_color,
@@ -3375,12 +3587,18 @@ fn draw_ability_cluster(
                 true,
             );
         }
+        // Keep Dash's label below and Boost/Ultra labels above so arc neighbors never collide.
+        let label_y = if kind == 0 {
+            center[1] - radius - (10.5 * btn_scale).max(8.5 * scale)
+        } else {
+            center[1] + radius + (11.5 * btn_scale).max(9.0 * scale)
+        };
         text.draw(
             label,
             FontId::Bold,
-            8.0 * scale * (96.0 / 72.0),
+            (7.6 * btn_scale).max(6.6 * scale) * (96.0 / 72.0),
             center[0],
-            center[1] - radius - 12.0 * scale,
+            label_y,
             AlignX::Center,
             AlignY::Center,
             if ready { TEXT } else { MUTED },

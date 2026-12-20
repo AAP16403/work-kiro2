@@ -182,15 +182,18 @@ jobs:
             exit 1
           fi
 
-          release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\") | [.id,.draft] | @tsv")
+          release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\") | [.id,.draft] | @tsv" | head -n 1 || true)
           if [[ -z "$release" ]]; then
-            gh release create "$TAG" --draft --verify-tag --title "PLOUTO ${TAG#v}" \
-              --notes "Windows ZIP and Android preview APK built together from $GITHUB_SHA. Simulation rules $RULES." \
-              --generate-notes
-            release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\") | [.id,.draft] | @tsv")
+            release=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$TAG" \
+              -f name="PLOUTO ${TAG#v}" \
+              -f body="Windows ZIP and Android preview APK built together from $GITHUB_SHA. Simulation rules $RULES." \
+              -F draft=true \
+              -F generate_release_notes=true \
+              --jq '[.id,.draft] | @tsv')
           fi
           read -r release_id is_draft <<< "$release"
-          [[ "$is_draft" == true ]]
+          [[ -n "$release_id" && "$is_draft" == true ]]
           gh release upload "$TAG" downloads/Plouto_for_friend.zip downloads/app-debug.apk --clobber
           gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets" > uploaded.json
           for file in downloads/Plouto_for_friend.zip downloads/app-debug.apk; do

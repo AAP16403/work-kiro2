@@ -156,9 +156,11 @@ impl AudioManager {
         let (stream, handle, available) = if force_silent {
             (None, None, false)
         } else {
-            match OutputStream::try_default() {
-                Ok((s, h)) => (Some(s), Some(h), true),
-                Err(_) => (None, None, false),
+            // Guard against platform audio backend panics (e.g. OEM driver quirks on Android)
+            // so the game degrades cleanly to silent audio instead of crashing at startup.
+            match std::panic::catch_unwind(OutputStream::try_default) {
+                Ok(Ok((s, h))) => (Some(s), Some(h), true),
+                Ok(Err(_)) | Err(_) => (None, None, false),
             }
         };
 

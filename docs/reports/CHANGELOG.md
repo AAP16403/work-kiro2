@@ -2,6 +2,11 @@
 
 All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.4] — 2026-12-20 (Simulation rules 25)
+
+- Fixed an immediate Android startup crash ("PLOUTO keeps stopping") in `0.2.3`: initialized `ndk-context` from `AndroidApp` before opening `rodio`/`oboe` audio (`android-activity 0.6` does not populate it automatically).
+- Added a panic guard around `OutputStream::try_default()` so unusual Android audio drivers degrade to silent playback instead of aborting launch.
+
 ## [0.2.3] — 2026-12-20 (Simulation rules 25)
 
 ### Replayability Overhaul

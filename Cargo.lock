@@ -1735,7 +1735,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plouto_rs"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -1745,6 +1745,7 @@ dependencies = [
  "ico",
  "jni 0.21.1",
  "ndk 0.9.0",
+ "ndk-context",
  "pollster",
  "rand",
  "rand_chacha",

@@ -60,7 +60,7 @@ impl SafeInsets {
 
 #[cfg(target_os = "android")]
 mod imp {
-    use std::sync::OnceLock;
+    use std::sync::{Once, OnceLock};
 
     use jni::objects::{JObject, JValue};
     use jni::{JNIEnv, JavaVM};
@@ -69,9 +69,19 @@ mod imp {
     use super::SafeInsets;
 
     static ANDROID_APP: OnceLock<AndroidApp> = OnceLock::new();
+    static NDK_CONTEXT_INIT: Once = Once::new();
     static VIBRATOR_OK: OnceLock<bool> = OnceLock::new();
 
     pub fn init(app: AndroidApp) {
+        let vm_ptr = app.vm_as_ptr();
+        let activity_ptr = app.activity_as_ptr();
+        if !vm_ptr.is_null() && !activity_ptr.is_null() {
+            // `android-activity` 0.6 does not initialize `ndk-context`, which `cpal`/`oboe`
+            // (used by `rodio`) requires before opening an audio stream.
+            NDK_CONTEXT_INIT.call_once(|| unsafe {
+                ndk_context::initialize_android_context(vm_ptr.cast(), activity_ptr.cast());
+            });
+        }
         let _ = ANDROID_APP.set(app);
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "plouto_rs"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 description = "PLOUTO (Stellar Survival) - High-performance multi-core & GPU Rust rewrite"
 autobins = false
@@ -23,15 +23,16 @@ chrono = "0.4"
 rand = "0.8"
 rand_chacha = "0.3"
 tempfile = "3.14"
+rodio = { version = "0.20", default-features = false, features = ["wav"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-rodio = { version = "0.20", default-features = false, features = ["wav"] }
 hound = "3.5"
 ico = "0.3"
 gilrs = "0.11"
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk = "0.9"
+jni = "0.21"
 
 [lib]
 crate-type = ["rlib", "cdylib"]

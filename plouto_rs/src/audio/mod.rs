@@ -369,6 +369,24 @@ impl AudioManager {
         self.apply_music_volumes();
     }
 
+    pub fn pause_all(&mut self) {
+        for tr in &self.tracks {
+            tr.sink.pause();
+        }
+        for v in &self.voices {
+            v.sink.pause();
+        }
+    }
+
+    pub fn resume_all(&mut self) {
+        for tr in &self.tracks {
+            tr.sink.play();
+        }
+        for v in &self.voices {
+            v.sink.play();
+        }
+    }
+
     /// Dispatch deterministic simulation events into audio playback cleanly.
     pub fn handle_sim_events(&mut self, events: &[SimEvent]) {
         for ev in events {

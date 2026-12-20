@@ -39,6 +39,90 @@ pub const COMBO_INCREMENT: f32 = 0.25;
 pub const COMBO_MAX: f32 = 8.0;
 pub const MAX_HIGH_SCORES: usize = 5;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OverdriveTier {
+    None = 0,
+    Overdrive = 1,
+    Surge = 2,
+    Fever = 3,
+}
+
+impl OverdriveTier {
+    pub fn from_combo(combo: f32) -> Self {
+        if combo >= 8.0 {
+            OverdriveTier::Fever
+        } else if combo >= 5.0 {
+            OverdriveTier::Surge
+        } else if combo >= 3.0 {
+            OverdriveTier::Overdrive
+        } else {
+            OverdriveTier::None
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OverdriveTier::None => "",
+            OverdriveTier::Overdrive => "OVERDRIVE",
+            OverdriveTier::Surge => "SURGE",
+            OverdriveTier::Fever => "FEVER",
+        }
+    }
+
+    pub fn color(self) -> [u8; 3] {
+        match self {
+            OverdriveTier::None => [200, 212, 232],
+            OverdriveTier::Overdrive => [255, 210, 96],
+            OverdriveTier::Surge => [100, 236, 255],
+            OverdriveTier::Fever => [255, 118, 224],
+        }
+    }
+
+    /// Multiplied against player weapon fire interval (< 1.0 = faster firing).
+    pub fn fire_interval_mult(self) -> f32 {
+        match self {
+            OverdriveTier::None => 1.0,
+            OverdriveTier::Overdrive => 0.88,
+            OverdriveTier::Surge => 0.78,
+            OverdriveTier::Fever => 0.68,
+        }
+    }
+
+    pub fn ultra_charge_mult(self) -> f32 {
+        match self {
+            OverdriveTier::None => 1.0,
+            OverdriveTier::Overdrive => 1.25,
+            OverdriveTier::Surge => 1.50,
+            OverdriveTier::Fever => 2.00,
+        }
+    }
+
+    pub fn crit_chance_bonus(self) -> f32 {
+        match self {
+            OverdriveTier::None => 0.0,
+            OverdriveTier::Overdrive => 0.0,
+            OverdriveTier::Surge => 0.10,
+            OverdriveTier::Fever => 0.15,
+        }
+    }
+
+    pub fn extra_pierce(self) -> i32 {
+        if self == OverdriveTier::Fever {
+            1
+        } else {
+            0
+        }
+    }
+
+    pub fn speed_mult(self) -> f32 {
+        if self == OverdriveTier::Fever {
+            1.08
+        } else {
+            1.0
+        }
+    }
+}
+
 pub fn combo_window_fraction(elapsed: f32, window: f32) -> f32 {
     if window <= 0.0 {
         return 0.0;
@@ -118,5 +202,9 @@ impl ScoreTracker {
             return 0.0;
         }
         combo_window_fraction(self.combo_timer, COMBO_DECAY_DELAY)
+    }
+
+    pub fn overdrive_tier(&self) -> OverdriveTier {
+        OverdriveTier::from_combo(self.combo)
     }
 }

@@ -1,5 +1,6 @@
 pub mod achievements;
 pub mod ai_skill;
+pub mod archetypes;
 pub mod behaviors;
 pub mod bosses;
 pub mod config;
@@ -13,7 +14,9 @@ pub mod layout;
 pub mod level;
 pub mod locomotion;
 pub mod math;
+pub mod mutations;
 pub mod mutators;
+pub mod objectives;
 pub mod perception;
 pub mod player;
 pub mod powerup;

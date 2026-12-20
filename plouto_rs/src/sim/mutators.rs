@@ -13,6 +13,9 @@ pub const DRIFT_DECEL: f32 = 2.4;
 pub const FRENZY_ENEMY_SPEED_MULT: f32 = 1.2;
 pub const FRENZY_SPAWN_SIZE_MULT: f32 = 1.25;
 pub const IRON_MAN_SHIELD_REGEN: f32 = 2.0;
+pub const DOUBLE_ELITES_CHANCE_MULT: f32 = 2.0;
+pub const OVERCLOCK_MULT: f32 = 1.25;
+pub const APEX_HUNT_BOSS_EVERY: i32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RunRules {
@@ -26,6 +29,11 @@ pub struct RunRules {
     pub spawn_size_mult: f32,
     pub pickups_enabled: bool,
     pub shield_regen_per_s: f32,
+    pub ricochet_chaos: bool,
+    pub elite_chance_mult: f32,
+    pub vampire_hull: bool,
+    pub overclock_mult: f32,
+    pub boss_wave_every: i32,
 }
 
 impl Default for RunRules {
@@ -41,6 +49,11 @@ impl Default for RunRules {
             spawn_size_mult: 1.0,
             pickups_enabled: true,
             shield_regen_per_s: 0.0,
+            ricochet_chaos: false,
+            elite_chance_mult: 1.0,
+            vampire_hull: false,
+            overclock_mult: 1.0,
+            boss_wave_every: crate::sim::config::BOSS_WAVE_EVERY,
         }
     }
 }
@@ -83,6 +96,36 @@ pub const MUTATORS: &[MutatorDef] = &[
         name: "Iron Man",
         description: "No pickups spawn, but your shields slowly recharge over time.",
         score_mult: 1.15,
+    },
+    MutatorDef {
+        id: "ricochet_chaos",
+        name: "Ricochet",
+        description: "Player and enemy bolts bounce once off arena walls.",
+        score_mult: 1.20,
+    },
+    MutatorDef {
+        id: "double_elites",
+        name: "Elites x2",
+        description: "Double elite spawn chance; elites grant double XP.",
+        score_mult: 1.35,
+    },
+    MutatorDef {
+        id: "vampire_hull",
+        name: "Blood Hull",
+        description: "No heal drops; every 6 kills restores hull (+10 on elite/boss).",
+        score_mult: 1.20,
+    },
+    MutatorDef {
+        id: "overclock",
+        name: "Overclock",
+        description: "Both you and enemies move and fire 25 percent faster.",
+        score_mult: 1.30,
+    },
+    MutatorDef {
+        id: "apex_hunt",
+        name: "Apex Hunt",
+        description: "Bosses arrive every 3 waves instead of every 5.",
+        score_mult: 1.45,
     },
 ];
 
@@ -150,6 +193,21 @@ pub fn apply_mutators(ids: &[String]) -> RunRules {
             "iron_man" => {
                 r.pickups_enabled = false;
                 r.shield_regen_per_s += IRON_MAN_SHIELD_REGEN;
+            }
+            "ricochet_chaos" => {
+                r.ricochet_chaos = true;
+            }
+            "double_elites" => {
+                r.elite_chance_mult *= DOUBLE_ELITES_CHANCE_MULT;
+            }
+            "vampire_hull" => {
+                r.vampire_hull = true;
+            }
+            "overclock" => {
+                r.overclock_mult *= OVERCLOCK_MULT;
+            }
+            "apex_hunt" => {
+                r.boss_wave_every = r.boss_wave_every.min(APEX_HUNT_BOSS_EVERY);
             }
             _ => {}
         }

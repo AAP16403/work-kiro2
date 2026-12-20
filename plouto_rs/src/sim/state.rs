@@ -1,4 +1,7 @@
 use crate::sim::achievements::RunStats;
+use crate::sim::archetypes::{
+    apply_archetype_to_player, get_archetype, scaled_archetype_max_hp, DEFAULT_ARCHETYPE_ID,
+};
 use crate::sim::behaviors::SwarmBrain;
 use crate::sim::config::{
     enemy_radius, projectile_radius, RuntimeConfig, ARENA_MARGIN_DEFAULT, CRIT_CHANCE_BASE,
@@ -16,9 +19,11 @@ use crate::sim::hazards::{
 use crate::sim::layout::Obstacle;
 use crate::sim::level::{difficulty_mods, UltraPityTracker};
 use crate::sim::math::{clamp_entity_to_map, compute_room_radius, Vec2};
+use crate::sim::mutations::{xp_threshold_for_level, MutationOffer, MutationState};
 use crate::sim::mutators::{
     apply_mutators, combined_score_multiplier, normalize_selection, scaled_max_hp, RunRules,
 };
+use crate::sim::objectives::{arena_speed_bonus, player_in_cross_surge, ArenaObjective};
 use crate::sim::perception::PerceptionMemory;
 use crate::sim::player::Player;
 use crate::sim::powerup::PowerUp;
@@ -214,6 +219,16 @@ pub enum SimEvent {
     ScreenFlashDash(f32),
     WaveCleared(i32),
     BossRewardOpened,
+    MutationDraftOpened,
+    ObjectiveCompleted {
+        pos: Vec2,
+        label: &'static str,
+    },
+    ArenaPulse {
+        pos: Vec2,
+        radius: f32,
+        color: [u8; 3],
+    },
     GameOver,
 }
 
@@ -223,6 +238,7 @@ pub struct RunSetup {
     pub difficulty: String,
     pub map_type: String,
     pub skin_id: String,
+    pub archetype_id: String,
     pub mutator_ids: Vec<String>,
     pub daily_date: Option<String>,
     pub view_w: u32,
@@ -239,6 +255,7 @@ impl Default for RunSetup {
             difficulty: "normal".to_string(),
             map_type: "circle".to_string(),
             skin_id: DEFAULT_SKIN_ID.to_string(),
+            archetype_id: DEFAULT_ARCHETYPE_ID.to_string(),
             mutator_ids: Vec::new(),
             daily_date: None,
             view_w: SCREEN_W,
@@ -263,6 +280,7 @@ pub struct SimState {
     pub mutators: Vec<String>,
     pub rules: RunRules,
     pub run_skin: RunSkin,
+    pub archetype_id: String,
     pub runtime: RuntimeConfig,
     pub auto_shoot: bool,
 
@@ -330,6 +348,19 @@ pub struct SimState {
     pub incoming_damage_mult: f32,
     pub pending_boss_reward: Option<BossRewardOffer>,
 
+    pub xp: i32,
+    pub xp_next: i32,
+    pub level: i32,
+    pub pending_level_ups: u32,
+    pub pending_mutation_offer: Option<MutationOffer>,
+    pub mutations: MutationState,
+    pub objective: Option<ArenaObjective>,
+    pub arena_mechanic_timer: f32,
+    pub donut_pulse_warned: bool,
+    pub ultra_capacitor: f32,
+    pub vampire_kill_counter: u32,
+    pub shock_nova_counter: u32,
+
     pub score: ScoreTracker,
     pub run_stats: RunStats,
     pub pending_reflects: Vec<PendingReflect>,
@@ -352,6 +383,8 @@ impl SimState {
         let skin_def =
             get_skin(&setup.skin_id).unwrap_or_else(|| get_skin(DEFAULT_SKIN_ID).unwrap());
         let run_skin = RunSkin::from_skin_id(skin_def.id);
+        let arch = get_archetype(&setup.archetype_id);
+        let archetype_id = arch.id.to_string();
 
         let room_radius = if setup.view_w > 0 && setup.view_h > 0 {
             compute_room_radius(setup.view_w, setup.view_h, setup.arena_margin)
@@ -362,14 +395,21 @@ impl SimState {
         let layout_seed = rng.range_i32(0, 1_000_000_000) as u64;
         let obstacles = Vec::new();
 
-        let max_hp = scaled_max_hp(PLAYER_HP, &rules);
+        let base_hp = scaled_archetype_max_hp(PLAYER_HP, arch);
+        let max_hp = scaled_max_hp(base_hp, &rules);
         let spawn_pos = if setup.map_type == MAP_DONUT {
             Vec2::new(0.0, -(room_radius * 0.68))
         } else {
             Vec2::ZERO
         };
         let mut player = Player::new(spawn_pos, max_hp);
+        apply_archetype_to_player(&mut player, arch);
         player.current_weapon = get_weapon_for_wave(1, &mut rng);
+
+        let mut mutations = MutationState::default();
+        if let Some(key) = arch.starting_mutation {
+            mutations.add_stack(key);
+        }
 
         let incoming_damage_mult = match difficulty.as_str() {
             "easy" => 0.85,
@@ -390,6 +430,7 @@ impl SimState {
             mutators,
             rules,
             run_skin,
+            archetype_id,
             runtime: setup.runtime,
             auto_shoot: setup.auto_shoot,
             rng,
@@ -444,10 +485,22 @@ impl SimState {
             run_permanent_rewards: Vec::new(),
             last_reward_temp_key: String::new(),
             last_reward_perm_key: String::new(),
-            dash_cd_mult: 1.0,
+            dash_cd_mult: arch.dash_cd_mult,
             dash_cd_difficulty: mods.dash_cd,
             incoming_damage_mult,
             pending_boss_reward: None,
+            xp: 0,
+            xp_next: xp_threshold_for_level(1),
+            level: 1,
+            pending_level_ups: 0,
+            pending_mutation_offer: None,
+            mutations,
+            objective: None,
+            arena_mechanic_timer: 0.0,
+            donut_pulse_warned: false,
+            ultra_capacitor: 0.0,
+            vampire_kill_counter: 0,
+            shock_nova_counter: 0,
             score: ScoreTracker::new(&difficulty, score_mult),
             run_stats: RunStats::default(),
             pending_reflects: Vec::with_capacity(4),
@@ -464,25 +517,69 @@ impl SimState {
     }
 
     pub fn effective_player_damage(&self) -> i32 {
-        let dmg =
-            (self.player.damage as f32) * self.temp_mods.damage * self.rules.player_damage_mult;
+        let cross_dmg = if player_in_cross_surge(
+            &self.map_type,
+            self.player.pos,
+            self.room_radius,
+            self.arena_mechanic_timer,
+        ) {
+            1.10
+        } else {
+            1.0
+        };
+        let dmg = (self.player.damage as f32)
+            * self.temp_mods.damage
+            * self.rules.player_damage_mult
+            * cross_dmg;
         (dmg + 0.5).floor().max(1.0) as i32
     }
 
     pub fn effective_player_speed(&self) -> f32 {
-        self.player.speed * self.temp_mods.speed
+        let arena_spd = arena_speed_bonus(&self.map_type, self.player.pos, self.room_radius);
+        self.player.speed
+            * self.temp_mods.speed
+            * self.mutations.move_speed_mult()
+            * self.score.overdrive_tier().speed_mult()
+            * arena_spd
+            * self.rules.overclock_mult
     }
 
     pub fn effective_player_fire_rate(&self) -> f32 {
-        (self.player.fire_rate * self.temp_mods.fire_rate).max(crate::sim::config::FIRE_RATE_MIN)
+        let cross_fire = if player_in_cross_surge(
+            &self.map_type,
+            self.player.pos,
+            self.room_radius,
+            self.arena_mechanic_timer,
+        ) {
+            0.85
+        } else {
+            1.0
+        };
+        (self.player.fire_rate
+            * self.temp_mods.fire_rate
+            * self.mutations.fire_interval_mult()
+            * self.score.overdrive_tier().fire_interval_mult()
+            * cross_fire
+            / self.rules.overclock_mult.max(0.1))
+        .max(crate::sim::config::FIRE_RATE_MIN)
     }
 
     pub fn effective_crit_chance(&self) -> f32 {
-        self.player.crit_chance_bonus + self.temp_mods.crit_chance
+        self.player.crit_chance_bonus
+            + self.temp_mods.crit_chance
+            + self.score.overdrive_tier().crit_chance_bonus()
     }
 
     pub fn effective_crit_mult(&self) -> f32 {
-        self.player.crit_mult_bonus + self.temp_mods.crit_mult
+        self.player.crit_mult_bonus + self.temp_mods.crit_mult + self.mutations.crit_mult_bonus()
+    }
+
+    pub fn current_archetype(&self) -> &'static crate::sim::archetypes::ArchetypeDef {
+        get_archetype(&self.archetype_id)
+    }
+
+    pub fn effective_dash_cd_mult(&self) -> f32 {
+        self.dash_cd_mult * self.temp_mods.dash_cd_mult * self.mutations.dash_cd_mult()
     }
 
     /// Weapon crit chance + player/reward bonuses (does not include base weapon crit twice).

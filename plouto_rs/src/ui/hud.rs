@@ -234,15 +234,32 @@ mod comms_tests {
 
     #[test]
     fn draw_touch_renders_cleanly_on_small_phone_and_tablet() {
-        use crate::input::touch::{TouchControls, TouchEvent, TouchLayout, TouchPhase};
+        use crate::android_platform::SafeInsets;
+        use crate::input::touch::{
+            TouchConfig, TouchControls, TouchEvent, TouchHandedness, TouchLayout, TouchPhase,
+        };
         use crate::ui::hud::HudState;
 
         let fonts = FontPack::load().expect("HUD fonts should load");
         let mut state = SimState::new(RunSetup::default());
         state.auto_shoot = false;
         let hud = HudState::new();
-        for (w, h, d) in [(1136, 640, 2.0), (1280, 720, 2.0), (2880, 1800, 2.5)] {
-            let layout = TouchLayout::new(w, h, d);
+        for (w, h, d, hand, opacity) in [
+            (1136, 640, 2.0, TouchHandedness::Right, 0.80),
+            (1280, 720, 2.0, TouchHandedness::Left, 0.35),
+            (2880, 1800, 2.5, TouchHandedness::Right, 1.00),
+        ] {
+            let layout = TouchLayout::new_with_config_and_insets(
+                w,
+                h,
+                d,
+                TouchConfig {
+                    handedness: hand,
+                    opacity,
+                    ..TouchConfig::default()
+                },
+                SafeInsets::new(40.0 * d * 0.5, 0.0, 0.0, 20.0 * d * 0.5),
+            );
             let mut touch = TouchControls::default();
             touch.on_event(
                 TouchEvent {
@@ -1534,12 +1551,14 @@ impl HudState {
         let h = layout.height;
         let d = layout.density;
         let hs = layout.hud_scale;
+        let safe_left = layout.safe_left;
+        let safe_right = layout.safe_right;
         let safe_x = layout.safe_x;
-        let safe_y = layout.safe_y;
+        let safe_y = layout.safe_top;
         let rm = state.runtime.reduce_motion;
         let top = h - safe_y;
         let panel_h = 50.0 * hs;
-        let panel = UiRect::new(safe_x, top - panel_h, 190.0 * hs, panel_h);
+        let panel = UiRect::new(safe_left, top - panel_h, 190.0 * hs, panel_h);
         draw_panel(sdf, panel, 7.0 * hs, 1.3, PANEL, 218, ACCENT, 118, 1.4 * hs);
 
         let text_px = |sp: f32| (sp * hs).max(7.2 * d) * (96.0 / 72.0);
@@ -1638,7 +1657,7 @@ impl HudState {
                 0.0
             };
         let hud_x = panel.x + panel.w + 10.0 * hs;
-        let score_room = (w - safe_x - hud_x - right_reserved).max(48.0 * hs);
+        let score_room = (w - safe_right - hud_x - right_reserved).max(48.0 * hs);
         crate::render::icons::draw_icon(
             crate::render::icons::IconId::HudWave,
             hud_x + 8.0 * hs,
@@ -1702,6 +1721,70 @@ impl HudState {
             true,
         );
 
+        // Compact XP progress bar + level badge directly under top-left Hull/Shield panel
+        let xp_frac = (state.xp as f32 / state.xp_next.max(1) as f32).clamp(0.0, 1.0);
+        let xp_bar = UiRect::new(panel.x, panel.y - 14.0 * hs, panel.w, 10.0 * hs);
+        sdf.panel(
+            xp_bar.x,
+            xp_bar.y,
+            xp_bar.w,
+            xp_bar.h,
+            3.0 * hs,
+            linear_rgba([16, 24, 38], 215, 1.0),
+        );
+        if xp_frac > 0.01 {
+            sdf.panel(
+                xp_bar.x + 1.0 * hs,
+                xp_bar.y + 1.0 * hs,
+                ((xp_bar.w - 2.0 * hs) * xp_frac).max(2.0 * hs),
+                xp_bar.h - 2.0 * hs,
+                2.5 * hs,
+                linear_rgba([110, 242, 212], 235, 1.0),
+            );
+        }
+        text.draw(
+            format!("LV {} · {}%", state.level, (xp_frac * 100.0) as i32),
+            FontId::Bold,
+            text_px(7.0),
+            xp_bar.x + xp_bar.w * 0.5,
+            xp_bar.y + xp_bar.h * 0.5,
+            AlignX::Center,
+            AlignY::Center,
+            [240, 252, 255],
+            245,
+            true,
+        );
+        let tier = state.score.overdrive_tier();
+        if tier != crate::sim::score::OverdriveTier::None {
+            text.draw(
+                format!("{} {:.1}x", tier.label(), state.score.combo),
+                FontId::Bold,
+                text_px(8.0),
+                xp_bar.x,
+                xp_bar.y - 9.0 * hs,
+                AlignX::Left,
+                AlignY::Center,
+                tier.color(),
+                250,
+                true,
+            );
+        }
+        if let Some(obj) = &state.objective {
+            let ot = format!("{} {:.0}s", obj.label(), obj.time_left());
+            text.draw(
+                ot,
+                FontId::Bold,
+                text_px(8.0),
+                w * 0.5,
+                top - 48.0 * hs,
+                AlignX::Center,
+                AlignY::Center,
+                [255, 224, 110],
+                245,
+                true,
+            );
+        }
+
         let auto_rect = UiRect::new(
             layout.auto_fire_button.x,
             layout.auto_fire_button.y,
@@ -1756,7 +1839,7 @@ impl HudState {
         let weapon = state.player.current_weapon.name.to_ascii_uppercase();
         let weapon_color = get_weapon_color(&state.player.current_weapon.projectile_type);
         let weapon_x = auto_rect.x + auto_rect.w + 9.0 * hs;
-        let weapon_room = (w - safe_x - weapon_x - pause.w - 16.0 * hs)
+        let weapon_room = (w - safe_right - weapon_x - pause.w - 16.0 * hs)
             .min(176.0 * hs)
             .max(1.0);
         let weapon_label = if timed_active(state.player.weapon_until, state.time) {
@@ -1964,11 +2047,27 @@ impl HudState {
         let status_y = boss_panel_y
             .map(|y| y - 26.0 * badge_s)
             .unwrap_or(auto_rect.y - 30.0 * badge_s);
-        let rows = self.draw_active_buff_badges(state, safe_x, status_y, badge_s, sdf, add, text);
-        let relic_scale = badge_s.min((w - 2.0 * safe_x).max(1.0) / 509.0);
+        let rows =
+            self.draw_active_buff_badges(state, safe_left, status_y, badge_s, sdf, add, text);
+        let relic_scale = badge_s.min((w - safe_left - safe_right).max(1.0) / 509.0);
         let relic_y = status_y - (28.0 * rows.saturating_sub(1) as f32 + 34.0) * badge_s;
-        if relic_y > layout.move_idle[1] + layout.stick_radius() + 12.0 * d {
-            self.draw_run_relic_badges(state, safe_x, relic_y, relic_scale, sdf, add, text, fonts);
+        let left_anchor_top =
+            if layout.config.handedness == crate::input::touch::TouchHandedness::Left {
+                layout.ultra_button.y + layout.ultra_button.h + 18.0 * d
+            } else {
+                layout.move_idle[1] + layout.stick_radius() + 12.0 * d
+            };
+        if relic_y > left_anchor_top {
+            self.draw_run_relic_badges(
+                state,
+                safe_left,
+                relic_y,
+                relic_scale,
+                sdf,
+                add,
+                text,
+                fonts,
+            );
         }
 
         if let Some(toast) = &self.toasts.current {
@@ -2020,9 +2119,19 @@ impl HudState {
                 );
             }
         }
-        // Keep comms inside the open bottom-center lane between the move stick and Dash button.
-        let lane_left = layout.move_idle[0] + layout.stick_radius() + 10.0 * d;
-        let lane_right = layout.dash_button.x - 10.0 * d;
+        // Keep comms inside the open bottom-center lane between left & right control clusters.
+        let (lane_left, lane_right) =
+            if layout.config.handedness == crate::input::touch::TouchHandedness::Left {
+                (
+                    layout.dash_button.x + layout.dash_button.w + 10.0 * d,
+                    layout.move_idle[0] - layout.stick_radius() - 10.0 * d,
+                )
+            } else {
+                (
+                    layout.move_idle[0] + layout.stick_radius() + 10.0 * d,
+                    layout.dash_button.x - 10.0 * d,
+                )
+            };
         let lane_w = (lane_right - lane_left).max(0.0);
         if lane_w >= 145.0 * d {
             self.comms.draw_positioned(
@@ -2030,7 +2139,11 @@ impl HudState {
                 self.pulse_t,
                 layout.width as u32,
                 layout.height as u32,
-                Some((safe_y + 4.0 * hs, lane_w.min(360.0 * hs), hs * 0.88)),
+                Some((
+                    layout.safe_bottom + 4.0 * hs,
+                    lane_w.min(360.0 * hs),
+                    hs * 0.88,
+                )),
                 sdf,
                 add,
                 text,
@@ -2132,6 +2245,7 @@ impl HudState {
                 ],
                 layout.button_radius,
                 d,
+                layout.config.sanitized().opacity,
                 [
                     touch.is_held(TouchOwner::Dash),
                     touch.is_held(TouchOwner::Boost),
@@ -2423,6 +2537,7 @@ impl HudState {
             ],
             cluster_radius,
             s,
+            1.0,
             [false; 3],
             self.pulse_t,
             rm,
@@ -2814,6 +2929,107 @@ impl HudState {
             }
         }
 
+        // Compact XP progress bar + Level + Overdrive Fever + active Objective / Synergies
+        let xp_frac = (state.xp as f32 / state.xp_next.max(1) as f32).clamp(0.0, 1.0);
+        let xp_h = 14.0 * s;
+        let xp_rect = UiRect::new(panel.x, panel.y + panel.h + 6.0 * s, panel.w, xp_h);
+        sdf.panel(
+            xp_rect.x,
+            xp_rect.y,
+            xp_rect.w,
+            xp_rect.h,
+            4.0 * s,
+            linear_rgba([14, 20, 34], 220, 1.0),
+        );
+        if xp_frac > 0.01 {
+            sdf.panel(
+                xp_rect.x + 1.5 * s,
+                xp_rect.y + 1.5 * s,
+                ((xp_rect.w - 3.0 * s) * xp_frac).max(3.0 * s),
+                xp_rect.h - 3.0 * s,
+                3.0 * s,
+                linear_rgba([110, 242, 212], 235, 1.0),
+            );
+        }
+        let mut xp_label = format!("LV {}  ·  XP {}/{}", state.level, state.xp, state.xp_next);
+        let syns = state.mutations.active_synergies();
+        if !syns.is_empty() {
+            xp_label.push_str("  ·  ");
+            xp_label.push_str(&syns.iter().map(|t| t.label()).collect::<Vec<_>>().join("/"));
+        }
+        text.draw(
+            fonts.fit_text(
+                FontId::Bold,
+                pt_px(8.8, s, 7.5),
+                &xp_label,
+                xp_rect.w - 8.0 * s,
+            ),
+            FontId::Bold,
+            pt_px(8.8, s, 7.5),
+            xp_rect.x + xp_rect.w * 0.5,
+            xp_rect.y + xp_rect.h * 0.5,
+            AlignX::Center,
+            AlignY::Center,
+            [244, 252, 255],
+            250,
+            true,
+        );
+        let tier = state.score.overdrive_tier();
+        if tier != crate::sim::score::OverdriveTier::None {
+            let tc = tier.color();
+            let badge_txt = format!("{}  {:.1}x", tier.label(), state.score.combo);
+            text.draw_hdr(
+                badge_txt,
+                FontId::Bold,
+                pt_px(11.0, s, 9.0),
+                w - margin - 6.0 * s,
+                h - margin - 114.0 * s,
+                AlignX::Right,
+                AlignY::Center,
+                tc,
+                1.0,
+                true,
+            );
+        }
+        if let Some(obj) = &state.objective {
+            let pill_txt = format!("{}  {:.0}s", obj.label(), obj.time_left());
+            let pill_w = 190.0 * s;
+            let pill = UiRect::new(
+                w * 0.5 - pill_w * 0.5,
+                h - margin - 82.0 * s,
+                pill_w,
+                22.0 * s,
+            );
+            draw_panel(
+                sdf,
+                pill,
+                6.0 * s,
+                1.3,
+                [20, 26, 40],
+                215,
+                [255, 218, 96],
+                200,
+                1.0 * s,
+            );
+            text.draw(
+                fonts.fit_text(
+                    FontId::Bold,
+                    pt_px(10.0, s, 8.5),
+                    &pill_txt,
+                    pill.w - 10.0 * s,
+                ),
+                FontId::Bold,
+                pt_px(10.0, s, 8.5),
+                pill.x + pill.w * 0.5,
+                pill.y + pill.h * 0.5,
+                AlignX::Center,
+                AlignY::Center,
+                [255, 226, 118],
+                250,
+                true,
+            );
+        }
+
         // ── 5. Boss Health Bar (Bottom-Center above Player/Lower Arena) ──
         if let Some(boss) = state
             .enemies
@@ -3177,10 +3393,11 @@ fn draw_touch_stick(
         [255, 202, 98]
     };
 
+    let opacity = layout.config.sanitized().opacity;
     let (origin, current, alpha) = if let Some((origin, current)) = active {
-        (origin, current, 0.84)
+        (origin, current, (0.92 * opacity).clamp(0.45, 0.96))
     } else {
-        (idle, idle, if is_fixed { 0.40 } else { 0.26 })
+        (idle, idle, (if is_fixed { 0.46 } else { 0.30 }) * opacity)
     };
 
     let dx = current[0] - origin[0];
@@ -3318,6 +3535,7 @@ fn draw_ability_cluster(
     centers: [[f32; 2]; 3],
     radius: f32,
     scale: f32,
+    opacity: f32,
     pressed: [bool; 3],
     pulse_t: f32,
     reduce_motion: bool,
@@ -3325,6 +3543,7 @@ fn draw_ability_cluster(
     add: &mut SdfBatch,
     text: &mut TextBatch,
 ) {
+    let op = opacity.clamp(0.30, 1.0);
     let dash_color = [105, 218, 252];
     let boost_color = [255, 145, 45];
     let ultra_color = ULTRA_BEAM_COLOR;
@@ -3389,12 +3608,21 @@ fn draw_ability_cluster(
             1.0
         };
         let button_radius = radius * if pressed[kind] { 0.94 } else { pulse };
-        let glow_alpha = if ready { 225 } else { 145 };
+        let btn_op = if pressed[kind] {
+            (op + 0.18).min(1.0)
+        } else {
+            op
+        };
+        let glow_alpha = ((if ready { 225.0 } else { 145.0 }) * btn_op) as u8;
         sdf.circle(
             center[0],
             center[1],
             button_radius,
-            linear_rgba([10, 21, 35], if pressed[kind] { 245 } else { 218 }, 1.0),
+            linear_rgba(
+                [10, 21, 35],
+                ((if pressed[kind] { 245.0 } else { 218.0 }) * btn_op) as u8,
+                1.0,
+            ),
         );
         sdf.ring(
             center[0],

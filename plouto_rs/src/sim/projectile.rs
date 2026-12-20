@@ -32,6 +32,9 @@ pub struct Projectile {
     pub boomerang_timer: f32,
     pub boomerang_owner_id: u64,
     pub boomerang_speed: f32,
+    pub from_split: bool,
+    pub pierced_count: u8,
+    pub diamond_boosted: bool,
 }
 
 impl Projectile {
@@ -69,6 +72,9 @@ impl Projectile {
             boomerang_timer: 0.0,
             boomerang_owner_id: 0,
             boomerang_speed: 0.0,
+            from_split: false,
+            pierced_count: 0,
+            diamond_boosted: false,
         }
     }
 

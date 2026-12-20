@@ -370,14 +370,27 @@ pub fn step_ricochet_bounce(
     radius: f32,
     map_type: &str,
 ) -> RicochetStep {
-    if p.owner != "player" {
+    step_ricochet_bounce_with_limit(p, ricochet_active, radius, map_type, RICOCHET_BOUNCES)
+}
+
+pub fn step_ricochet_bounce_with_limit(
+    p: &mut Projectile,
+    ricochet_active: bool,
+    radius: f32,
+    map_type: &str,
+    max_bounces: i32,
+) -> RicochetStep {
+    if p.owner != "player" && max_bounces <= 0 {
         return RicochetStep::None;
     }
     if arena_inside(p.pos, radius, map_type) {
         return RicochetStep::None;
     }
     let prev = p.prev_pos.unwrap_or(p.pos);
-    if p.bounces_taken >= RICOCHET_BOUNCES {
+    if p.bounces_taken >= max_bounces {
+        if p.owner != "player" {
+            return RicochetStep::None;
+        }
         let impact = if arena_inside(prev, radius, map_type) {
             edge_point_bisect(prev, p.pos, map_type, radius)
         } else {

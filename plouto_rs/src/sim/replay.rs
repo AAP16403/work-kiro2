@@ -5,12 +5,15 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::sim::archetypes::DEFAULT_ARCHETYPE_ID;
 use crate::sim::config::RuntimeConfig;
 use crate::sim::math::Vec2;
 use crate::sim::state::{RunSetup, SimInput, SimState};
-use crate::sim::step::{apply_boss_perm_reward, apply_boss_temp_reward, step};
+use crate::sim::step::{
+    apply_boss_perm_reward, apply_boss_temp_reward, apply_mutation_choice, step,
+};
 
-pub const SIMULATION_RULES_VERSION: u32 = 24;
+pub const SIMULATION_RULES_VERSION: u32 = 25;
 pub const REPLAY_CHECKPOINT_INTERVAL: usize = 300;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,6 +78,7 @@ pub struct RunChange {
 pub enum RunChangeKind {
     Resize { width: u32, height: u32 },
     AutoShoot(bool),
+    MutationPicked(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,6 +90,10 @@ pub struct ReplayCheckpoint {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_archetype_id() -> String {
+    DEFAULT_ARCHETYPE_ID.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,6 +111,8 @@ pub struct Recording {
     pub difficulty: String,
     pub map_type: String,
     pub skin: String,
+    #[serde(default = "default_archetype_id")]
+    pub archetype: String,
     pub mutators: Vec<String>,
     pub view_w: u32,
     pub view_h: u32,
@@ -189,10 +199,12 @@ pub fn state_hash(state: &SimState) -> String {
                 &state.mutators,
                 state.rules,
                 &state.run_skin,
-                &state.runtime,
-                state.auto_shoot,
-                state.next_entity_id,
+                &state.archetype_id,
             )
+        ),
+        format!(
+            "{:?}",
+            (&state.runtime, state.auto_shoot, state.next_entity_id,)
         ),
         format!(
             "{:?}",
@@ -288,6 +300,23 @@ pub fn state_hash(state: &SimState) -> String {
                 state.dash_cd_difficulty,
                 state.incoming_damage_mult,
                 &state.pending_boss_reward,
+                state.xp,
+                state.xp_next,
+                state.level,
+                state.pending_level_ups,
+                &state.pending_mutation_offer,
+                &state.mutations,
+            )
+        ),
+        format!(
+            "{:?}",
+            (
+                &state.objective,
+                state.arena_mechanic_timer,
+                state.donut_pulse_warned,
+                state.ultra_capacitor,
+                state.vampire_kill_counter,
+                state.shock_nova_counter,
                 &state.score,
                 &state.run_stats,
                 &state.pending_reflects,
@@ -326,6 +355,7 @@ pub struct Recorder {
     pub view_w: u32,
     pub view_h: u32,
     pub arena_margin: f32,
+    pub archetype: String,
     pub enable_obstacles: bool,
     pub enable_destructible_crates: bool,
     pub auto_shoot: bool,
@@ -344,6 +374,7 @@ impl Recorder {
             difficulty: state.difficulty.clone(),
             map_type: state.map_type.clone(),
             skin: state.run_skin.skin_id.clone(),
+            archetype: state.archetype_id.clone(),
             mutators: state.mutators.clone(),
             view_w,
             view_h,
@@ -423,6 +454,7 @@ impl Recorder {
             difficulty: self.difficulty,
             map_type: self.map_type,
             skin: self.skin,
+            archetype: self.archetype,
             mutators: self.mutators,
             view_w: self.view_w,
             view_h: self.view_h,
@@ -527,6 +559,7 @@ pub fn replay_and_verify(rec: &Recording) -> ReplayVerification {
         difficulty: rec.difficulty.clone(),
         map_type: rec.map_type.clone(),
         skin_id: rec.skin.clone(),
+        archetype_id: rec.archetype.clone(),
         mutator_ids: rec.mutators.clone(),
         view_w: rec.view_w,
         view_h: rec.view_h,
@@ -548,11 +581,14 @@ pub fn replay_and_verify(rec: &Recording) -> ReplayVerification {
             step(&mut state, &input, fixed_dt);
         }
         while let Some(change) = changes.next_if(|c| c.frame == completed) {
-            match change.change {
+            match &change.change {
                 RunChangeKind::Resize { width, height } => {
-                    state.on_view_resized(width, height, rec.arena_margin);
+                    state.on_view_resized(*width, *height, rec.arena_margin);
                 }
-                RunChangeKind::AutoShoot(enabled) => state.auto_shoot = enabled,
+                RunChangeKind::AutoShoot(enabled) => state.auto_shoot = *enabled,
+                RunChangeKind::MutationPicked(key) => {
+                    apply_mutation_choice(&mut state, key);
+                }
             }
         }
         while let Some(rw) = rewards.next_if(|rw| rw.frame == completed) {

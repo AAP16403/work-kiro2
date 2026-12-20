@@ -22,9 +22,16 @@ pub const TOUCH_DEADZONE_MAX: f32 = crate::input::touch::TOUCH_DEADZONE_MAX;
 pub const DEFAULT_TOUCH_SCALE: f32 = crate::input::touch::DEFAULT_TOUCH_SCALE;
 pub const TOUCH_SCALE_MIN: f32 = crate::input::touch::TOUCH_SCALE_MIN;
 pub const TOUCH_SCALE_MAX: f32 = crate::input::touch::TOUCH_SCALE_MAX;
+pub const DEFAULT_TOUCH_OPACITY: f32 = crate::input::touch::DEFAULT_TOUCH_OPACITY;
+pub const TOUCH_OPACITY_MIN: f32 = crate::input::touch::TOUCH_OPACITY_MIN;
+pub const TOUCH_OPACITY_MAX: f32 = crate::input::touch::TOUCH_OPACITY_MAX;
 
 pub fn normalize_touch_stick_mode(value: &str) -> &'static str {
     crate::input::touch::TouchStickMode::from_setting(value).as_str()
+}
+
+pub fn normalize_touch_handedness(value: &str) -> &'static str {
+    crate::input::touch::TouchHandedness::from_setting(value).as_str()
 }
 
 #[derive(Debug, Clone)]
@@ -50,7 +57,10 @@ pub struct UserSettings {
     pub gamepad_deadzone: f32,
     pub touch_deadzone: f32,
     pub touch_stick_mode: String,
+    pub touch_handedness: String,
     pub touch_scale: f32,
+    pub touch_opacity: f32,
+    pub touch_haptics: bool,
     pub extra: BTreeMap<String, Value>,
 }
 
@@ -78,7 +88,10 @@ impl Default for UserSettings {
             gamepad_deadzone: DEFAULT_GAMEPAD_DEADZONE,
             touch_deadzone: DEFAULT_TOUCH_DEADZONE,
             touch_stick_mode: "dynamic".to_string(),
+            touch_handedness: "right".to_string(),
             touch_scale: DEFAULT_TOUCH_SCALE,
+            touch_opacity: DEFAULT_TOUCH_OPACITY,
+            touch_haptics: true,
             extra: BTreeMap::new(),
         }
     }
@@ -190,10 +203,21 @@ pub fn load_settings(path: &Path) -> UserSettings {
     if let Some(Value::String(mode)) = map.get("touch_stick_mode") {
         s.touch_stick_mode = normalize_touch_stick_mode(mode).to_string();
     }
+    if let Some(Value::String(hand)) = map.get("touch_handedness") {
+        s.touch_handedness = normalize_touch_handedness(hand).to_string();
+    }
     if let Some(Value::Number(n)) = map.get("touch_scale") {
         if let Some(f) = n.as_f64().filter(|f| f.is_finite()) {
             s.touch_scale = (f as f32).clamp(TOUCH_SCALE_MIN, TOUCH_SCALE_MAX);
         }
+    }
+    if let Some(Value::Number(n)) = map.get("touch_opacity") {
+        if let Some(f) = n.as_f64().filter(|f| f.is_finite()) {
+            s.touch_opacity = (f as f32).clamp(TOUCH_OPACITY_MIN, TOUCH_OPACITY_MAX);
+        }
+    }
+    if let Some(v) = map.get("touch_haptics") {
+        s.touch_haptics = value_to_bool(v, true);
     }
     if let Some(Value::Array(arr)) = map.get("display_size") {
         if arr.len() == 2 {
@@ -234,7 +258,10 @@ pub fn load_settings(path: &Path) -> UserSettings {
         "gamepad_deadzone",
         "touch_deadzone",
         "touch_stick_mode",
+        "touch_handedness",
         "touch_scale",
+        "touch_opacity",
+        "touch_haptics",
     ];
     for (k, v) in map {
         if !known.contains(&k.as_str()) {
@@ -336,12 +363,31 @@ pub fn save_settings(path: &Path, settings: &UserSettings) -> bool {
         "touch_stick_mode".to_string(),
         Value::String(normalize_touch_stick_mode(&settings.touch_stick_mode).to_string()),
     );
+    map.insert(
+        "touch_handedness".to_string(),
+        Value::String(normalize_touch_handedness(&settings.touch_handedness).to_string()),
+    );
     let touch_scale = if settings.touch_scale.is_finite() {
         settings.touch_scale.clamp(TOUCH_SCALE_MIN, TOUCH_SCALE_MAX)
     } else {
         DEFAULT_TOUCH_SCALE
     };
     map.insert("touch_scale".to_string(), serde_json::json!(touch_scale));
+    let touch_opacity = if settings.touch_opacity.is_finite() {
+        settings
+            .touch_opacity
+            .clamp(TOUCH_OPACITY_MIN, TOUCH_OPACITY_MAX)
+    } else {
+        DEFAULT_TOUCH_OPACITY
+    };
+    map.insert(
+        "touch_opacity".to_string(),
+        serde_json::json!(touch_opacity),
+    );
+    map.insert(
+        "touch_haptics".to_string(),
+        Value::Bool(settings.touch_haptics),
+    );
     map.insert("mutators".to_string(), serde_json::json!(settings.mutators));
     save_versioned(path, &map, USER_SETTINGS_VERSION)
 }
@@ -397,31 +443,44 @@ mod tests {
         let defaults = load_settings(&path);
         assert!((defaults.touch_deadzone - DEFAULT_TOUCH_DEADZONE).abs() < 1e-6);
         assert_eq!(defaults.touch_stick_mode, "dynamic");
+        assert_eq!(defaults.touch_handedness, "right");
         assert!((defaults.touch_scale - 1.0).abs() < 1e-6);
+        assert!((defaults.touch_opacity - DEFAULT_TOUCH_OPACITY).abs() < 1e-6);
+        assert!(defaults.touch_haptics);
 
         let settings = UserSettings {
             touch_deadzone: 0.10,
             touch_stick_mode: "fixed".to_string(),
+            touch_handedness: "left".to_string(),
             touch_scale: 0.90,
+            touch_opacity: 0.50,
+            touch_haptics: false,
             ..defaults
         };
         assert!(save_settings(&path, &settings));
         let loaded = load_settings(&path);
         assert!((loaded.touch_deadzone - 0.10).abs() < 1e-6);
         assert_eq!(loaded.touch_stick_mode, "fixed");
+        assert_eq!(loaded.touch_handedness, "left");
         assert!((loaded.touch_scale - 0.90).abs() < 1e-6);
+        assert!((loaded.touch_opacity - 0.50).abs() < 1e-6);
+        assert!(!loaded.touch_haptics);
 
         // Non-finite / out-of-range values sanitize cleanly when saving.
         let invalid = UserSettings {
             touch_deadzone: f32::NAN,
             touch_stick_mode: "unknown".to_string(),
+            touch_handedness: "ambidextrous".to_string(),
             touch_scale: 99.0,
+            touch_opacity: f32::INFINITY,
             ..loaded
         };
         assert!(save_settings(&path, &invalid));
         let sanitized = load_settings(&path);
         assert!((sanitized.touch_deadzone - DEFAULT_TOUCH_DEADZONE).abs() < 1e-6);
         assert_eq!(sanitized.touch_stick_mode, "dynamic");
+        assert_eq!(sanitized.touch_handedness, "right");
         assert!((sanitized.touch_scale - TOUCH_SCALE_MAX).abs() < 1e-6);
+        assert!((sanitized.touch_opacity - DEFAULT_TOUCH_OPACITY).abs() < 1e-6);
     }
 }

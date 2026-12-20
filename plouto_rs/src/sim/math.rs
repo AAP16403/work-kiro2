@@ -203,16 +203,16 @@ pub fn to_iso_cam(
 }
 
 /// Projects a world point into physical pointer coordinates. Android scales
-/// the combat scene around the viewport center after it is drawn, so virtual
-/// controller pointers must receive that same scale before `iso_to_world_cam`
-/// can invert them again. Desktop density is 1, so this is unchanged there.
+/// the combat scene around the viewport center using `ui_world_scale`, so
+/// virtual controller pointers must receive that same scale before
+/// `iso_to_world_cam` can invert them again. Desktop scale is 1.
 #[inline]
 pub fn to_iso_pointer_cam(world: Vec2, cam_world: Vec2, view_w: f32, view_h: f32) -> (f32, f32) {
     let (sx, sy) = to_iso_cam(world, cam_world, view_w, view_h, Vec2::ZERO);
-    let density = crate::ui::theme::ui_density();
+    let display_scale = crate::ui::theme::ui_world_scale(view_w, view_h);
     (
-        view_w * 0.5 + (sx - view_w * 0.5) * density,
-        view_h * 0.5 + (sy - view_h * 0.5) * density,
+        view_w * 0.5 + (sx - view_w * 0.5) * display_scale,
+        view_h * 0.5 + (sy - view_h * 0.5) * display_scale,
     )
 }
 
@@ -241,7 +241,7 @@ pub fn iso_to_world_cam(
     // Android scales the accumulated combat scene around the viewport center.
     // Invert that display transform before resolving the pointer into world
     // coordinates so aim, mortar targeting, and camera look remain aligned.
-    let display_scale = crate::ui::theme::ui_density();
+    let display_scale = crate::ui::theme::ui_world_scale(view_w, view_h);
     let ix = (screen_x - view_w * 0.5) / display_scale;
     let iy = (screen_y - view_h * 0.5) / display_scale;
     let x = (ix / ISO_SCALE_X + iy / ISO_SCALE_Y) * 0.5;

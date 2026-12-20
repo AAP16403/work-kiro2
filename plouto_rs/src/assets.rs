@@ -40,9 +40,9 @@ pub fn resolve_asset(rel: &str) -> Option<PathBuf> {
     None
 }
 
-/// Unpacks the indexed, non-audio assets staged into the Android APK.
-/// The Android app uses filesystem-based loaders for its fonts and artwork, so
-/// these files are copied to app-private storage once and then reused.
+/// Unpacks the indexed assets (artwork, fonts, and audio) staged into the Android APK.
+/// The Android app uses filesystem-based loaders, so these files are copied to
+/// app-private storage once and refreshed whenever the asset index changes.
 #[cfg(target_os = "android")]
 pub fn extract_android_assets(
     manager: &ndk::asset::AssetManager,

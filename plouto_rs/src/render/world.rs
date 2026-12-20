@@ -44,7 +44,7 @@ use crate::sim::skins::Palette;
 use crate::sim::state::SimState;
 use crate::sim::steer::safe_dir;
 use crate::sim::weapons::get_weapon_color;
-use crate::ui::theme::ui_density;
+use crate::ui::theme::{ui_density, ui_world_scale};
 
 const FLAK_LIFT_PX: f32 = 16.0;
 const ENEMY_HEAD: [u8; 3] = [255, 85, 45];
@@ -443,6 +443,148 @@ impl WorldRenderer {
                 world_alpha,
                 world_add,
             );
+        }
+
+        // 3b. Arena-shape signature mechanic overlays
+        match state.map_type.as_str() {
+            crate::sim::config::MAP_DONUT => {
+                let phase = state
+                    .arena_mechanic_timer
+                    .rem_euclid(crate::sim::objectives::DONUT_PULSE_INTERVAL);
+                let warn_at = crate::sim::objectives::DONUT_PULSE_INTERVAL
+                    - crate::sim::objectives::DONUT_PULSE_WARN;
+                if phase >= warn_at {
+                    let frac = ((phase - warn_at) / crate::sim::objectives::DONUT_PULSE_WARN)
+                        .clamp(0.0, 1.0);
+                    let (ox, oy) = to_iso_cam(Vec2::ZERO, cam, view_w, view_h, shake);
+                    let pr = state.room_radius
+                        * (crate::sim::config::DONUT_INNER_RATIO + frac * 0.42)
+                        * SQRT_2
+                        * ISO_SCALE_X;
+                    let aspect = ISO_SCALE_Y / ISO_SCALE_X;
+                    world_add.ring(
+                        ox,
+                        oy,
+                        pr,
+                        pr * aspect,
+                        3.0 + frac * 3.0,
+                        linear_rgba_f([110, 232, 255], 0.14 + frac * 0.25, 1.0),
+                    );
+                }
+            }
+            crate::sim::config::MAP_CROSS => {
+                let active_arm =
+                    crate::sim::objectives::cross_surge_active_arm(state.arena_mechanic_timer);
+                let half_w = state.room_radius * crate::sim::config::CROSS_ARM_RATIO * 0.72;
+                let span = state.room_radius * 0.94;
+                let (p0, p1) = if active_arm == 0 {
+                    (Vec2::new(-span, 0.0), Vec2::new(span, 0.0))
+                } else {
+                    (Vec2::new(0.0, -span), Vec2::new(0.0, span))
+                };
+                let (x0, y0) = to_iso_cam(p0, cam, view_w, view_h, shake);
+                let (x1, y1) = to_iso_cam(p1, cam, view_w, view_h, shake);
+                world_add.line(
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    half_w * 0.55,
+                    linear_rgba_f([100, 235, 255], 0.045, 1.0),
+                );
+            }
+            _ => {}
+        }
+
+        // 3c. Mid-wave interactive risk/reward objective (Overcharge Ring / Loot Drone)
+        if let Some(obj) = &state.objective {
+            match obj {
+                crate::sim::objectives::ArenaObjective::CaptureRing(c) => {
+                    let (cx, cy) = to_iso_cam(c.pos, cam, view_w, view_h, shake);
+                    let r = c.radius * SQRT_2 * ISO_SCALE_X;
+                    let aspect = ISO_SCALE_Y / ISO_SCALE_X;
+                    let pulse = 0.85 + 0.15 * (motion_t * 5.0).sin();
+                    let tone = if c.progress > 0.02 {
+                        [115, 255, 210]
+                    } else {
+                        [255, 216, 108]
+                    };
+                    world_alpha.ellipse(
+                        cx,
+                        cy,
+                        r,
+                        r * aspect,
+                        0.0,
+                        linear_rgba_f(tone, 0.06 + c.progress * 0.16, 1.0),
+                    );
+                    world_add.ring(
+                        cx,
+                        cy,
+                        r * pulse,
+                        r * aspect * pulse,
+                        2.8,
+                        linear_rgba_f(tone, 0.45, 1.0),
+                    );
+                    if c.progress > 0.01 {
+                        let fill_r = (r * c.progress).max(4.0);
+                        world_add.ring(
+                            cx,
+                            cy,
+                            fill_r,
+                            fill_r * aspect,
+                            4.0,
+                            linear_rgba_f([145, 255, 224], 0.65, 1.0),
+                        );
+                    }
+                }
+                crate::sim::objectives::ArenaObjective::LootDrone(d) => {
+                    let (dx, dy) = to_iso_cam(d.pos, cam, view_w, view_h, shake);
+                    let r = d.radius * SQRT_2 * ISO_SCALE_X * 0.8;
+                    let col = if d.hit_flash > 0.0 {
+                        [255, 255, 255]
+                    } else {
+                        [255, 216, 88]
+                    };
+                    world_add.ellipse_glow(
+                        dx,
+                        dy,
+                        r * 1.9,
+                        r * 1.4,
+                        2.2,
+                        linear_rgba_f([255, 200, 60], 0.30, 1.0),
+                    );
+                    let a = motion_t * 3.2;
+                    let pts = [
+                        [dx + a.cos() * r, dy + a.sin() * r * 0.72],
+                        [dx - a.sin() * r, dy + a.cos() * r * 0.72],
+                        [dx - a.cos() * r, dy - a.sin() * r * 0.72],
+                        [dx + a.sin() * r, dy - a.cos() * r * 0.72],
+                    ];
+                    world_alpha.quad(
+                        pts[0],
+                        pts[1],
+                        pts[2],
+                        pts[3],
+                        linear_rgba_f(col, 0.96, 1.0),
+                    );
+                    let hp_frac = (d.hp as f32 / d.max_hp.max(1) as f32).clamp(0.0, 1.0);
+                    let bw = 38.0;
+                    world_alpha.rect(
+                        dx - bw * 0.5,
+                        dy + r + 8.0,
+                        bw,
+                        4.0,
+                        linear_rgba_f([12, 16, 24], 0.85, 1.0),
+                    );
+                    world_alpha.rect(
+                        dx - bw * 0.5,
+                        dy + r + 8.0,
+                        bw * hp_frac,
+                        4.0,
+                        linear_rgba_f([255, 224, 96], 0.95, 1.0),
+                    );
+                }
+            }
         }
 
         // Show the exact locked Mortar landing point and blast radius while
@@ -1308,6 +1450,54 @@ impl WorldRenderer {
             );
         }
 
+        // Always draw Overdrive Fever aura + Orbital Blades + Wingman Pod around the ship.
+        {
+            let (psx, psy) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
+            let tier = state.score.overdrive_tier();
+            if tier != crate::sim::score::OverdriveTier::None {
+                let tc = tier.color();
+                let pulse = 1.0 + 0.10 * (motion_t * (6.0 + tier as u8 as f32 * 2.5)).sin();
+                let rad = (34.0 + tier as u8 as f32 * 6.0) * pulse;
+                world_add.ring(
+                    psx,
+                    psy,
+                    rad,
+                    rad * (ISO_SCALE_Y / ISO_SCALE_X),
+                    2.2 + tier as u8 as f32 * 0.6,
+                    linear_rgba_f(tc, 0.28 + tier as u8 as f32 * 0.10, 1.0),
+                );
+            }
+            for bp in state.mutations.orbit_blade_positions(player_pos) {
+                let (bx, by) = to_iso_cam(bp, cam, view_w, view_h, shake);
+                world_add.ellipse_glow(
+                    bx,
+                    by,
+                    18.0,
+                    14.0,
+                    2.0,
+                    linear_rgba_f([145, 255, 155], 0.42, 1.0),
+                );
+                world_add.circle(bx, by, 7.5, linear_rgba_f([210, 255, 200], 0.92, 1.0));
+            }
+            if let Some(wp) = state.mutations.wingman_world_pos(player_pos) {
+                let (wx, wy) = to_iso_cam(wp, cam, view_w, view_h, shake);
+                world_add.ellipse_glow(
+                    wx,
+                    wy,
+                    15.0,
+                    12.0,
+                    2.0,
+                    linear_rgba_f([215, 150, 255], 0.35, 1.0),
+                );
+                world_alpha.quad(
+                    [wx, wy + 8.0],
+                    [wx + 7.0, wy],
+                    [wx, wy - 8.0],
+                    [wx - 7.0, wy],
+                    linear_rgba_f([225, 175, 255], 0.96, 1.0),
+                );
+            }
+        }
         if !player_drawn {
             let (psx, psy) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
             self.player_art.draw(
@@ -1714,11 +1904,11 @@ impl WorldRenderer {
 
         #[cfg(target_os = "android")]
         {
-            let density = ui_density();
+            let world_scale = ui_world_scale(view_w, view_h);
             let center = [view_w * 0.5, view_h * 0.5];
-            world_alpha.scale_about_center(center, density);
-            world_add.scale_about_center(center, density);
-            ui_text.scale_positions_about_center(center, density);
+            world_alpha.scale_about_center(center, world_scale);
+            world_add.scale_about_center(center, world_scale);
+            ui_text.scale_positions_about_center(center, world_scale);
         }
 
         // 13b. Offscreen Threat & Rare Pickup Chevrons
@@ -1733,6 +1923,7 @@ impl WorldRenderer {
                 let bloom_pad =
                     state.player.recoil * 0.45 + if state.auto_shoot { 0.0 } else { 2.5 };
                 let density = ui_density();
+                let reticle_scale = ui_world_scale(view_w, view_h).max(density * 0.65);
                 let mut reticle_add = SdfBatch::default();
                 let reticle_id = crate::render::icons::IconId::reticle_from_weapon(
                     &state.player.current_weapon.key,
@@ -1742,7 +1933,7 @@ impl WorldRenderer {
                     reticle_id,
                     mx,
                     my,
-                    (12.5 + bloom_pad) * density,
+                    (12.5 + bloom_pad) * reticle_scale,
                     r_col,
                     0.95,
                     motion_t,
@@ -5203,7 +5394,8 @@ fn draw_offscreen_indicators(
     ui_scale: f32,
 ) {
     let density = ui_density();
-    let pad = 26.0 * ui_scale.clamp(0.85 * density, 1.4 * density);
+    let world_scale = ui_world_scale(view_w, view_h);
+    let pad = 26.0 * ui_scale.clamp(0.60 * density, 1.4 * density);
     let min_x = pad;
     let max_x = (view_w - pad).max(pad + 1.0);
     let min_y = pad;
@@ -5213,7 +5405,7 @@ fn draw_offscreen_indicators(
 
     let project = |pos| {
         let (x, y) = to_iso_cam(pos, cam_world, view_w, view_h, shake);
-        (cx + (x - cx) * density, cy + (y - cy) * density)
+        (cx + (x - cx) * world_scale, cy + (y - cy) * world_scale)
     };
 
     let draw_chevron =

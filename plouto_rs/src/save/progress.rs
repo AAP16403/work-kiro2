@@ -10,6 +10,7 @@ use crate::save::atomic::{
 use crate::sim::achievements::{
     can_regress, check_condition, AchTotals, RunStats, ACHIEVEMENTS, ARENA_SHAPES, BOSS_KINDS,
 };
+use crate::sim::archetypes::{normalize_archetype_id, DEFAULT_ARCHETYPE_ID};
 use crate::sim::daily::{challenge_for_date, normalise_date, DailyResult};
 use crate::sim::mutators::normalize_selection;
 use crate::sim::replay::SIMULATION_RULES_VERSION;
@@ -45,6 +46,7 @@ pub struct ProgressData {
     pub unlocked_skins: Vec<String>,
     pub achievements: Vec<String>,
     pub selected_skin: String,
+    pub selected_archetype: String,
     pub daily: BTreeMap<String, DailyEntry>,
     /// Daily challenge runs settled (lifetime).
     pub daily_runs: i32,
@@ -95,6 +97,7 @@ const KNOWN_KEYS: &[&str] = &[
     "unlocked_skins",
     "achievements",
     "selected_skin",
+    "selected_archetype",
     "daily",
     "daily_runs",
     "bosses_seen",
@@ -112,6 +115,7 @@ pub fn default_progress() -> ProgressData {
         unlocked_skins: Vec::new(),
         achievements: Vec::new(),
         selected_skin: DEFAULT_SKIN_ID.to_string(),
+        selected_archetype: DEFAULT_ARCHETYPE_ID.to_string(),
         daily: BTreeMap::new(),
         daily_runs: 0,
         bosses_seen: Vec::new(),
@@ -226,6 +230,10 @@ fn from_json_map(map: Map<String, Value>) -> ProgressData {
         Some(Value::String(s)) if !s.is_empty() => s.clone(),
         _ => def.selected_skin,
     };
+    let selected_archetype = match map.get("selected_archetype") {
+        Some(Value::String(s)) if !s.is_empty() => normalize_archetype_id(s),
+        _ => def.selected_archetype,
+    };
 
     let daily = parse_daily(&map);
 
@@ -246,6 +254,7 @@ fn from_json_map(map: Map<String, Value>) -> ProgressData {
         unlocked_skins: coerce_id_list(&map, "unlocked_skins"),
         achievements: coerce_id_list(&map, "achievements"),
         selected_skin,
+        selected_archetype,
         daily,
         daily_runs: coerce_non_neg_i32(&map, "daily_runs", 0),
         bosses_seen: coerce_known_names(&map, "bosses_seen", BOSS_KINDS),
@@ -330,6 +339,10 @@ fn to_json_map(data: &ProgressData) -> Map<String, Value> {
         } else {
             data.selected_skin.clone()
         }),
+    );
+    map.insert(
+        "selected_archetype".to_string(),
+        Value::String(normalize_archetype_id(&data.selected_archetype)),
     );
     if !data.daily.is_empty() {
         let mut dmap = Map::new();

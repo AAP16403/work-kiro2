@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::f32::consts::PI;
 
+use crate::android_platform::SafeInsets;
 use crate::input::mapping::{screen_to_world_input, window_to_screen};
 use crate::sim::math::Vec2;
 
@@ -19,6 +20,11 @@ pub const DEFAULT_TOUCH_SCALE: f32 = 1.0;
 pub const TOUCH_SCALE_MIN: f32 = 0.80;
 pub const TOUCH_SCALE_MAX: f32 = 1.20;
 pub const TOUCH_SCALE_STEP: f32 = 0.10;
+
+pub const DEFAULT_TOUCH_OPACITY: f32 = 0.80;
+pub const TOUCH_OPACITY_MIN: f32 = 0.30;
+pub const TOUCH_OPACITY_MAX: f32 = 1.00;
+pub const TOUCH_OPACITY_STEP: f32 = 0.10;
 
 /// Post-deadzone aim magnitude thresholds for manual firing (with hysteresis
 /// so firing never flickers when hovering near the threshold).
@@ -72,11 +78,52 @@ impl TouchStickMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TouchHandedness {
+    /// Movement stick on the left, aim stick and action cluster on the right.
+    #[default]
+    Right,
+    /// Mirrored layout: aim stick and action cluster on the left, movement on the right.
+    Left,
+}
+
+impl TouchHandedness {
+    pub fn from_setting(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "left" => Self::Left,
+            _ => Self::Right,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::Left => "left",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Right => "Right-Handed",
+            Self::Left => "Left-Handed",
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Right => Self::Left,
+            Self::Left => Self::Right,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TouchConfig {
     pub deadzone: f32,
     pub stick_mode: TouchStickMode,
+    pub handedness: TouchHandedness,
     pub scale: f32,
+    pub opacity: f32,
 }
 
 impl Default for TouchConfig {
@@ -84,7 +131,9 @@ impl Default for TouchConfig {
         Self {
             deadzone: DEFAULT_TOUCH_DEADZONE,
             stick_mode: TouchStickMode::Dynamic,
+            handedness: TouchHandedness::Right,
             scale: DEFAULT_TOUCH_SCALE,
+            opacity: DEFAULT_TOUCH_OPACITY,
         }
     }
 }
@@ -98,10 +147,16 @@ impl TouchConfig {
                 DEFAULT_TOUCH_DEADZONE
             },
             stick_mode: self.stick_mode,
+            handedness: self.handedness,
             scale: if self.scale.is_finite() {
                 self.scale.clamp(TOUCH_SCALE_MIN, TOUCH_SCALE_MAX)
             } else {
                 DEFAULT_TOUCH_SCALE
+            },
+            opacity: if self.opacity.is_finite() {
+                self.opacity.clamp(TOUCH_OPACITY_MIN, TOUCH_OPACITY_MAX)
+            } else {
+                DEFAULT_TOUCH_OPACITY
             },
         }
     }
@@ -187,6 +242,10 @@ pub struct TouchLayout {
     pub safe: f32,
     pub safe_x: f32,
     pub safe_y: f32,
+    pub safe_left: f32,
+    pub safe_right: f32,
+    pub safe_top: f32,
+    pub safe_bottom: f32,
     pub config: TouchConfig,
     pub stick_radius_px: f32,
     pub button_radius: f32,
@@ -206,10 +265,26 @@ pub struct TouchLayout {
 
 impl TouchLayout {
     pub fn new(width: u32, height: u32, density: f32) -> Self {
-        Self::new_with_config(width, height, density, TouchConfig::default())
+        Self::new_with_config_and_insets(
+            width,
+            height,
+            density,
+            TouchConfig::default(),
+            SafeInsets::ZERO,
+        )
     }
 
     pub fn new_with_config(width: u32, height: u32, density: f32, config: TouchConfig) -> Self {
+        Self::new_with_config_and_insets(width, height, density, config, SafeInsets::ZERO)
+    }
+
+    pub fn new_with_config_and_insets(
+        width: u32,
+        height: u32,
+        density: f32,
+        config: TouchConfig,
+        insets: SafeInsets,
+    ) -> Self {
         let config = config.sanitized();
         let w = width.max(1) as f32;
         let h = height.max(1) as f32;
@@ -221,46 +296,63 @@ impl TouchLayout {
         let dp = |value: f32| value * d;
         let w_dp = w / d;
         let h_dp = h / d;
+        let clamped_insets = insets.clamped_for(w, h);
 
-        let hs = (h_dp / 430.0).clamp(0.76, 1.0);
-        let safe_y_dp = (h_dp * 0.032).clamp(10.0, 20.0);
-        let safe_x_dp = if w_dp / h_dp.max(1.0) > 1.9 {
-            safe_y_dp.max(18.0)
+        let hs = (h_dp / 430.0).clamp(0.76, 1.18);
+        let min_v_dp = (h_dp * 0.032).clamp(10.0, 20.0);
+        let min_x_dp = if w_dp / h_dp.max(1.0) > 1.9 {
+            min_v_dp.max(18.0)
         } else {
-            safe_y_dp
+            min_v_dp
         };
-        let safe_x = dp(safe_x_dp);
-        let safe_y = dp(safe_y_dp);
-        let top = h - safe_y;
+        let safe_left = clamped_insets.left.max(dp(min_x_dp));
+        let safe_right = clamped_insets.right.max(dp(min_x_dp));
+        let safe_top = clamped_insets.top.max(dp(min_v_dp));
+        let safe_bottom = clamped_insets.bottom.max(dp(min_v_dp));
+        let safe_x = safe_left.max(safe_right);
+        let safe_y = safe_bottom;
+        let usable_w = (w - safe_left - safe_right).max(1.0);
+        let usable_h = (h - safe_top - safe_bottom).max(1.0);
+        let top = h - safe_top;
+        let mirrored = config.handedness == TouchHandedness::Left;
 
         // Compact, responsive stick & action sizes that keep the arena open on small phones.
-        let stick_r_dp = ((h_dp * 0.145).clamp(44.0, 66.0) * config.scale).clamp(38.0, 78.0);
-        let btn_r_dp = ((h_dp * 0.068).clamp(21.0, 30.0) * config.scale).clamp(20.0, 34.0);
-        let stick_pad_dp = (h_dp * 0.045).clamp(12.0, 28.0);
+        let usable_h_dp = usable_h / d;
+        let stick_r_dp = ((usable_h_dp * 0.145).clamp(44.0, 66.0) * config.scale).clamp(38.0, 78.0);
+        let btn_r_dp = ((usable_h_dp * 0.068).clamp(21.0, 30.0) * config.scale).clamp(20.0, 34.0);
+        let stick_pad_dp = (usable_h_dp * 0.045).clamp(12.0, 28.0);
 
         let stick_r = dp(stick_r_dp);
         let btn_r = dp(btn_r_dp);
         let stick_pad = dp(stick_pad_dp);
 
-        let move_idle = [
-            (safe_x + stick_r + stick_pad).min(w * 0.30),
-            (safe_y + stick_r + stick_pad).min(h * 0.42),
+        let left_idle = [
+            (safe_left + stick_r + stick_pad).min(safe_left + usable_w * 0.30),
+            (safe_bottom + stick_r + stick_pad).min(safe_bottom + usable_h * 0.44),
         ];
-        let aim_idle = [
-            (w - safe_x - stick_r - stick_pad).max(w * 0.70),
-            (safe_y + stick_r + stick_pad).min(h * 0.42),
+        let right_idle = [
+            (w - safe_right - stick_r - stick_pad).max(w - safe_right - usable_w * 0.30),
+            (safe_bottom + stick_r + stick_pad).min(safe_bottom + usable_h * 0.44),
         ];
+        let (move_idle, aim_idle) = if mirrored {
+            (right_idle, left_idle)
+        } else {
+            (left_idle, right_idle)
+        };
 
-        // Ergonomic thumb arc hugging the upper-left-to-top rim of the aim stick.
-        // Angles (degrees, +y up): Dash 180°, Boost 132°, Ultra 84° (48° spacing).
+        // Ergonomic thumb arc hugging the upper-inner-to-top rim of the aim stick.
+        // Right-handed: Dash 180°, Boost 132°, Ultra 84°. Left-handed mirrors across x.
         let ring_extra_dp = 6.0;
-        let btn_gap_dp = (h_dp * 0.024).clamp(6.0, 12.0);
+        let btn_gap_dp = (usable_h_dp * 0.024).clamp(6.0, 12.0);
         let min_sep_dp = 2.0 * (btn_r_dp + ring_extra_dp) + btn_gap_dp;
         let angle_step = 48.0 * PI / 180.0;
         let min_arc_for_sep = min_sep_dp / (2.0 * (angle_step * 0.5).sin());
-        let arc_gap_dp = (h_dp * 0.032).clamp(10.0, 18.0);
-        let max_arc_x =
-            (aim_idle[0] / d - w_dp * 0.52 - btn_r_dp - 6.0).max(min_arc_for_sep * 0.75);
+        let arc_gap_dp = (usable_h_dp * 0.032).clamp(10.0, 18.0);
+        let max_arc_x = if mirrored {
+            (w_dp * 0.48 - aim_idle[0] / d - btn_r_dp - 6.0).max(min_arc_for_sep * 0.75)
+        } else {
+            (aim_idle[0] / d - w_dp * 0.52 - btn_r_dp - 6.0).max(min_arc_for_sep * 0.75)
+        };
         let arc_r_dp = (stick_r_dp + btn_r_dp + arc_gap_dp)
             .max(min_arc_for_sep)
             .min(max_arc_x.max(stick_r_dp + btn_r_dp + 6.0));
@@ -268,19 +360,29 @@ impl TouchLayout {
 
         let rect_circle =
             |cx: f32, cy: f32, r: f32| TouchRect::new(cx - r, cy - r, r * 2.0, r * 2.0);
+        let (x_min, x_max) = if mirrored {
+            (safe_left + btn_r, (w * 0.48 - btn_r).max(safe_left + btn_r))
+        } else {
+            (
+                (w * 0.52 + btn_r).min(w - safe_right - btn_r),
+                w - safe_right - btn_r,
+            )
+        };
         let at_angle = |deg: f32| -> [f32; 2] {
             let rad = deg * PI / 180.0;
             let cx = aim_idle[0] + rad.cos() * arc_r;
             let cy = aim_idle[1] + rad.sin() * arc_r;
             [
-                cx.clamp(w * 0.52 + btn_r, w - safe_x - btn_r),
-                cy.clamp(safe_y + btn_r + dp(12.0), top - dp(72.0 * hs) - btn_r),
+                cx.clamp(x_min, x_max),
+                cy.clamp(safe_bottom + btn_r + dp(12.0), top - dp(72.0 * hs) - btn_r),
             ]
         };
 
-        let dash_center = at_angle(180.0);
-        let boost_center = at_angle(132.0);
-        let ultra_center = at_angle(84.0);
+        let (dash_center, boost_center, ultra_center) = if mirrored {
+            (at_angle(0.0), at_angle(48.0), at_angle(96.0))
+        } else {
+            (at_angle(180.0), at_angle(132.0), at_angle(84.0))
+        };
 
         // Keep generous hit circles that can never overlap neighboring buttons.
         let pair_min = distance(dash_center, boost_center)
@@ -294,7 +396,7 @@ impl TouchLayout {
         let pause_size_dp = (42.0 * hs).max(34.0);
         let pause_size = dp(pause_size_dp);
         let pause_button = TouchRect::new(
-            w - safe_x - pause_size,
+            w - safe_right - pause_size,
             top - pause_size,
             pause_size,
             pause_size,
@@ -308,7 +410,7 @@ impl TouchLayout {
         let auto_h_dp = (30.0 * hs).max(26.0);
         let auto_w_dp = (96.0 * hs).max(80.0);
         let auto_y = top - dp(top_panel_h_dp + 7.0 * hs + auto_h_dp);
-        let auto_fire_button = TouchRect::new(safe_x, auto_y, dp(auto_w_dp), dp(auto_h_dp));
+        let auto_fire_button = TouchRect::new(safe_left, auto_y, dp(auto_w_dp), dp(auto_h_dp));
         let auto_hit_h = dp(44.0).max(auto_fire_button.h);
         let auto_top_cap = top - dp(top_panel_h_dp + 2.0);
         let auto_hit_y = (auto_fire_button.y + auto_fire_button.h * 0.5 - auto_hit_h * 0.5)
@@ -323,14 +425,15 @@ impl TouchLayout {
 
         // Extend stick capture zones to the physical left/right/bottom edges so
         // bezel-edge thumb drops never register as dead UI taps.
-        let zone_top = (h * 0.74).min(auto_fire_hit.y.max(h * 0.56));
-        let move_zone = TouchRect::new(0.0, 0.0, w * 0.48, zone_top);
-        let aim_zone = TouchRect::new(
-            w * 0.52,
-            0.0,
-            w * 0.48,
-            (h * 0.74).min((pause_hit.y - dp(4.0)).max(h * 0.56)),
-        );
+        let left_zone_top = (h * 0.74).min(auto_fire_hit.y.max(h * 0.56));
+        let right_zone_top = (h * 0.74).min((pause_hit.y - dp(4.0)).max(h * 0.56));
+        let left_zone = TouchRect::new(0.0, 0.0, w * 0.48, left_zone_top);
+        let right_zone = TouchRect::new(w * 0.52, 0.0, w * 0.48, right_zone_top);
+        let (move_zone, aim_zone) = if mirrored {
+            (right_zone, left_zone)
+        } else {
+            (left_zone, right_zone)
+        };
 
         Self {
             width: w,
@@ -340,6 +443,10 @@ impl TouchLayout {
             safe: safe_y,
             safe_x,
             safe_y,
+            safe_left,
+            safe_right,
+            safe_top,
+            safe_bottom,
             config,
             stick_radius_px: stick_r,
             button_radius: btn_r,
@@ -841,6 +948,7 @@ mod tests {
             deadzone: DEFAULT_TOUCH_DEADZONE,
             stick_mode: TouchStickMode::Fixed,
             scale: 1.0,
+            ..TouchConfig::default()
         };
         let layout = TouchLayout::new_with_config(1280, 720, 2.0, config);
         let r = layout.stick_radius();
@@ -971,6 +1079,7 @@ mod tests {
                     deadzone: DEFAULT_TOUCH_DEADZONE,
                     stick_mode: TouchStickMode::Dynamic,
                     scale,
+                    ..TouchConfig::default()
                 };
                 let layout = TouchLayout::new_with_config(w, h, density, config);
                 let buttons = [
@@ -1071,6 +1180,93 @@ mod tests {
                         .owner,
                     Some(TouchOwner::Dash)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn left_handed_layout_mirrors_sticks_and_actions_without_overlap() {
+        let config = TouchConfig {
+            handedness: TouchHandedness::Left,
+            ..TouchConfig::default()
+        };
+        for (w, h, density) in [(1136, 640, 2.0), (1280, 720, 2.0), (2400, 1080, 3.0)] {
+            let layout = TouchLayout::new_with_config(w, h, density, config);
+            assert!(layout.aim_idle[0] < layout.width * 0.5);
+            assert!(layout.move_idle[0] > layout.width * 0.5);
+            assert!(layout.dash_button.x + layout.dash_button.w < layout.width * 0.50);
+            assert!(layout.boost_button.x + layout.boost_button.w < layout.width * 0.50);
+            assert!(layout.ultra_button.x + layout.ultra_button.w < layout.width * 0.50);
+            assert!(layout.pause_button.x > layout.width * 0.50);
+
+            let buttons = [
+                layout.dash_button.center(),
+                layout.boost_button.center(),
+                layout.ultra_button.center(),
+            ];
+            for i in 0..3 {
+                assert!(
+                    distance(buttons[i], layout.aim_idle)
+                        > layout.stick_radius() + layout.button_radius
+                );
+                for j in (i + 1)..3 {
+                    assert!(distance(buttons[i], buttons[j]) >= layout.button_hit_radius * 2.0);
+                }
+            }
+
+            let mut controls = TouchControls::default();
+            assert_eq!(
+                controls
+                    .on_event(
+                        event(
+                            1,
+                            TouchPhase::Down,
+                            [layout.width - 2.0 * density, 2.0 * density]
+                        ),
+                        layout,
+                        true
+                    )
+                    .owner,
+                Some(TouchOwner::MoveStick)
+            );
+            assert_eq!(
+                controls
+                    .on_event(
+                        event(2, TouchPhase::Down, [2.0 * density, 2.0 * density]),
+                        layout,
+                        true
+                    )
+                    .owner,
+                Some(TouchOwner::AimStick)
+            );
+        }
+    }
+
+    #[test]
+    fn real_cutout_and_gesture_insets_protect_all_controls() {
+        let insets = SafeInsets::new(132.0, 24.0, 72.0, 72.0); // 44dp notch left, 24dp right/top/bottom @ 3x
+        for hand in [TouchHandedness::Right, TouchHandedness::Left] {
+            let config = TouchConfig {
+                handedness: hand,
+                ..TouchConfig::default()
+            };
+            let layout = TouchLayout::new_with_config_and_insets(2400, 1080, 3.0, config, insets);
+            assert!(layout.safe_left >= 132.0);
+            assert!(layout.safe_right >= 72.0);
+            assert!(layout.safe_bottom >= 72.0);
+            assert!(layout.auto_fire_button.x >= layout.safe_left);
+            assert!(
+                layout.pause_button.x + layout.pause_button.w
+                    <= layout.width - layout.safe_right + 0.01
+            );
+            assert!(
+                layout.pause_button.y + layout.pause_button.h
+                    <= layout.height - layout.safe_top + 0.01
+            );
+            for btn in [layout.dash_button, layout.boost_button, layout.ultra_button] {
+                assert!(btn.x >= layout.safe_left - 0.01);
+                assert!(btn.x + btn.w <= layout.width - layout.safe_right + 0.01);
+                assert!(btn.y >= layout.safe_bottom - 0.01);
             }
         }
     }

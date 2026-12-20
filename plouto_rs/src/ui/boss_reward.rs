@@ -4,6 +4,7 @@ use crate::input::glyphs::InputDevice;
 use crate::render::icons::{draw_icon, IconId};
 use crate::render::sdf::{linear_rgba_f, mix_rgb, SdfBatch};
 use crate::render::text::{AlignX, AlignY, FontId, FontPack, TextBatch};
+use crate::sim::mutations::{MutationOffer, MutationState, MUTATION_MAX_STACKS};
 use crate::sim::rpg::{
     category_color, reward_category, ActiveTempReward, PermRewardDef, TempRewardDef,
 };
@@ -20,6 +21,7 @@ const VICTORY_GOLD: [u8; 3] = [255, 203, 125];
 pub enum BossRewardStep {
     TempBoon,
     PermUpgrade,
+    MutationDraft,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,12 +40,15 @@ pub enum BossRewardAction {
     None,
     TempPicked { key: &'static str, duration: i32 },
     PermPicked { key: &'static str },
+    MutationPicked { key: &'static str },
 }
 
 pub struct BossRewardScreen {
     pub step: BossRewardStep,
     pub temp_cards: Vec<RewardCardEntry>,
     pub perm_cards: Vec<RewardCardEntry>,
+    pub mutation_cards: Vec<RewardCardEntry>,
+    draft_level: Option<i32>,
     selected_idx: usize,
     hovered_idx: Option<usize>,
     lifts: [f32; 3],
@@ -71,6 +76,8 @@ impl BossRewardScreen {
             step: BossRewardStep::TempBoon,
             temp_cards: Vec::new(),
             perm_cards: Vec::new(),
+            mutation_cards: Vec::new(),
+            draft_level: None,
             selected_idx: 0,
             hovered_idx: None,
             lifts: [0.0; 3],
@@ -99,6 +106,8 @@ impl BossRewardScreen {
         run_perms: &[String],
     ) {
         self.step = BossRewardStep::TempBoon;
+        self.draft_level = None;
+        self.mutation_cards.clear();
         self.boss_name.clear();
         self.victory_color = VICTORY_GOLD;
         self.cleared_wave = None;
@@ -163,6 +172,40 @@ impl BossRewardScreen {
         }
     }
 
+    pub fn open_mutation_draft(&mut self, offer: &MutationOffer, owned: &MutationState) {
+        self.step = BossRewardStep::MutationDraft;
+        self.draft_level = Some(offer.triggered_level);
+        self.boss_name.clear();
+        self.victory_color = [110, 242, 212];
+        self.cleared_wave = None;
+        self.picked_boon = None;
+        self.temp_cards.clear();
+        self.perm_cards.clear();
+        self.mutation_cards = offer
+            .options
+            .iter()
+            .map(|m| {
+                let cur = owned.stacks_of(m.key);
+                let next = (cur + 1).min(MUTATION_MAX_STACKS);
+                let tag = if cur == 0 {
+                    format!("NEW · LV 1/{MUTATION_MAX_STACKS}")
+                } else {
+                    format!("LV {cur} -> {next}/{MUTATION_MAX_STACKS}")
+                };
+                RewardCardEntry {
+                    key: m.key,
+                    title: m.title,
+                    desc: m.desc,
+                    duration: 0,
+                    tag,
+                    category: m.tag.label(),
+                    accent: m.accent,
+                }
+            })
+            .collect();
+        self.reset_anim();
+    }
+
     pub fn set_victory(&mut self, wave: i32, boss_name: &str, colorblind: bool) {
         self.cleared_wave = Some(wave);
         self.boss_name = boss_name.to_string();
@@ -188,6 +231,7 @@ impl BossRewardScreen {
         match self.step {
             BossRewardStep::TempBoon => &self.temp_cards,
             BossRewardStep::PermUpgrade => &self.perm_cards,
+            BossRewardStep::MutationDraft => &self.mutation_cards,
         }
     }
 
@@ -288,6 +332,12 @@ impl BossRewardScreen {
                 };
                 BossRewardAction::PermPicked { key: card.key }
             }
+            BossRewardStep::MutationDraft => {
+                let Some(card) = self.mutation_cards.get(idx) else {
+                    return BossRewardAction::None;
+                };
+                BossRewardAction::MutationPicked { key: card.key }
+            }
         }
     }
 
@@ -312,7 +362,14 @@ impl BossRewardScreen {
         let violet = [200, 158, 255];
         let victory_color = self.victory_color;
         let upgrade = self.step == BossRewardStep::PermUpgrade;
-        let stage_color = if upgrade { violet } else { mint };
+        let is_mutation = self.step == BossRewardStep::MutationDraft;
+        let stage_color = if is_mutation {
+            [110, 242, 212]
+        } else if upgrade {
+            violet
+        } else {
+            mint
+        };
         let paint = |color, opacity| linear_rgba_f(color, opacity * alpha, 1.0);
 
         ui_alpha.rect(
@@ -357,10 +414,17 @@ impl BossRewardScreen {
             paint(victory_color, 1.0),
         );
 
-        let caption = self.cleared_wave.map_or_else(
-            || "BOSS DEFEATED".to_string(),
-            |wave| format!("BOSS DEFEATED  /  WAVE {wave:02}"),
-        );
+        let caption = if is_mutation {
+            self.draft_level.map_or_else(
+                || "LEVEL UP".to_string(),
+                |lv| format!("LEVEL UP  /  LV {lv:02}"),
+            )
+        } else {
+            self.cleared_wave.map_or_else(
+                || "BOSS DEFEATED".to_string(),
+                |wave| format!("BOSS DEFEATED  /  WAVE {wave:02}"),
+            )
+        };
         ui_text.draw(
             caption,
             FontId::Bold,
@@ -373,7 +437,9 @@ impl BossRewardScreen {
             (255.0 * alpha) as u8,
             false,
         );
-        let boss_name = if self.boss_name.is_empty() {
+        let boss_name = if is_mutation {
+            "Choose a Mutation"
+        } else if self.boss_name.is_empty() {
             "Boss Salvage"
         } else {
             &self.boss_name
@@ -394,41 +460,57 @@ impl BossRewardScreen {
         );
 
         let rail_y = top - 116.0 * s;
-        let rail_w = if layout.compact { 144.0 } else { 172.0 } * s;
-        ui_alpha.line(
-            cx - rail_w,
-            rail_y + 12.0 * s,
-            cx + rail_w,
-            rail_y + 12.0 * s,
-            s,
-            paint([75, 86, 116], 0.80),
-        );
-        for (index, label, color, active) in [
-            (0, "1  Temporary boon", mint, !upgrade),
-            (1, "2  Run upgrade", violet, upgrade),
-        ] {
-            let x = cx + (index as f32 - 1.0) * rail_w + (index as f32 * 2.0 - 1.0) * 4.0 * s;
-            let rail = UiRect::new(x, rail_y, rail_w, 24.0 * s);
-            ui_alpha.panel(
-                rail.x,
-                rail.y,
-                rail.w,
-                rail.h,
-                5.0 * s,
-                paint(if active { color } else { [21, 29, 46] }, 1.0),
-            );
+        if is_mutation {
+            let hint_rail = "Stack 2 of a tag to trigger synergy";
             ui_text.draw(
-                label,
+                hint_rail,
                 FontId::Bold,
                 12.5 * s,
-                x + rail_w * 0.5,
+                cx,
                 rail_y + 12.0 * s,
                 AlignX::Center,
                 AlignY::Center,
-                if active { [10, 16, 27] } else { MUTED },
-                (255.0 * alpha) as u8,
+                stage_color,
+                (235.0 * alpha) as u8,
                 false,
             );
+        } else {
+            let rail_w = if layout.compact { 144.0 } else { 172.0 } * s;
+            ui_alpha.line(
+                cx - rail_w,
+                rail_y + 12.0 * s,
+                cx + rail_w,
+                rail_y + 12.0 * s,
+                s,
+                paint([75, 86, 116], 0.80),
+            );
+            for (index, label, color, active) in [
+                (0, "1  Temporary boon", mint, !upgrade),
+                (1, "2  Run upgrade", violet, upgrade),
+            ] {
+                let x = cx + (index as f32 - 1.0) * rail_w + (index as f32 * 2.0 - 1.0) * 4.0 * s;
+                let rail = UiRect::new(x, rail_y, rail_w, 24.0 * s);
+                ui_alpha.panel(
+                    rail.x,
+                    rail.y,
+                    rail.w,
+                    rail.h,
+                    5.0 * s,
+                    paint(if active { color } else { [21, 29, 46] }, 1.0),
+                );
+                ui_text.draw(
+                    label,
+                    FontId::Bold,
+                    12.5 * s,
+                    x + rail_w * 0.5,
+                    rail_y + 12.0 * s,
+                    AlignX::Center,
+                    AlignY::Center,
+                    if active { [10, 16, 27] } else { MUTED },
+                    (255.0 * alpha) as u8,
+                    false,
+                );
+            }
         }
 
         for (index, (card, rect)) in cards.iter().zip(layout.cards).enumerate() {
@@ -453,7 +535,9 @@ impl BossRewardScreen {
                 fonts,
             );
         }
-        let instruction = if let Some(boon) = self.picked_boon {
+        let instruction = if is_mutation {
+            "Pick 1 mutation  ·  Keys 1 / 2 / 3 or tap".to_string()
+        } else if let Some(boon) = self.picked_boon {
             format!("{boon} equipped  ·  Choose a run reward")
         } else if upgrade {
             "Choose a run reward".to_string()

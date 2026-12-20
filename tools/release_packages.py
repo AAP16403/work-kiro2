@@ -76,7 +76,7 @@ def verify_pair(directory):
         abis = {path.split("/")[1] for path in android.namelist() if path.endswith("/libplouto_rs.so")}
         if abis != {"arm64-v8a", "x86_64"}:
             raise ValueError(f"Unexpected Android ABIs: {abis}")
-        windows_paths = {path for path in windows.namelist() if path.startswith("assets/") and not path.startswith("assets/audio/")}
+        windows_paths = {path for path in windows.namelist() if path.startswith("assets/")}
         android_paths = {path.removeprefix("assets/plouto/") for path in android.namelist() if path.startswith("assets/plouto/assets/")}
         if not windows_paths or windows_paths != android_paths:
             raise ValueError("Windows and Android have different shared asset lists.")

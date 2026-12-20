@@ -443,6 +443,11 @@ impl IconId {
             "drift" | "mut_drift" => Self::MutDrift,
             "frenzy" | "mut_frenzy" => Self::MutFrenzy,
             "iron_man" | "mut_iron_man" => Self::MutIronMan,
+            "ricochet_chaos" | "mut_ricochet_chaos" => Self::PuRicochet,
+            "double_elites" | "mut_double_elites" => Self::AchCatCombat,
+            "vampire_hull" | "mut_vampire_hull" => Self::RelicSoulRivet,
+            "overclock" | "mut_overclock" => Self::PuSpeed,
+            "apex_hunt" | "mut_apex_hunt" => Self::PuUltra,
             _ => return None,
         })
     }

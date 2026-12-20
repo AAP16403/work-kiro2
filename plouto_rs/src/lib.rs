@@ -1,9 +1,6 @@
+pub mod android_platform;
 pub mod app;
 pub mod assets;
-#[cfg(not(target_os = "android"))]
-pub mod audio;
-#[cfg(target_os = "android")]
-#[path = "audio/silent.rs"]
 pub mod audio;
 pub mod input;
 pub mod render;

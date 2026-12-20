@@ -736,6 +736,13 @@ fn orbiting_auto_fire_bot_sweeps_all_difficulties() {
                     apply_boss_perm_reward(&mut state, reward.key);
                 }
             }
+            if let Some(key) = state
+                .pending_mutation_offer
+                .as_ref()
+                .and_then(|o| o.options.first().map(|m| m.key))
+            {
+                plouto_rs::sim::step::apply_mutation_choice(&mut state, key);
+            }
             let radial = state.player.pos.normalized();
             let orbit = if radial.length_squared() > 1.0e-6 {
                 radial.perp()

@@ -31,7 +31,8 @@ use crate::input::mapping::{
 };
 use crate::input::rumble::{rumble_for_events, RumbleRequest};
 use crate::input::touch::{
-    TouchConfig, TouchControls, TouchEvent, TouchLayout, TouchOwner, TouchPhase, TouchStickMode,
+    TouchConfig, TouchControls, TouchEvent, TouchHandedness, TouchLayout, TouchOwner, TouchPhase,
+    TouchStickMode,
 };
 use crate::render::bloom::PostFxUniform;
 use crate::render::text::{AlignX, AlignY, FontId};
@@ -52,7 +53,9 @@ use crate::sim::math::Vec2;
 use crate::sim::replay::{Recorder, RunChangeKind};
 use crate::sim::skins::get_skin;
 use crate::sim::state::{RunSetup, SimInput, SimState};
-use crate::sim::step::{apply_boss_perm_reward, apply_boss_temp_reward, step};
+use crate::sim::step::{
+    apply_boss_perm_reward, apply_boss_temp_reward, apply_mutation_choice, step,
+};
 use crate::ui::hangar::{HangarAction, HangarScreen, NavDir};
 use crate::ui::hud::HudState;
 use crate::ui::screens::{
@@ -102,6 +105,7 @@ pub fn run_android_game(
     std::env::set_var("PLOUTO_DATA_DIR", &profile_root);
     crate::assets::extract_android_assets(&android_app.asset_manager(), &private_root)?;
     crate::assets::set_asset_root(private_root);
+    crate::android_platform::init(android_app.clone());
 
     let mut builder = EventLoop::<()>::builder();
     builder.with_android_app(android_app);
@@ -178,6 +182,8 @@ struct PloutoApp {
     ultra_queued: bool,
     touch: TouchControls,
     touch_density: f32,
+    safe_insets: crate::android_platform::SafeInsets,
+    insets_refresh_frames: u8,
     accumulator: f32,
 
     last_frame: Instant,
@@ -275,6 +281,8 @@ impl PloutoApp {
             ultra_queued: false,
             touch: TouchControls::default(),
             touch_density: 1.0,
+            safe_insets: crate::android_platform::SafeInsets::ZERO,
+            insets_refresh_frames: 0,
             accumulator: 0.0,
             last_frame: Instant::now(),
             #[cfg(target_os = "android")]
@@ -305,8 +313,11 @@ impl PloutoApp {
     }
 
     fn simulation_view_size(width: u32, height: u32) -> (u32, u32) {
-        let (w, h) = crate::ui::theme::ui_logical_dimensions(width, height);
-        ((w.round() as u32).max(1), (h.round() as u32).max(1))
+        let scale = crate::ui::theme::ui_world_scale(width.max(1) as f32, height.max(1) as f32);
+        (
+            ((width.max(1) as f32 / scale).round() as u32).max(1),
+            ((height.max(1) as f32 / scale).round() as u32).max(1),
+        )
     }
 
     fn sync_cursor_visibility(&self) {
@@ -383,13 +394,42 @@ impl PloutoApp {
         TouchConfig {
             deadzone: self.settings.touch_deadzone,
             stick_mode: TouchStickMode::from_setting(&self.settings.touch_stick_mode),
+            handedness: TouchHandedness::from_setting(&self.settings.touch_handedness),
             scale: self.settings.touch_scale,
+            opacity: self.settings.touch_opacity,
         }
     }
 
     fn touch_layout(&self) -> TouchLayout {
         let (w, h) = self.view_size();
-        TouchLayout::new_with_config(w, h, self.touch_density, self.touch_config())
+        TouchLayout::new_with_config_and_insets(
+            w,
+            h,
+            self.touch_density,
+            self.touch_config(),
+            self.safe_insets,
+        )
+    }
+
+    fn refresh_safe_insets(&mut self) {
+        let (w, h) = self.view_size();
+        let insets = crate::android_platform::query_safe_insets(w, h);
+        self.safe_insets = insets;
+        crate::ui::theme::set_ui_safe_insets(insets);
+    }
+
+    fn request_haptic(&mut self, duration_ms: u32, strength: f32) {
+        if !cfg!(target_os = "android") || !self.settings.touch_haptics {
+            return;
+        }
+        let now = Instant::now();
+        let busy = matches!(self.rumble_until, Some(t) if now < t);
+        if busy && strength <= self.rumble_strength {
+            return;
+        }
+        self.rumble_until = Some(now + Duration::from_millis(u64::from(duration_ms)));
+        self.rumble_strength = strength;
+        crate::android_platform::vibrate(duration_ms, strength);
     }
 
     fn toggle_auto_fire(&mut self) {
@@ -470,9 +510,11 @@ impl PloutoApp {
         }
         if transition.dash_pressed {
             self.dash_queued = true;
+            self.request_haptic(18, 0.42);
         }
         if transition.ultra_pressed {
             self.ultra_queued = true;
+            self.request_haptic(40, 0.75);
         }
         if transition.pause_pressed && self.screen == AppScreen::Playing {
             self.enter_screen(AppScreen::Paused);
@@ -576,6 +618,7 @@ impl PloutoApp {
             difficulty,
             map_type,
             skin_id: self.progress.selected_skin.clone(),
+            archetype_id: self.progress.selected_archetype.clone(),
             mutator_ids,
             daily_date,
             view_w: sim_view_w,
@@ -1052,6 +1095,10 @@ impl PloutoApp {
     }
 
     fn step_frame(&mut self) {
+        if self.insets_refresh_frames > 0 {
+            self.insets_refresh_frames -= 1;
+            self.refresh_safe_insets();
+        }
         let now = Instant::now();
         let raw_dt = (now - self.last_frame).as_secs_f32();
         self.last_frame = now;
@@ -1139,21 +1186,24 @@ impl PloutoApp {
                         rec.push_frame_with_state(&input, &sim);
                     }
                     self.audio.handle_sim_events(&events);
-                    if self.gamepad_mode() && self.settings.gamepad_vibration {
-                        if let Some(req) = rumble_for_events(&events) {
+                    if let Some(req) = rumble_for_events(&events) {
+                        if self.gamepad_mode() && self.settings.gamepad_vibration {
                             self.request_rumble(req);
+                        } else if cfg!(target_os = "android") && self.settings.touch_haptics {
+                            self.request_haptic(req.duration_ms.min(260), req.strong.max(req.weak));
                         }
                     }
                     self.world
                         .on_step_post(&sim, &events, view_w as f32, view_h as f32);
 
                     let boss_offer = sim.pending_boss_reward.clone();
+                    let mutation_offer = sim.pending_mutation_offer.clone();
                     let is_over = sim.game_over;
                     self.sim = Some(sim);
                     self.accumulator -= FIXED_DT;
                     steps += 1;
 
-                    // A run that ended on this step never offers a boss reward.
+                    // A run that ended on this step never offers a boss reward or mutation draft.
                     if is_over {
                         self.settle_game_over(&events);
                         break;
@@ -1182,6 +1232,14 @@ impl PloutoApp {
                                 boss,
                                 self.settings.colorblind_palette,
                             );
+                        }
+                        self.enter_screen(AppScreen::BossReward);
+                        break;
+                    }
+                    if let Some(offer) = mutation_offer {
+                        if let Some(state) = self.sim.as_ref() {
+                            self.boss_reward_ui
+                                .open_mutation_draft(&offer, &state.mutations);
                         }
                         self.enter_screen(AppScreen::BossReward);
                         break;
@@ -1302,7 +1360,7 @@ impl PloutoApp {
                     self.hud.draw_touch(
                         sim,
                         self.world.particles.banners.front(),
-                        TouchLayout::new_with_config(
+                        TouchLayout::new_with_config_and_insets(
                             view_w,
                             view_h,
                             self.touch_density,
@@ -1311,8 +1369,13 @@ impl PloutoApp {
                                 stick_mode: TouchStickMode::from_setting(
                                     &self.settings.touch_stick_mode,
                                 ),
+                                handedness: TouchHandedness::from_setting(
+                                    &self.settings.touch_handedness,
+                                ),
                                 scale: self.settings.touch_scale,
+                                opacity: self.settings.touch_opacity,
                             },
+                            self.safe_insets,
                         ),
                         &self.touch,
                         self.screen == AppScreen::Playing,
@@ -1625,6 +1688,10 @@ impl PloutoApp {
                         ) {
                             HangarAction::Back => self.transition_menu_screen(AppScreen::Menu),
                             HangarAction::SkinEquipped(_) => self.audio.cue("skin_select", 1.0),
+                            HangarAction::ArchetypeEquipped(id) => {
+                                self.progress.selected_archetype = id;
+                                self.audio.cue("skin_select", 1.0);
+                            }
                             HangarAction::Moved => self.audio.cue("hangar_move", 1.0),
                             HangarAction::LockedRefused => self.audio.cue("menu_deny", 1.0),
                             HangarAction::None => {}
@@ -1694,6 +1761,24 @@ impl PloutoApp {
                     if applied {
                         if let Some(rec) = &mut self.recorder {
                             rec.push_reward_with_state("", 0, key, sim);
+                        }
+                        self.audio.handle_sim_events(&evs);
+                        self.world
+                            .on_step_post(sim, &evs, view_w as f32, view_h as f32);
+                    }
+                }
+                if applied {
+                    self.enter_screen(AppScreen::Playing);
+                }
+            }
+            BossRewardAction::MutationPicked { key } => {
+                let mut applied = false;
+                if let Some(sim) = &mut self.sim {
+                    let evs = apply_mutation_choice(sim, key);
+                    applied = sim.pending_mutation_offer.is_none();
+                    if applied {
+                        if let Some(rec) = &mut self.recorder {
+                            rec.push_change(RunChangeKind::MutationPicked(key.to_string()), sim);
                         }
                         self.audio.handle_sim_events(&evs);
                         self.world
@@ -1865,6 +1950,10 @@ impl PloutoApp {
                 ) {
                     HangarAction::Back => self.transition_menu_screen(AppScreen::Menu),
                     HangarAction::SkinEquipped(_) => self.audio.cue("skin_select", 1.0),
+                    HangarAction::ArchetypeEquipped(id) => {
+                        self.progress.selected_archetype = id;
+                        self.audio.cue("skin_select", 1.0);
+                    }
                     HangarAction::Moved => self.audio.cue("hangar_move", 1.0),
                     HangarAction::LockedRefused => self.audio.cue("menu_deny", 1.0),
                     HangarAction::None => {}
@@ -1945,6 +2034,9 @@ impl ApplicationHandler for PloutoApp {
         self.window = Some(win);
         self.gpu = Some(gpu);
         self.renderer = Some(renderer);
+        self.refresh_safe_insets();
+        self.insets_refresh_frames = if cfg!(target_os = "android") { 8 } else { 0 };
+        self.audio.resume_all();
         self.last_frame = Instant::now();
         #[cfg(target_os = "android")]
         {
@@ -1957,6 +2049,7 @@ impl ApplicationHandler for PloutoApp {
             self.enter_screen(AppScreen::Paused);
         }
         self.clear_transient_input();
+        self.audio.pause_all();
         self.accumulator = 0.0;
         self.last_frame = Instant::now();
         self.renderer = None;
@@ -2002,20 +2095,27 @@ impl ApplicationHandler for PloutoApp {
                             }
                         }
                     }
+                    self.refresh_safe_insets();
+                    self.insets_refresh_frames = if cfg!(target_os = "android") { 6 } else { 0 };
                 }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.touch_density = scale_factor as f32;
                 crate::ui::theme::set_ui_density(self.touch_density);
+                self.refresh_safe_insets();
                 self.touch.cancel_all();
             }
             WindowEvent::Focused(false) => {
                 self.clear_transient_input();
+                self.audio.pause_all();
                 if self.screen == AppScreen::Playing {
                     self.enter_screen(AppScreen::Paused);
                 }
             }
             WindowEvent::Focused(true) => {
+                self.refresh_safe_insets();
+                self.insets_refresh_frames = if cfg!(target_os = "android") { 8 } else { 0 };
+                self.audio.resume_all();
                 self.last_frame = Instant::now();
                 #[cfg(target_os = "android")]
                 {

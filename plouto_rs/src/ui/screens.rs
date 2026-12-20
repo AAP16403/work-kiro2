@@ -2,8 +2,9 @@ use std::f32::consts::TAU;
 
 use crate::input::glyphs::InputDevice;
 use crate::input::touch::{
-    TouchStickMode, TOUCH_DEADZONE_MAX, TOUCH_DEADZONE_MIN, TOUCH_DEADZONE_STEP, TOUCH_SCALE_MAX,
-    TOUCH_SCALE_MIN, TOUCH_SCALE_STEP,
+    TouchHandedness, TouchStickMode, TOUCH_DEADZONE_MAX, TOUCH_DEADZONE_MIN, TOUCH_DEADZONE_STEP,
+    TOUCH_OPACITY_MAX, TOUCH_OPACITY_MIN, TOUCH_OPACITY_STEP, TOUCH_SCALE_MAX, TOUCH_SCALE_MIN,
+    TOUCH_SCALE_STEP,
 };
 use crate::render::icons::{draw_icon, draw_title_crest, IconId};
 use crate::render::sdf::{linear_rgba, mix_rgb, SdfBatch};
@@ -30,9 +31,9 @@ pub use crate::ui::boss_reward::{
 };
 use crate::ui::hud::format_score_commas;
 use crate::ui::theme::{
-    draw_button, draw_chip, draw_panel, draw_slider, pt_px, ui_logical_dimensions, ui_scale,
-    ui_scale_cap, ui_scale_height_cap, ButtonStyle, UiRect, ACCENT, BACKGROUND, GOLD, MUTED, PANEL,
-    SUCCESS, TEXT,
+    draw_button, draw_chip, draw_panel, draw_slider, is_compact_phone, pt_px, ui_density,
+    ui_logical_dimensions, ui_safe_rect, ui_scale, ui_scale_cap, ui_scale_height_cap, ButtonStyle,
+    UiRect, ACCENT, BACKGROUND, GOLD, MUTED, PANEL, SUCCESS, TEXT,
 };
 
 // ---------------------------------------------------------------------------
@@ -262,9 +263,16 @@ impl MenuScreen {
         self.hovered_pos = [x, y];
         self.has_pointer = true;
         let layout = self.layout(view_w, view_h);
+        let compact = is_compact_phone(view_w, view_h);
         for (i, rect) in layout.btn_rects.iter().enumerate() {
-            let hit_rect =
-                menu_button_entry_rect(*rect, layout.s, self.intro_t, i, self.reduce_motion);
+            if compact && i == 5 {
+                continue;
+            }
+            let hit_rect = if compact {
+                *rect
+            } else {
+                menu_button_entry_rect(*rect, layout.s, self.intro_t, i, self.reduce_motion)
+            };
             if hit_rect.contains(x, y) {
                 self.focused_mutator = None;
                 self.focus_idx = i;
@@ -272,8 +280,11 @@ impl MenuScreen {
             }
         }
         for (i, rect) in layout.mut_rects.iter().enumerate() {
-            let hit_rect =
-                menu_mutator_entry_rect(*rect, layout.s, self.intro_t, i, self.reduce_motion);
+            let hit_rect = if compact {
+                *rect
+            } else {
+                menu_mutator_entry_rect(*rect, layout.s, self.intro_t, i, self.reduce_motion)
+            };
             if hit_rect.contains(x, y) {
                 if let Some(m) = MUTATORS.get(i) {
                     self.focused_mutator = Some(i);
@@ -343,6 +354,9 @@ impl MenuScreen {
     }
 
     fn layout(&self, view_w: u32, view_h: u32) -> MenuLayout {
+        if is_compact_phone(view_w, view_h) {
+            return self.layout_phone(view_w, view_h);
+        }
         let w = view_w as f32;
         let h = view_h as f32;
         let s = ui_scale(view_w, view_h).min(ui_scale_height_cap(view_h, 620.0, 0.4, 1.35));
@@ -361,24 +375,32 @@ impl MenuScreen {
         }
 
         let mut_y = top_btn_y - (self.buttons.len() as f32) * (btn_h + gap) - 34.0 * s;
-        let chip_h = 28.0 * s;
+        let chip_h = 26.0 * s;
         let chip_gap = 8.0 * s;
-        let mutator_count = MUTATORS.len().max(1) as f32;
+        let row_gap = 6.0 * s;
+        let cols = if MUTATORS.len() > 5 {
+            5
+        } else {
+            MUTATORS.len().max(1)
+        };
+        let rows = (MUTATORS.len() + cols - 1) / cols;
         let max_chip_w =
-            ((w * 0.88 - chip_gap * (mutator_count - 1.0)) / mutator_count).max(28.0 * s);
-        let chip_w = (122.0 * s).min(max_chip_w);
-        let total_w =
-            chip_w * (MUTATORS.len() as f32) + chip_gap * (MUTATORS.len().saturating_sub(1) as f32);
+            ((w * 0.88 - chip_gap * ((cols as f32) - 1.0)) / (cols as f32)).max(64.0 * s);
+        let chip_w = (126.0 * s).min(max_chip_w);
+        let total_w = chip_w * (cols as f32) + chip_gap * (cols.saturating_sub(1) as f32);
         let start_x = cx - total_w * 0.5;
         let mut mut_rects = Vec::with_capacity(MUTATORS.len());
         for i in 0..MUTATORS.len() {
+            let r = i / cols;
+            let c = i % cols;
             mut_rects.push(UiRect::new(
-                start_x + (i as f32) * (chip_w + chip_gap),
-                mut_y,
+                start_x + (c as f32) * (chip_w + chip_gap),
+                mut_y - (r as f32) * (chip_h + row_gap),
                 chip_w,
                 chip_h,
             ));
         }
+        let lowest_mut_y = mut_y - (rows.saturating_sub(1) as f32) * (chip_h + row_gap);
 
         MenuLayout {
             s,
@@ -386,7 +408,7 @@ impl MenuScreen {
             title_y,
             btn_rects,
             mut_rects,
-            mut_y,
+            mut_y: lowest_mut_y,
             spotlight_rect: if logical_w >= 820.0 && logical_h >= 500.0 {
                 Some(UiRect::new(
                     w - 304.0 * s,
@@ -397,6 +419,335 @@ impl MenuScreen {
             } else {
                 None
             },
+        }
+    }
+
+    fn layout_phone(&self, view_w: u32, view_h: u32) -> MenuLayout {
+        let safe = ui_safe_rect(view_w, view_h);
+        let d = ui_density();
+        let hs = ((safe.h / d) / 360.0).clamp(0.80, 1.12) * d;
+        let pad = 10.0 * hs;
+        let split_gap = 14.0 * hs;
+        let left_w = safe.w * 0.41;
+        let right_x = safe.x + left_w + split_gap;
+        let right_w = (safe.x + safe.w - right_x).max(160.0 * d);
+        let cx = safe.x + left_w * 0.5;
+
+        let gap = 8.0 * hs;
+        let chip_h = (28.0 * hs).max(24.0 * d);
+        let chip_row_gap = 5.0 * hs;
+        let cols = if MUTATORS.len() > 5 {
+            5
+        } else {
+            MUTATORS.len().max(1)
+        };
+        let rows = (MUTATORS.len() + cols - 1) / cols;
+        let mut_bottom_y = safe.y + 18.0 * hs;
+        let top_mut_y = mut_bottom_y + (rows.saturating_sub(1) as f32) * (chip_h + chip_row_gap);
+        let chip_gap = 5.0 * hs;
+        let chip_w = ((right_w - chip_gap * ((cols as f32) - 1.0)) / (cols as f32)).max(28.0 * d);
+        let mut mut_rects = Vec::with_capacity(MUTATORS.len());
+        for i in 0..MUTATORS.len() {
+            let r = i / cols;
+            let c = i % cols;
+            mut_rects.push(UiRect::new(
+                right_x + (c as f32) * (chip_w + chip_gap),
+                top_mut_y - (r as f32) * (chip_h + chip_row_gap),
+                chip_w,
+                chip_h,
+            ));
+        }
+
+        let actions_top = safe.y + safe.h - pad - 4.0 * hs;
+        let actions_bottom = top_mut_y + chip_h + 24.0 * hs;
+        let avail_h = (actions_top - actions_bottom).max(132.0 * d);
+        let btn_h = ((avail_h - gap * 2.0) / 3.0).clamp(38.0 * d, 54.0 * d);
+        let stack_h = btn_h * 3.0 + gap * 2.0;
+        let row0_y = actions_bottom + (avail_h - stack_h) * 0.5 + (btn_h + gap) * 2.0;
+        let row1_y = row0_y - (btn_h + gap);
+        let row2_y = row1_y - (btn_h + gap);
+        let half_w = (right_w - gap) * 0.5;
+
+        let btn_rects = vec![
+            UiRect::new(right_x, row0_y, right_w, btn_h),
+            UiRect::new(right_x, row1_y, half_w, btn_h),
+            UiRect::new(right_x + half_w + gap, row1_y, half_w, btn_h),
+            UiRect::new(right_x, row2_y, half_w, btn_h),
+            UiRect::new(right_x + half_w + gap, row2_y, half_w, btn_h),
+            // Quit is omitted on Android; the OS manages exiting the app.
+            UiRect::new(-2000.0, -2000.0, 0.0, 0.0),
+        ];
+
+        MenuLayout {
+            s: hs,
+            cx,
+            title_y: safe.y + safe.h * 0.60,
+            btn_rects,
+            mut_rects,
+            mut_y: top_mut_y,
+            spotlight_rect: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_phone(
+        &self,
+        ui_alpha: &mut SdfBatch,
+        ui_add: &mut SdfBatch,
+        ui_text: &mut TextBatch,
+        fonts: &FontPack,
+        view_w: u32,
+        view_h: u32,
+        best_score: i32,
+        difficulty: &str,
+        daily_date: &str,
+        daily_mut_id: &str,
+        daily_entry: Option<&DailyEntry>,
+        selected_mutators: &[String],
+        reduce_motion: bool,
+    ) {
+        let l = self.layout_phone(view_w, view_h);
+        let safe = ui_safe_rect(view_w, view_h);
+        let d = ui_density();
+        let s = l.s;
+        let left_w = safe.w * 0.41;
+        let right_x = l.btn_rects[0].x;
+        let right_w = l.btn_rects[0].w;
+
+        // Left pane: Crest + Title + Loadout card + Best Score
+        let left_panel = UiRect::new(
+            safe.x + 2.0 * d,
+            safe.y + 6.0 * d,
+            left_w - 4.0 * d,
+            safe.h - 12.0 * d,
+        );
+        draw_panel(
+            ui_alpha,
+            left_panel,
+            14.0 * s,
+            1.4 * d,
+            [8, 17, 30],
+            188,
+            [74, 139, 205],
+            96,
+            6.0 * s,
+        );
+        let crest_y = safe.y + safe.h * 0.78;
+        draw_title_crest(
+            l.cx,
+            crest_y,
+            20.0 * s,
+            self.t,
+            reduce_motion,
+            self.skin.palette,
+            ui_alpha,
+            ui_add,
+        );
+        let pulse = if reduce_motion {
+            0.5
+        } else {
+            0.5 + 0.5 * (self.t * 2.2).sin()
+        };
+        let title_col = mix_rgb([210, 232, 255], [255, 255, 255], 0.35 + 0.45 * pulse);
+        ui_text.draw_hdr(
+            "PLOUTO",
+            FontId::Head,
+            (32.0 * s).clamp(24.0 * d, 42.0 * d),
+            l.cx,
+            l.title_y,
+            AlignX::Center,
+            AlignY::Center,
+            title_col,
+            1.2,
+            true,
+        );
+        ui_text.draw(
+            "STELLAR SURVIVAL",
+            FontId::Bold,
+            (10.5 * s).clamp(9.0 * d, 13.0 * d),
+            l.cx,
+            l.title_y - 24.0 * s,
+            AlignX::Center,
+            AlignY::Center,
+            mix_rgb(ACCENT, TEXT, 0.4),
+            235,
+            true,
+        );
+
+        let diff_title = match difficulty {
+            "easy" => "Easy",
+            "hard" => "Hard",
+            _ => "Normal",
+        };
+        let fire_mode = if self.auto_fire {
+            "Auto-fire"
+        } else {
+            "Manual fire"
+        };
+        let card_y = safe.y + 42.0 * s;
+        let card_h = (64.0 * s).min(safe.h * 0.25);
+        let loadout_card = UiRect::new(
+            left_panel.x + 12.0 * s,
+            card_y,
+            left_panel.w - 24.0 * s,
+            card_h,
+        );
+        draw_panel(
+            ui_alpha,
+            loadout_card,
+            9.0 * s,
+            1.2 * d,
+            [11, 23, 39],
+            210,
+            self.skin.palette.glow,
+            95,
+            0.0,
+        );
+        let ship_x = loadout_card.x + 28.0 * s;
+        let ship_y = loadout_card.y + loadout_card.h * 0.5;
+        crate::render::player_art::draw_character_preview(
+            ui_alpha,
+            ui_add,
+            ship_x,
+            ship_y,
+            1.05 * s,
+            self.t,
+            true,
+            false,
+            &self.skin.palette,
+        );
+        let info_x = loadout_card.x + 56.0 * s;
+        let info_w = (loadout_card.x + loadout_card.w - info_x - 8.0 * s).max(40.0 * d);
+        ui_text.draw(
+            fonts.fit_text(FontId::Bold, 11.5 * d, self.skin.name, info_w),
+            FontId::Bold,
+            11.5 * d,
+            info_x,
+            ship_y + 11.0 * s,
+            AlignX::Left,
+            AlignY::Center,
+            TEXT,
+            250,
+            true,
+        );
+        ui_text.draw(
+            fonts.fit_text(
+                FontId::Regular,
+                10.0 * d,
+                &format!("{} · {}", self.arena, fire_mode),
+                info_w,
+            ),
+            FontId::Regular,
+            10.0 * d,
+            info_x,
+            ship_y - 9.0 * s,
+            AlignX::Left,
+            AlignY::Center,
+            MUTED,
+            235,
+            false,
+        );
+
+        let best_txt = if best_score > 0 {
+            format!("Best ({diff_title}): {}", format_score_commas(best_score))
+        } else {
+            format!("{diff_title} Mode · Tap Play")
+        };
+        ui_text.draw(
+            best_txt,
+            FontId::Bold,
+            10.5 * d,
+            l.cx,
+            safe.y + 22.0 * s,
+            AlignX::Center,
+            AlignY::Center,
+            if best_score > 0 { GOLD } else { MUTED },
+            235,
+            true,
+        );
+
+        // Right pane: Action grid (Play full-width, 2x2 secondary) + Daily badge + Mutators
+        let nav_icons = [
+            (IconId::NavPlay, [95, 185, 255]),
+            (IconId::NavDaily, [150, 150, 255]),
+            (IconId::NavHangar, [115, 185, 235]),
+            (IconId::NavSettings, [115, 165, 220]),
+            (IconId::NavGuide, [110, 170, 210]),
+        ];
+        for (i, b) in self.buttons.iter().take(5).enumerate() {
+            let rect = l.btn_rects[i];
+            let btn_px = if i == 0 { 14.5 * d } else { 12.0 * d };
+            draw_button(ui_alpha, ui_text, rect, b, btn_px, s);
+            if let Some(&(icon_id, tint)) = nav_icons.get(i) {
+                draw_icon(
+                    icon_id,
+                    rect.x + 19.0 * d,
+                    rect.y + rect.h * 0.5,
+                    if i == 0 { 9.0 * d } else { 7.8 * d },
+                    tint,
+                    1.0,
+                    self.t,
+                    reduce_motion,
+                    ui_alpha,
+                    ui_add,
+                );
+            }
+        }
+
+        let daily_def = mutator_by_id(daily_mut_id);
+        let daily_name = daily_def.map(|m| m.name).unwrap_or(daily_mut_id);
+        let daily_line = match daily_entry {
+            Some(entry) => format!(
+                "Daily {daily_date} · {daily_name} · Best {}",
+                format_score_commas(entry.score)
+            ),
+            None => format!("Daily {daily_date} · {daily_name} · No attempt today"),
+        };
+        ui_text.draw(
+            fonts.fit_text(FontId::Regular, 9.8 * d, &daily_line, right_w),
+            FontId::Regular,
+            9.8 * d,
+            right_x + right_w * 0.5,
+            l.mut_y + l.mut_rects[0].h + 12.0 * s,
+            AlignX::Center,
+            AlignY::Center,
+            [185, 208, 248],
+            230,
+            true,
+        );
+
+        let mult = combined_score_multiplier(selected_mutators);
+        let chip_px = (9.5 * s).clamp(8.5 * d, 11.0 * d);
+        for (i, m) in MUTATORS.iter().enumerate() {
+            let active = selected_mutators.iter().any(|id| id == m.id);
+            let hovered = self.hovered_mutator == Some(i) || self.focused_mutator == Some(i);
+            let chip_rect = l.mut_rects[i];
+            draw_chip(
+                ui_alpha,
+                ui_text,
+                chip_rect,
+                &fonts.fit_text(FontId::Bold, chip_px, m.name, chip_rect.w - 8.0 * d),
+                active,
+                hovered,
+                if active { GOLD } else { ACCENT },
+                chip_px,
+                s,
+                1.0,
+            );
+        }
+        if !selected_mutators.is_empty() {
+            ui_text.draw(
+                format!("Mutator score {}", format_score_mult(mult)),
+                FontId::Bold,
+                9.0 * d,
+                right_x + right_w * 0.5,
+                safe.y + 8.0 * d,
+                AlignX::Center,
+                AlignY::Center,
+                mix_rgb(GOLD, TEXT, 0.35),
+                235,
+                true,
+            );
         }
     }
 
@@ -417,6 +768,24 @@ impl MenuScreen {
         selected_mutators: &[String],
         reduce_motion: bool,
     ) {
+        if is_compact_phone(view_w, view_h) {
+            self.draw_phone(
+                ui_alpha,
+                ui_add,
+                ui_text,
+                fonts,
+                view_w,
+                view_h,
+                best_score,
+                difficulty,
+                daily_date,
+                daily_mut_id,
+                daily_entry,
+                selected_mutators,
+                reduce_motion,
+            );
+            return;
+        }
         let l = self.layout(view_w, view_h);
         let s = l.s;
         let w = view_w as f32;
@@ -1172,24 +1541,36 @@ fn cycle_touch_scale(current: f32) -> f32 {
     }
 }
 
-/// Exact rect test first (with a modest touch slop) so tightly stacked Android
-/// settings chips never steal taps from neighboring rows.
-fn chip_hit(rect: UiRect, x: f32, y: f32) -> bool {
-    if cfg!(target_os = "android") {
-        let slop = 3.0 * crate::ui::theme::ui_density();
-        x >= rect.x - slop
-            && x <= rect.x + rect.w + slop
-            && y >= rect.y - slop
-            && y <= rect.y + rect.h + slop
+fn cycle_touch_opacity(current: f32) -> f32 {
+    let base = if current.is_finite() { current } else { 0.8 };
+    if base + TOUCH_OPACITY_STEP * 0.5 < TOUCH_OPACITY_MAX {
+        ((base + TOUCH_OPACITY_STEP) * 100.0).round() / 100.0
     } else {
-        rect.contains(x, y)
+        TOUCH_OPACITY_MIN
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Gameplay,
+    Controls,
+    Display,
+    Audio,
+}
+
+const PHONE_SETTINGS_TABS: [(SettingsTab, &str); 4] = [
+    (SettingsTab::Gameplay, "Gameplay"),
+    (SettingsTab::Controls, "Controls"),
+    (SettingsTab::Display, "Display"),
+    (SettingsTab::Audio, "Audio"),
+];
 
 pub struct SettingsScreen {
     pub settings: UserSettings,
     pub enable_advanced_fx: bool,
     pub use_player_art: bool,
+    pub tab: SettingsTab,
     active_slider: Option<SliderId>,
     hovered_pos: [f32; 2],
     has_pointer: bool,
@@ -1210,6 +1591,7 @@ impl SettingsScreen {
             settings,
             enable_advanced_fx,
             use_player_art,
+            tab: SettingsTab::Gameplay,
             active_slider: None,
             hovered_pos: [0.0, 0.0],
             has_pointer: false,
@@ -1223,10 +1605,12 @@ impl SettingsScreen {
         if !self.settings.reduced_motion {
             self.t += dt;
         }
-        let l = self.layout(view_w, view_h);
-        let hov = self.has_pointer
-            && l.back_btn
-                .contains(self.hovered_pos[0], self.hovered_pos[1]);
+        let back_rect = if is_compact_phone(view_w, view_h) {
+            self.phone_layout(view_w, view_h).back_btn
+        } else {
+            self.layout(view_w, view_h).back_btn
+        };
+        let hov = self.has_pointer && back_rect.contains(self.hovered_pos[0], self.hovered_pos[1]);
         self.back_btn
             .update_hover(hov, dt, self.settings.reduced_motion);
     }
@@ -1284,6 +1668,9 @@ impl SettingsScreen {
     pub fn on_mouse_press(&mut self, x: f32, y: f32, view_w: u32, view_h: u32) -> SettingsAction {
         self.hovered_pos = [x, y];
         self.has_pointer = true;
+        if is_compact_phone(view_w, view_h) {
+            return self.on_phone_press(x, y, view_w, view_h);
+        }
         let l = self.layout(view_w, view_h);
 
         if l.back_btn.contains(x, y) {
@@ -1325,10 +1712,7 @@ impl SettingsScreen {
             (SliderId::ArenaMargin, l.arena_slider),
             (SliderId::MusicVolume, l.music_slider),
             (SliderId::SfxVolume, l.sfx_slider),
-        ]
-        .into_iter()
-        .filter(|(sid, _)| !cfg!(target_os = "android") || *sid == SliderId::ArenaMargin)
-        {
+        ] {
             let hit = UiRect::new(rect.x - 10.0, rect.y - 12.0, rect.w + 20.0, rect.h + 24.0);
             if hit.contains(x, y) {
                 self.active_slider = Some(sid);
@@ -1383,7 +1767,7 @@ impl SettingsScreen {
             };
         }
         if cfg!(target_os = "android") {
-            if chip_hit(l.btn_gamepad, x, y) {
+            if l.btn_gamepad.contains(x, y) {
                 self.settings.touch_stick_mode =
                     TouchStickMode::from_setting(&self.settings.touch_stick_mode)
                         .toggled()
@@ -1391,12 +1775,28 @@ impl SettingsScreen {
                         .to_string();
                 return Self::settings_changed(false);
             }
-            if chip_hit(l.btn_vibration, x, y) {
+            if l.btn_vibration.contains(x, y) {
                 self.settings.touch_deadzone = cycle_touch_deadzone(self.settings.touch_deadzone);
                 return Self::settings_changed(false);
             }
-            if chip_hit(l.btn_deadzone, x, y) {
+            if l.btn_deadzone.contains(x, y) {
                 self.settings.touch_scale = cycle_touch_scale(self.settings.touch_scale);
+                return Self::settings_changed(false);
+            }
+            if l.btn_touch_hand.contains(x, y) {
+                self.settings.touch_handedness =
+                    TouchHandedness::from_setting(&self.settings.touch_handedness)
+                        .toggled()
+                        .as_str()
+                        .to_string();
+                return Self::settings_changed(false);
+            }
+            if l.btn_touch_opacity.contains(x, y) {
+                self.settings.touch_opacity = cycle_touch_opacity(self.settings.touch_opacity);
+                return Self::settings_changed(false);
+            }
+            if l.btn_touch_haptics.contains(x, y) {
+                self.settings.touch_haptics = !self.settings.touch_haptics;
                 return Self::settings_changed(false);
             }
         } else {
@@ -1651,11 +2051,20 @@ impl SettingsScreen {
         view_w: u32,
         view_h: u32,
     ) -> SettingsAction {
-        let l = self.layout(view_w, view_h);
-        let rect = match sid {
-            SliderId::ArenaMargin => l.arena_slider,
-            SliderId::MusicVolume => l.music_slider,
-            SliderId::SfxVolume => l.sfx_slider,
+        let rect = if is_compact_phone(view_w, view_h) {
+            let p = self.phone_layout(view_w, view_h);
+            match sid {
+                SliderId::ArenaMargin => p.arena_slider,
+                SliderId::MusicVolume => p.music_slider,
+                SliderId::SfxVolume => p.sfx_slider,
+            }
+        } else {
+            let l = self.layout(view_w, view_h);
+            match sid {
+                SliderId::ArenaMargin => l.arena_slider,
+                SliderId::MusicVolume => l.music_slider,
+                SliderId::SfxVolume => l.sfx_slider,
+            }
         };
         let t = ((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
         match sid {
@@ -1679,16 +2088,17 @@ impl SettingsScreen {
     }
 
     fn layout(&self, view_w: u32, view_h: u32) -> SettingsLayout {
-        let w = view_w as f32;
-        let h = view_h as f32;
+        let safe = ui_safe_rect(view_w, view_h);
+        let w = safe.w;
+        let h = safe.h;
         let s = ui_scale_cap(ui_scale(view_w, view_h), 1.30)
             .min(h / 600.0)
             .min(w / 780.0);
-        let cx = w * 0.5;
+        let cx = safe.x + w * 0.5;
         let panel_w = (w * 0.94).min(1040.0 * s);
         let panel_h = (h - 32.0 * s).min(640.0 * s);
         let panel_x = cx - panel_w * 0.5;
-        let panel_y = (h - panel_h) * 0.5;
+        let panel_y = safe.y + (h - panel_h) * 0.5;
         let panel = UiRect::new(panel_x, panel_y, panel_w, panel_h);
 
         let pad = 24.0 * s;
@@ -1756,7 +2166,7 @@ impl SettingsScreen {
         let btn_auto = UiRect::new(left_x, y3 - chip_offset, half_w, chip_h);
         let btn_pod = UiRect::new(left_x + half_w + chip_gap, y3 - chip_offset, half_w, chip_h);
 
-        // Left col, row 4: controller options (Gamepad / Vibration / Stick Deadzone)
+        // Left col, row 4 (+ row 5 on Android tablets): controller / touch options
         let y4 = y3 - row_step;
         let pad_w = (col_w - 2.0 * chip_gap) / 3.0;
         let btn_gamepad = UiRect::new(left_x, y4 - chip_offset, pad_w, chip_h);
@@ -1767,6 +2177,16 @@ impl SettingsScreen {
             pad_w,
             chip_h,
         );
+        let y5 = y4 - chip_h - 10.0 * s;
+        let btn_touch_hand = UiRect::new(left_x, y5 - chip_offset, pad_w, chip_h);
+        let btn_touch_opacity =
+            UiRect::new(left_x + pad_w + chip_gap, y5 - chip_offset, pad_w, chip_h);
+        let btn_touch_haptics = UiRect::new(
+            left_x + 2.0 * (pad_w + chip_gap),
+            y5 - chip_offset,
+            pad_w,
+            chip_h,
+        );
 
         // Right col: Arena Slider, Music Slider, SFX Slider, Visual/FX row, Accessibility row
         let slider_h = 10.0 * s;
@@ -1774,12 +2194,7 @@ impl SettingsScreen {
         let music_slider = UiRect::new(right_x, top_y - 98.0 * s, col_w, slider_h);
         let sfx_slider = UiRect::new(right_x, top_y - 168.0 * s, col_w, slider_h);
 
-        let r_fx_y = top_y
-            - if cfg!(target_os = "android") {
-                row_step
-            } else {
-                246.0 * s
-            };
+        let r_fx_y = top_y - 246.0 * s;
         let btn_shake = UiRect::new(right_x, r_fx_y - chip_offset, half_w, chip_h);
         let btn_fx = UiRect::new(
             right_x + half_w + chip_gap,
@@ -1828,6 +2243,9 @@ impl SettingsScreen {
             btn_gamepad,
             btn_vibration,
             btn_deadzone,
+            btn_touch_hand,
+            btn_touch_opacity,
+            btn_touch_haptics,
             arena_slider,
             music_slider,
             sfx_slider,
@@ -1840,6 +2258,694 @@ impl SettingsScreen {
         }
     }
 
+    fn phone_layout(&self, view_w: u32, view_h: u32) -> PhoneSettingsLayout {
+        let safe = ui_safe_rect(view_w, view_h);
+        let d = ui_density();
+        let hs = ((safe.h / d) / 360.0).clamp(0.80, 1.12) * d;
+        let panel = UiRect::new(
+            safe.x + 2.0 * d,
+            safe.y + 4.0 * d,
+            (safe.w - 4.0 * d).max(200.0 * d),
+            (safe.h - 8.0 * d).max(180.0 * d),
+        );
+        let pad = 12.0 * hs;
+        let header_h = 44.0 * hs;
+        let header_y = panel.y + panel.h - header_h;
+        let back_btn = UiRect::new(
+            panel.x + pad,
+            header_y + (header_h - 36.0 * hs) * 0.5,
+            88.0 * hs,
+            36.0 * hs,
+        );
+
+        let content_top = header_y - 8.0 * hs;
+        let content_bottom = panel.y + pad;
+        let content_h = (content_top - content_bottom).max(120.0 * d);
+        let tab_w = (116.0 * hs).min(panel.w * 0.28);
+        let tab_gap = 7.0 * hs;
+        let tab_h = ((content_h - tab_gap * 3.0) / 4.0).clamp(32.0 * d, 52.0 * d);
+        let tab_x = panel.x + pad;
+        let tabs: [UiRect; 4] = std::array::from_fn(|i| {
+            UiRect::new(
+                tab_x,
+                content_top - (i as f32 + 1.0) * tab_h - i as f32 * tab_gap,
+                tab_w,
+                tab_h,
+            )
+        });
+
+        let body_x = tab_x + tab_w + 14.0 * hs;
+        let body_w = (panel.x + panel.w - pad - body_x).max(160.0 * d);
+        let gap = 7.0 * hs;
+        let row_h = ((content_h - 22.0 * hs) / 4.0).clamp(36.0 * d, 56.0 * d);
+        let chip_h = (row_h * 0.64).clamp(28.0 * d, 38.0 * d);
+        let row_y = |idx: usize| content_top - (idx as f32) * row_h - 20.0 * hs - chip_h;
+
+        let make_row = |idx: usize, count: usize| -> Vec<UiRect> {
+            let y = row_y(idx);
+            let w = (body_w - gap * (count.saturating_sub(1) as f32)) / count.max(1) as f32;
+            (0..count)
+                .map(|i| UiRect::new(body_x + i as f32 * (w + gap), y, w, chip_h))
+                .collect()
+        };
+
+        let diff_btns = make_row(0, 3);
+        let map_btns = make_row(1, 4);
+        let gameplay_toggles = make_row(2, 2);
+        let slider_h = 12.0 * hs;
+        let arena_slider = UiRect::new(
+            body_x,
+            row_y(3) + (chip_h - slider_h) * 0.5,
+            body_w,
+            slider_h,
+        );
+
+        let controls_row0 = make_row(0, 2);
+        let controls_row1 = make_row(1, 2);
+        let controls_row2 = make_row(2, 2);
+
+        let display_row0 = make_row(0, 2);
+        let display_row1 = make_row(1, 3);
+
+        let music_slider = UiRect::new(
+            body_x,
+            row_y(0) + (chip_h - slider_h) * 0.5,
+            body_w,
+            slider_h,
+        );
+        let sfx_slider = UiRect::new(
+            body_x,
+            row_y(1) + (chip_h - slider_h) * 0.5,
+            body_w,
+            slider_h,
+        );
+
+        PhoneSettingsLayout {
+            s: hs,
+            d,
+            panel,
+            header_y,
+            header_h,
+            back_btn,
+            tabs,
+            body_x,
+            diff_btns,
+            map_btns,
+            btn_auto: gameplay_toggles[0],
+            btn_pod: gameplay_toggles[1],
+            arena_slider,
+            btn_stick_mode: controls_row0[0],
+            btn_handedness: controls_row0[1],
+            btn_deadzone: controls_row1[0],
+            btn_haptics: controls_row1[1],
+            btn_scale: controls_row2[0],
+            btn_opacity: controls_row2[1],
+            btn_shake: display_row0[0],
+            btn_fx: display_row0[1],
+            btn_motion: display_row1[0],
+            btn_colorblind: display_row1[1],
+            btn_contrast: display_row1[2],
+            music_slider,
+            sfx_slider,
+            content_top,
+            row_h,
+        }
+    }
+
+    fn on_phone_press(&mut self, x: f32, y: f32, view_w: u32, view_h: u32) -> SettingsAction {
+        let p = self.phone_layout(view_w, view_h);
+        if p.back_btn.contains(x, y) {
+            self.active_slider = None;
+            return SettingsAction::Back;
+        }
+        for (i, (tab, _)) in PHONE_SETTINGS_TABS.iter().enumerate() {
+            if p.tabs[i].contains(x, y) {
+                self.tab = *tab;
+                self.active_slider = None;
+                return SettingsAction::None;
+            }
+        }
+        match self.tab {
+            SettingsTab::Gameplay => {
+                for (i, (id, _)) in DIFFICULTIES.iter().enumerate() {
+                    if p.diff_btns[i].contains(x, y) {
+                        self.settings.difficulty = (*id).to_string();
+                        return Self::settings_changed(false);
+                    }
+                }
+                for (i, (id, _)) in MAP_TYPES.iter().enumerate() {
+                    if p.map_btns[i].contains(x, y) {
+                        self.settings.map_type = (*id).to_string();
+                        return Self::settings_changed(false);
+                    }
+                }
+                if p.btn_auto.contains(x, y) {
+                    self.settings.auto_shoot = !self.settings.auto_shoot;
+                    return Self::settings_changed(false);
+                }
+                if p.btn_pod.contains(x, y) {
+                    self.use_player_art = !self.use_player_art;
+                    return Self::settings_changed(false);
+                }
+                let hit = UiRect::new(
+                    p.arena_slider.x - 10.0 * p.d,
+                    p.arena_slider.y - 16.0 * p.d,
+                    p.arena_slider.w + 20.0 * p.d,
+                    p.arena_slider.h + 32.0 * p.d,
+                );
+                if hit.contains(x, y) {
+                    self.active_slider = Some(SliderId::ArenaMargin);
+                    return self.set_slider_from_x(SliderId::ArenaMargin, x, view_w, view_h);
+                }
+            }
+            SettingsTab::Controls => {
+                if p.btn_stick_mode.contains(x, y) {
+                    self.settings.touch_stick_mode =
+                        TouchStickMode::from_setting(&self.settings.touch_stick_mode)
+                            .toggled()
+                            .as_str()
+                            .to_string();
+                    return Self::settings_changed(false);
+                }
+                if p.btn_handedness.contains(x, y) {
+                    self.settings.touch_handedness =
+                        TouchHandedness::from_setting(&self.settings.touch_handedness)
+                            .toggled()
+                            .as_str()
+                            .to_string();
+                    return Self::settings_changed(false);
+                }
+                if p.btn_deadzone.contains(x, y) {
+                    self.settings.touch_deadzone =
+                        cycle_touch_deadzone(self.settings.touch_deadzone);
+                    return Self::settings_changed(false);
+                }
+                if p.btn_haptics.contains(x, y) {
+                    self.settings.touch_haptics = !self.settings.touch_haptics;
+                    return Self::settings_changed(false);
+                }
+                if p.btn_scale.contains(x, y) {
+                    self.settings.touch_scale = cycle_touch_scale(self.settings.touch_scale);
+                    return Self::settings_changed(false);
+                }
+                if p.btn_opacity.contains(x, y) {
+                    self.settings.touch_opacity = cycle_touch_opacity(self.settings.touch_opacity);
+                    return Self::settings_changed(false);
+                }
+            }
+            SettingsTab::Display => {
+                if p.btn_shake.contains(x, y) {
+                    self.settings.shake_level = match self.settings.shake_level.as_str() {
+                        "full" => "reduced",
+                        "reduced" => "off",
+                        _ => "full",
+                    }
+                    .to_string();
+                    return Self::settings_changed(false);
+                }
+                if p.btn_fx.contains(x, y) {
+                    self.enable_advanced_fx = !self.enable_advanced_fx;
+                    return Self::settings_changed(false);
+                }
+                if p.btn_motion.contains(x, y) {
+                    self.settings.reduced_motion = !self.settings.reduced_motion;
+                    return Self::settings_changed(false);
+                }
+                if p.btn_colorblind.contains(x, y) {
+                    self.settings.colorblind_palette = !self.settings.colorblind_palette;
+                    return Self::settings_changed(false);
+                }
+                if p.btn_contrast.contains(x, y) {
+                    self.settings.high_contrast_hud = !self.settings.high_contrast_hud;
+                    return Self::settings_changed(false);
+                }
+            }
+            SettingsTab::Audio => {
+                for (sid, rect) in [
+                    (SliderId::MusicVolume, p.music_slider),
+                    (SliderId::SfxVolume, p.sfx_slider),
+                ] {
+                    let hit = UiRect::new(
+                        rect.x - 10.0 * p.d,
+                        rect.y - 16.0 * p.d,
+                        rect.w + 20.0 * p.d,
+                        rect.h + 32.0 * p.d,
+                    );
+                    if hit.contains(x, y) {
+                        self.active_slider = Some(sid);
+                        return self.set_slider_from_x(sid, x, view_w, view_h);
+                    }
+                }
+            }
+        }
+        SettingsAction::None
+    }
+
+    fn draw_phone(
+        &self,
+        ui_alpha: &mut SdfBatch,
+        ui_add: &mut SdfBatch,
+        ui_text: &mut TextBatch,
+        view_w: u32,
+        view_h: u32,
+    ) {
+        let p = self.phone_layout(view_w, view_h);
+        let s = p.s;
+        let d = p.d;
+        let [mx, my] = self.hovered_pos;
+        ui_alpha.panel(
+            0.0,
+            0.0,
+            view_w as f32,
+            view_h as f32,
+            0.0,
+            linear_rgba(BACKGROUND, 195, 1.0),
+        );
+        draw_panel(
+            ui_alpha,
+            p.panel,
+            12.0 * s,
+            1.4 * d,
+            PANEL,
+            238,
+            ACCENT,
+            95,
+            5.0 * s,
+        );
+
+        let mut back = self.back_btn.clone();
+        back.label = "Back".to_string();
+        draw_button(ui_alpha, ui_text, p.back_btn, &back, 11.5 * d, s);
+        draw_icon(
+            IconId::NavBack,
+            p.back_btn.x + 15.0 * s,
+            p.back_btn.y + p.back_btn.h * 0.5,
+            7.0 * s,
+            ACCENT,
+            1.0,
+            self.t,
+            self.settings.reduced_motion,
+            ui_alpha,
+            ui_add,
+        );
+        let head_y = p.header_y + p.header_h * 0.5;
+        ui_text.draw_hdr(
+            "SETTINGS",
+            FontId::Head,
+            18.0 * d,
+            p.back_btn.x + p.back_btn.w + 14.0 * s,
+            head_y,
+            AlignX::Left,
+            AlignY::Center,
+            TEXT,
+            1.0,
+            true,
+        );
+        ui_text.draw(
+            format!(
+                "v{} · Rules {}",
+                env!("CARGO_PKG_VERSION"),
+                crate::sim::replay::SIMULATION_RULES_VERSION
+            ),
+            FontId::Regular,
+            9.5 * d,
+            p.panel.x + p.panel.w - 14.0 * s,
+            head_y,
+            AlignX::Right,
+            AlignY::Center,
+            MUTED,
+            225,
+            false,
+        );
+        ui_alpha.line(
+            p.panel.x + 10.0 * s,
+            p.header_y,
+            p.panel.x + p.panel.w - 10.0 * s,
+            p.header_y,
+            d,
+            linear_rgba(ACCENT, 60, 1.0),
+        );
+
+        // Left tab rail
+        let tab_px = 10.8 * d;
+        for (i, (tab, label)) in PHONE_SETTINGS_TABS.iter().enumerate() {
+            draw_chip(
+                ui_alpha,
+                ui_text,
+                p.tabs[i],
+                label,
+                self.tab == *tab,
+                self.has_pointer && p.tabs[i].contains(mx, my),
+                ACCENT,
+                tab_px,
+                s,
+                1.0,
+            );
+        }
+        let divider_x = p.body_x - 7.0 * s;
+        ui_alpha.line(
+            divider_x,
+            p.panel.y + 10.0 * s,
+            divider_x,
+            p.header_y - 6.0 * s,
+            d,
+            linear_rgba(ACCENT, 55, 1.0),
+        );
+
+        let sec_px = 11.2 * d;
+        let chip_px = 10.0 * d;
+        let draw_sec = |txt: &mut TextBatch, idx: usize, title: &str| {
+            txt.draw(
+                title,
+                FontId::Bold,
+                sec_px,
+                p.body_x,
+                p.content_top - (idx as f32) * p.row_h - 10.0 * hs_fallback(p.s),
+                AlignX::Left,
+                AlignY::Center,
+                TEXT,
+                250,
+                true,
+            );
+        };
+
+        match self.tab {
+            SettingsTab::Gameplay => {
+                draw_sec(ui_text, 0, "Difficulty");
+                for (i, (id, label)) in DIFFICULTIES.iter().enumerate() {
+                    let active = self.settings.difficulty == *id;
+                    let col = if *id == "hard" {
+                        [225, 95, 110]
+                    } else if *id == "easy" {
+                        SUCCESS
+                    } else {
+                        ACCENT
+                    };
+                    draw_chip(
+                        ui_alpha,
+                        ui_text,
+                        p.diff_btns[i],
+                        label,
+                        active,
+                        self.has_pointer && p.diff_btns[i].contains(mx, my),
+                        col,
+                        chip_px,
+                        s,
+                        1.0,
+                    );
+                }
+                draw_sec(ui_text, 1, "Arena Shape");
+                for (i, (id, label)) in MAP_TYPES.iter().enumerate() {
+                    draw_chip(
+                        ui_alpha,
+                        ui_text,
+                        p.map_btns[i],
+                        label,
+                        self.settings.map_type == *id,
+                        self.has_pointer && p.map_btns[i].contains(mx, my),
+                        ACCENT,
+                        chip_px,
+                        s,
+                        1.0,
+                    );
+                }
+                draw_sec(ui_text, 2, "Gameplay & Style");
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    p.btn_auto,
+                    if self.settings.auto_shoot {
+                        "Auto-Fire: ON"
+                    } else {
+                        "Auto-Fire: OFF"
+                    },
+                    self.settings.auto_shoot,
+                    self.has_pointer && p.btn_auto.contains(mx, my),
+                    SUCCESS,
+                    chip_px,
+                    s,
+                    1.0,
+                );
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    p.btn_pod,
+                    if self.use_player_art {
+                        "Visual: Pod Rig"
+                    } else {
+                        "Visual: Classic"
+                    },
+                    self.use_player_art,
+                    self.has_pointer && p.btn_pod.contains(mx, my),
+                    ACCENT,
+                    chip_px,
+                    s,
+                    1.0,
+                );
+                let arena_pct = (self.settings.arena_margin * 100.0).round() as i32;
+                draw_sec(ui_text, 3, &format!("Arena Scale: {arena_pct}%"));
+                let arena_frac = ((self.settings.arena_margin - ARENA_MARGIN_MIN)
+                    / (ARENA_MARGIN_MAX - ARENA_MARGIN_MIN))
+                    .clamp(0.0, 1.0);
+                draw_slider(
+                    ui_alpha,
+                    p.arena_slider,
+                    arena_frac,
+                    ACCENT,
+                    self.has_pointer && p.arena_slider.contains(mx, my),
+                    self.active_slider == Some(SliderId::ArenaMargin),
+                    false,
+                    s,
+                );
+            }
+            SettingsTab::Controls => {
+                let mode = TouchStickMode::from_setting(&self.settings.touch_stick_mode);
+                let hand = TouchHandedness::from_setting(&self.settings.touch_handedness);
+                let dz_pct = (self.settings.touch_deadzone * 100.0).round() as i32;
+                let size_pct = (self.settings.touch_scale * 100.0).round() as i32;
+                let opacity_pct = (self.settings.touch_opacity * 100.0).round() as i32;
+
+                draw_sec(ui_text, 0, "Stick Mode & Layout");
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    p.btn_stick_mode,
+                    &format!("Stick: {}", mode.label()),
+                    mode == TouchStickMode::Dynamic,
+                    self.has_pointer && p.btn_stick_mode.contains(mx, my),
+                    ACCENT,
+                    chip_px,
+                    s,
+                    1.0,
+                );
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    p.btn_handedness,
+                    hand.label(),
+                    hand == TouchHandedness::Left,
+                    self.has_pointer && p.btn_handedness.contains(mx, my),
+                    ACCENT,
+                    chip_px,
+                    s,
+                    1.0,
+                );
+
+                draw_sec(ui_text, 1, "Precision & Haptics");
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    p.btn_deadzone,
+                    &format!("Deadzone: {dz_pct}%"),
+                    false,
+                    self.has_pointer && p.btn_deadzone.contains(mx, my),
+                    GOLD,
+                    chip_px,
+                    s,
+                    1.0,
+                );
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    p.btn_haptics,
+                    if self.settings.touch_haptics {
+                        "Haptics: ON"
+                    } else {
+                        "Haptics: OFF"
+                    },
+                    self.settings.touch_haptics,
+                    self.has_pointer && p.btn_haptics.contains(mx, my),
+                    SUCCESS,
+                    chip_px,
+                    s,
+                    1.0,
+                );
+
+                draw_sec(ui_text, 2, "Size & Opacity");
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    p.btn_scale,
+                    &format!("Control Size: {size_pct}%"),
+                    false,
+                    self.has_pointer && p.btn_scale.contains(mx, my),
+                    SUCCESS,
+                    chip_px,
+                    s,
+                    1.0,
+                );
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    p.btn_opacity,
+                    &format!("Opacity: {opacity_pct}%"),
+                    false,
+                    self.has_pointer && p.btn_opacity.contains(mx, my),
+                    GOLD,
+                    chip_px,
+                    s,
+                    1.0,
+                );
+
+                ui_text.draw(
+                    "Dynamic follows thumb past rim · Left-Handed mirrors sticks & actions",
+                    FontId::Regular,
+                    9.2 * d,
+                    p.body_x,
+                    p.panel.y + 20.0 * s,
+                    AlignX::Left,
+                    AlignY::Center,
+                    MUTED,
+                    225,
+                    false,
+                );
+            }
+            SettingsTab::Display => {
+                draw_sec(ui_text, 0, "Feedback & Effects");
+                let shake_lbl = match self.settings.shake_level.as_str() {
+                    "reduced" => "Shake: Reduced",
+                    "off" => "Shake: Off",
+                    _ => "Shake: Full",
+                };
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    p.btn_shake,
+                    shake_lbl,
+                    self.settings.shake_level == "full",
+                    self.has_pointer && p.btn_shake.contains(mx, my),
+                    ACCENT,
+                    chip_px,
+                    s,
+                    1.0,
+                );
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    p.btn_fx,
+                    if self.enable_advanced_fx {
+                        "Advanced FX: ON"
+                    } else {
+                        "Advanced FX: OFF"
+                    },
+                    self.enable_advanced_fx,
+                    self.has_pointer && p.btn_fx.contains(mx, my),
+                    SUCCESS,
+                    chip_px,
+                    s,
+                    1.0,
+                );
+                draw_sec(ui_text, 1, "Accessibility");
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    p.btn_motion,
+                    if self.settings.reduced_motion {
+                        "Motion: Low"
+                    } else {
+                        "Motion: Full"
+                    },
+                    self.settings.reduced_motion,
+                    self.has_pointer && p.btn_motion.contains(mx, my),
+                    GOLD,
+                    chip_px,
+                    s,
+                    1.0,
+                );
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    p.btn_colorblind,
+                    if self.settings.colorblind_palette {
+                        "Colorblind: ON"
+                    } else {
+                        "Colorblind: OFF"
+                    },
+                    self.settings.colorblind_palette,
+                    self.has_pointer && p.btn_colorblind.contains(mx, my),
+                    GOLD,
+                    chip_px,
+                    s,
+                    1.0,
+                );
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    p.btn_contrast,
+                    if self.settings.high_contrast_hud {
+                        "HUD Plate: ON"
+                    } else {
+                        "HUD Plate: OFF"
+                    },
+                    self.settings.high_contrast_hud,
+                    self.has_pointer && p.btn_contrast.contains(mx, my),
+                    GOLD,
+                    chip_px,
+                    s,
+                    1.0,
+                );
+            }
+            SettingsTab::Audio => {
+                let mus_pct = (self.settings.music_volume * 100.0).round() as i32;
+                let sfx_pct = (self.settings.sfx_volume * 100.0).round() as i32;
+                draw_sec(ui_text, 0, &format!("Music Volume: {mus_pct}%"));
+                draw_slider(
+                    ui_alpha,
+                    p.music_slider,
+                    self.settings.music_volume,
+                    ACCENT,
+                    self.has_pointer && p.music_slider.contains(mx, my),
+                    self.active_slider == Some(SliderId::MusicVolume),
+                    false,
+                    s,
+                );
+                draw_sec(ui_text, 1, &format!("SFX Volume: {sfx_pct}%"));
+                draw_slider(
+                    ui_alpha,
+                    p.sfx_slider,
+                    self.settings.sfx_volume,
+                    ACCENT,
+                    self.has_pointer && p.sfx_slider.contains(mx, my),
+                    self.active_slider == Some(SliderId::SfxVolume),
+                    false,
+                    s,
+                );
+                ui_text.draw(
+                    "Audio pauses automatically when PLOUTO goes to the background",
+                    FontId::Regular,
+                    9.2 * d,
+                    p.body_x,
+                    p.panel.y + 20.0 * s,
+                    AlignX::Left,
+                    AlignY::Center,
+                    MUTED,
+                    225,
+                    false,
+                );
+            }
+        }
+    }
+
     pub fn draw(
         &self,
         ui_alpha: &mut SdfBatch,
@@ -1848,6 +2954,10 @@ impl SettingsScreen {
         view_w: u32,
         view_h: u32,
     ) {
+        if is_compact_phone(view_w, view_h) {
+            self.draw_phone(ui_alpha, ui_add, ui_text, view_w, view_h);
+            return;
+        }
         let l = self.layout(view_w, view_h);
         let s = l.s;
         let w = view_w as f32;
@@ -2140,6 +3250,48 @@ impl SettingsScreen {
                 s,
                 1.0,
             );
+            let hand = TouchHandedness::from_setting(&self.settings.touch_handedness);
+            let op_pct = (self.settings.touch_opacity * 100.0).round() as i32;
+            draw_chip(
+                ui_alpha,
+                ui_text,
+                l.btn_touch_hand,
+                hand.label(),
+                hand == TouchHandedness::Left,
+                self.has_pointer && l.btn_touch_hand.contains(mx, my),
+                ACCENT,
+                chip_px,
+                s,
+                1.0,
+            );
+            draw_chip(
+                ui_alpha,
+                ui_text,
+                l.btn_touch_opacity,
+                &format!("Opacity: {op_pct}%"),
+                false,
+                self.has_pointer && l.btn_touch_opacity.contains(mx, my),
+                GOLD,
+                chip_px,
+                s,
+                1.0,
+            );
+            draw_chip(
+                ui_alpha,
+                ui_text,
+                l.btn_touch_haptics,
+                if self.settings.touch_haptics {
+                    "Haptics: ON"
+                } else {
+                    "Haptics: OFF"
+                },
+                self.settings.touch_haptics,
+                self.has_pointer && l.btn_touch_haptics.contains(mx, my),
+                SUCCESS,
+                chip_px,
+                s,
+                1.0,
+            );
         } else {
             draw_sec(ui_text, l.left_x, l.y4 - 6.0 * s, "Controller", "");
             draw_chip(
@@ -2212,7 +3364,7 @@ impl SettingsScreen {
             s,
         );
 
-        if !cfg!(target_os = "android") {
+        {
             let mus_pct = (self.settings.music_volume * 100.0).round() as i32;
             draw_sec(
                 ui_text,
@@ -2404,6 +3556,42 @@ impl SettingsScreen {
     }
 }
 
+#[inline]
+fn hs_fallback(s: f32) -> f32 {
+    s
+}
+
+struct PhoneSettingsLayout {
+    s: f32,
+    d: f32,
+    panel: UiRect,
+    header_y: f32,
+    header_h: f32,
+    back_btn: UiRect,
+    tabs: [UiRect; 4],
+    body_x: f32,
+    content_top: f32,
+    row_h: f32,
+    diff_btns: Vec<UiRect>,
+    map_btns: Vec<UiRect>,
+    btn_auto: UiRect,
+    btn_pod: UiRect,
+    arena_slider: UiRect,
+    btn_stick_mode: UiRect,
+    btn_handedness: UiRect,
+    btn_deadzone: UiRect,
+    btn_haptics: UiRect,
+    btn_scale: UiRect,
+    btn_opacity: UiRect,
+    btn_shake: UiRect,
+    btn_fx: UiRect,
+    btn_motion: UiRect,
+    btn_colorblind: UiRect,
+    btn_contrast: UiRect,
+    music_slider: UiRect,
+    sfx_slider: UiRect,
+}
+
 struct SettingsLayout {
     s: f32,
     panel: UiRect,
@@ -2424,6 +3612,9 @@ struct SettingsLayout {
     btn_gamepad: UiRect,
     btn_vibration: UiRect,
     btn_deadzone: UiRect,
+    btn_touch_hand: UiRect,
+    btn_touch_opacity: UiRect,
+    btn_touch_haptics: UiRect,
     arena_slider: UiRect,
     music_slider: UiRect,
     sfx_slider: UiRect,
@@ -3176,28 +4367,33 @@ impl GuideScreen {
     }
 
     fn layout(&self, view_w: u32, view_h: u32) -> GuideLayout {
-        let w = view_w as f32;
-        let h = view_h as f32;
-        let s = ui_scale_cap(ui_scale(view_w, view_h), 1.25);
-        let cx = w * 0.5;
+        let safe = ui_safe_rect(view_w, view_h);
+        let w = safe.w;
+        let h = safe.h;
+        let s = ui_scale_cap(ui_scale(view_w, view_h), 1.25)
+            .min(h / 430.0)
+            .min(w / 620.0);
+        let cx = safe.x + w * 0.5;
         let panel_w = (w * 0.94).min(1220.0 * s);
-        let panel_h = (h * 0.84).min(760.0 * s).max(260.0);
+        let panel_h = (h * 0.88).min(760.0 * s).max(200.0);
         let panel_x = cx - panel_w * 0.5;
-        let panel_y = (20.0 * s).max((h - panel_h) * 0.5 - 24.0 * s);
+        let panel_y = (safe.y + 12.0 * s).max(safe.y + (h - panel_h) * 0.5);
         let panel = UiRect::new(panel_x, panel_y, panel_w, panel_h);
 
-        let top_y = panel_y + panel_h - 82.0 * s;
-        let tab_w = 136.0 * s;
-        let tab_h = 46.0 * s;
-        let tab_gap = 10.0 * s;
-        let tx = panel_x + 24.0 * s;
+        let top_y = panel_y + panel_h - 68.0 * s;
+        let pad = 20.0 * s;
+        let tab_gap = 8.0 * s;
+        let tab_h = 44.0 * s;
+        let back_w = (150.0 * s).min(panel_w * 0.24);
+        let avail_tabs = (panel_w - pad * 2.0 - back_w - tab_gap * 4.0).max(160.0 * s);
+        let tab_w = (136.0 * s).min(avail_tabs / 4.0);
+        let tx = panel_x + pad;
         let btn_enemies = UiRect::new(tx, top_y, tab_w, tab_h);
         let btn_powerups = UiRect::new(tx + (tab_w + tab_gap), top_y, tab_w, tab_h);
         let btn_basics = UiRect::new(tx + 2.0 * (tab_w + tab_gap), top_y, tab_w, tab_h);
         let btn_systems = UiRect::new(tx + 3.0 * (tab_w + tab_gap), top_y, tab_w, tab_h);
 
-        let back_w = 170.0 * s;
-        let btn_back = UiRect::new(panel_x + panel_w - back_w - 24.0 * s, top_y, back_w, tab_h);
+        let btn_back = UiRect::new(panel_x + panel_w - back_w - pad, top_y, back_w, tab_h);
 
         let row_top = top_y - 22.0 * s;
         let row_h = 86.0 * s;
@@ -3682,10 +4878,11 @@ impl PauseScreen {
     }
 
     fn rects(view_w: u32, view_h: u32) -> (UiRect, UiRect, f32) {
-        let s = ui_scale(view_w, view_h);
-        let cx = (view_w as f32) * 0.5;
-        let cy = (view_h as f32) * 0.48;
-        let bw = 220.0 * s;
+        let safe = ui_safe_rect(view_w, view_h);
+        let s = ui_scale(view_w, view_h).min(safe.h / 280.0);
+        let cx = safe.x + safe.w * 0.5;
+        let cy = safe.y + safe.h * 0.48;
+        let bw = (220.0 * s).min(safe.w * 0.72);
         let bh = 46.0 * s;
         let r_res = UiRect::new(cx - bw * 0.5, cy + 12.0 * s, bw, bh);
         let r_quit = UiRect::new(cx - bw * 0.5, cy - 48.0 * s, bw, bh);
@@ -3706,10 +4903,10 @@ impl PauseScreen {
         let h = view_h as f32;
         ui_alpha.panel(0.0, 0.0, w, h, 0.0, linear_rgba([4, 8, 16], 188, 1.0));
 
-        let panel_w = 340.0 * s;
+        let panel_w = (340.0 * s).min(w - 20.0 * s);
         let panel_h = 220.0 * s;
         let p = UiRect::new(
-            w * 0.5 - panel_w * 0.5,
+            r_res.x + r_res.w * 0.5 - panel_w * 0.5,
             r_quit.y - 26.0 * s,
             panel_w,
             panel_h,
@@ -4015,10 +5212,11 @@ impl GameOverScreen {
     }
 
     fn btn_rects(view_w: u32, view_h: u32) -> (UiRect, UiRect, f32) {
-        let s = ui_scale(view_w, view_h).min(view_h as f32 / 460.0);
-        let cx = (view_w as f32) * 0.5;
-        let cy = (view_h as f32) * 0.5 - 125.0 * s;
-        let bw = 180.0 * s;
+        let safe = ui_safe_rect(view_w, view_h);
+        let s = ui_scale(view_w, view_h).min(safe.h / 460.0);
+        let cx = safe.x + safe.w * 0.5;
+        let cy = safe.y + safe.h * 0.5 - 125.0 * s;
+        let bw = (180.0 * s).min(safe.w * 0.42);
         let bh = 46.0 * s;
         let gap = 20.0 * s;
         let r_retry = UiRect::new(cx - bw - gap * 0.5, cy, bw, bh);

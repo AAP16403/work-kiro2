@@ -9,6 +9,9 @@ use crate::sim::achievements::{
     progress_of, shown_description, shown_name, AchCategory, AchCondition, AchTotals,
     AchievementDef, RunStats, ACHIEVEMENTS,
 };
+use crate::sim::archetypes::{
+    get_archetype, normalize_archetype_id, ARCHETYPES, DEFAULT_ARCHETYPE_ID,
+};
 use crate::sim::skins::{get_skin, unlock_hint, UnlockRule, DEFAULT_SKIN_ID, SKINS};
 use crate::ui::theme::{
     draw_button, draw_chip, draw_panel, pt_px, ui_scale, ui_scale_cap, ButtonStyle, UiRect, ACCENT,
@@ -24,6 +27,7 @@ const ROW_GAP: f32 = 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HangarTab {
+    Ships,
     Skins,
     Achievements,
 }
@@ -42,6 +46,7 @@ pub enum HangarAction {
     Back,
     Moved,
     SkinEquipped(String),
+    ArchetypeEquipped(String),
     LockedRefused,
 }
 
@@ -93,6 +98,7 @@ struct HangarLayout {
     s: f32,
     panel: UiRect,
     area: UiRect,
+    btn_ships: UiRect,
     btn_skins: UiRect,
     btn_ach: UiRect,
     btn_back: UiRect,
@@ -100,6 +106,8 @@ struct HangarLayout {
     btn_next: UiRect,
     cols: usize,
     cards: Vec<(UiRect, &'static str)>,
+    ship_cols: usize,
+    ship_cards: Vec<(UiRect, &'static str)>,
     ach_per_page: usize,
     ach_page_count: usize,
 }
@@ -114,6 +122,7 @@ pub struct HangarScreen {
     message_color: [u8; 3],
     message_left: f32,
 
+    btn_ships: ButtonStyle,
     btn_skins: ButtonStyle,
     btn_ach: ButtonStyle,
     btn_back: ButtonStyle,
@@ -133,7 +142,7 @@ impl Default for HangarScreen {
 impl HangarScreen {
     pub fn new() -> Self {
         Self {
-            tab: HangarTab::Skins,
+            tab: HangarTab::Ships,
             cursor: 0,
             ach_page: 0,
             progress: ProgressData::default(),
@@ -141,7 +150,8 @@ impl HangarScreen {
             message: String::new(),
             message_color: MUTED,
             message_left: 0.0,
-            btn_skins: ButtonStyle::new("Skins", ACCENT, [185, 225, 255]),
+            btn_ships: ButtonStyle::new("Ships", ACCENT, [185, 225, 255]),
+            btn_skins: ButtonStyle::new("Skins", PANEL, ACCENT),
             btn_ach: ButtonStyle::new("Achievements", PANEL, ACCENT),
             btn_back: ButtonStyle::new("Back", [90, 110, 145], ACCENT),
             btn_prev: ButtonStyle::new("Prev", PANEL, ACCENT),
@@ -165,8 +175,44 @@ impl HangarScreen {
         self.message.clear();
         self.message_left = 0.0;
         self.ach_page = 0;
-        let sel = self.selected_id().to_string();
-        self.cursor = SKINS.iter().position(|s| s.id == sel).unwrap_or(0);
+        self.sync_cursor_for_tab();
+    }
+
+    fn sync_cursor_for_tab(&mut self) {
+        match self.tab {
+            HangarTab::Ships => {
+                let sel = self.selected_archetype_id().to_string();
+                self.cursor = ARCHETYPES.iter().position(|a| a.id == sel).unwrap_or(0);
+            }
+            HangarTab::Skins => {
+                let sel = self.selected_id().to_string();
+                self.cursor = SKINS.iter().position(|s| s.id == sel).unwrap_or(0);
+            }
+            HangarTab::Achievements => {}
+        }
+    }
+
+    pub fn selected_archetype_id(&self) -> &str {
+        if self.progress.selected_archetype.is_empty() {
+            DEFAULT_ARCHETYPE_ID
+        } else {
+            &self.progress.selected_archetype
+        }
+    }
+
+    pub fn choose_archetype(
+        &mut self,
+        arch_id: &str,
+        progress_path: Option<&Path>,
+    ) -> HangarAction {
+        let norm = normalize_archetype_id(arch_id);
+        let arch = get_archetype(&norm);
+        self.progress.selected_archetype = norm.clone();
+        if let Some(p) = progress_path {
+            save_progress(p, &self.progress);
+        }
+        self.flash(format!("{} ship selected", arch.name), SUCCESS);
+        HangarAction::ArchetypeEquipped(norm)
     }
 
     pub fn selected_id(&self) -> &str {
@@ -180,6 +226,7 @@ impl HangarScreen {
     pub fn set_tab(&mut self, tab: HangarTab) {
         if self.tab != tab {
             self.tab = tab;
+            self.sync_cursor_for_tab();
         }
     }
 
@@ -223,9 +270,17 @@ impl HangarScreen {
         // step from the page the player actually sees.
         self.ach_page = self.clamped_ach_page(&layout);
         let [mx, my] = self.hovered_pos;
+        let on_ships = self.tab == HangarTab::Ships;
+        let on_skins = self.tab == HangarTab::Skins;
         let on_ach = self.tab == HangarTab::Achievements;
-        self.btn_skins.selected = !on_ach;
+        self.btn_ships.selected = on_ships;
+        self.btn_skins.selected = on_skins;
         self.btn_ach.selected = on_ach;
+        self.btn_ships.update_hover(
+            self.has_pointer && layout.btn_ships.contains(mx, my),
+            dt,
+            reduce_motion,
+        );
         self.btn_skins.update_hover(
             self.has_pointer && layout.btn_skins.contains(mx, my),
             dt,
@@ -274,6 +329,10 @@ impl HangarScreen {
         if layout.btn_back.contains(x, y) {
             return HangarAction::Back;
         }
+        if layout.btn_ships.contains(x, y) {
+            self.set_tab(HangarTab::Ships);
+            return HangarAction::None;
+        }
         if layout.btn_skins.contains(x, y) {
             self.set_tab(HangarTab::Skins);
             return HangarAction::None;
@@ -282,7 +341,14 @@ impl HangarScreen {
             self.set_tab(HangarTab::Achievements);
             return HangarAction::None;
         }
-        if self.tab == HangarTab::Skins {
+        if self.tab == HangarTab::Ships {
+            for (i, (rect, aid)) in layout.ship_cards.iter().enumerate() {
+                if rect.contains(x, y) {
+                    self.cursor = i;
+                    return self.choose_archetype(aid, progress_path);
+                }
+            }
+        } else if self.tab == HangarTab::Skins {
             for (i, (rect, sid)) in layout.cards.iter().enumerate() {
                 if rect.contains(x, y) {
                     let moved = i != self.cursor;
@@ -324,13 +390,28 @@ impl HangarScreen {
         }
         if toggle_tab {
             self.set_tab(match self.tab {
+                HangarTab::Ships => HangarTab::Skins,
                 HangarTab::Skins => HangarTab::Achievements,
-                HangarTab::Achievements => HangarTab::Skins,
+                HangarTab::Achievements => HangarTab::Ships,
             });
             return HangarAction::Moved;
         }
         let layout = self.compute_layout(view_w, view_h);
-        if self.tab == HangarTab::Skins {
+        if self.tab == HangarTab::Ships {
+            if let Some(d) = dir {
+                let before = self.cursor;
+                self.cursor = grid_step(self.cursor, d, ARCHETYPES.len(), layout.ship_cols);
+                return if self.cursor != before {
+                    HangarAction::Moved
+                } else {
+                    HangarAction::None
+                };
+            }
+            if activate && !ARCHETYPES.is_empty() {
+                let aid = ARCHETYPES[self.cursor.min(ARCHETYPES.len() - 1)].id;
+                return self.choose_archetype(aid, progress_path);
+            }
+        } else if self.tab == HangarTab::Skins {
             if let Some(d) = dir {
                 let before = self.cursor;
                 self.cursor = grid_step(self.cursor, d, SKINS.len(), layout.cols);
@@ -361,27 +442,35 @@ impl HangarScreen {
     }
 
     fn compute_layout(&self, view_w: u32, view_h: u32) -> HangarLayout {
-        let w = view_w as f32;
-        let h = view_h as f32;
-        let s = ui_scale_cap(ui_scale(view_w, view_h), 1.35);
-        let cx = w * 0.5;
-        let title_y = h - 46.0 * s;
-        let sub_y = title_y - 38.0 * s;
+        let safe = crate::ui::theme::ui_safe_rect(view_w, view_h);
+        let w = safe.w;
+        let h = safe.h;
+        let s = ui_scale_cap(ui_scale(view_w, view_h), 1.35)
+            .min(h / 460.0)
+            .min(w / 620.0);
+        let cx = safe.x + w * 0.5;
+        let title_y = safe.y + h - 40.0 * s;
+        let sub_y = title_y - 32.0 * s;
 
-        let pad = 18.0 * s;
+        let pad = 16.0 * s;
         let panel_w = (w * 0.94).min(1220.0 * s);
-        let panel_top = sub_y - 18.0 * s;
-        let panel_h = (panel_top - 40.0 * s).min(760.0 * s).max(260.0);
+        let panel_top = sub_y - 14.0 * s;
+        let panel_h = (panel_top - safe.y - 26.0 * s).min(760.0 * s).max(180.0);
         let panel_x = cx - panel_w * 0.5;
-        let panel_y = (panel_top - panel_h).max(40.0 * s);
+        let panel_y = (panel_top - panel_h).max(safe.y + 26.0 * s);
         let panel = UiRect::new(panel_x, panel_y, panel_w, panel_h);
 
         let btn_h = 44.0 * s;
         let top_row_y = panel_y + panel_h - pad - btn_h;
-        let gap = 10.0 * s;
-        let btn_skins = UiRect::new(panel_x + pad, top_row_y, 150.0 * s, btn_h);
-        let btn_ach = UiRect::new(btn_skins.x + btn_skins.w + gap, top_row_y, 190.0 * s, btn_h);
-        let back_w = 170.0 * s;
+        let gap = 8.0 * s;
+        let back_w = (140.0 * s).min(panel_w * 0.22);
+        let avail_tabs = (panel_w - pad * 2.0 - back_w - gap * 3.0).max(210.0 * s);
+        let ships_w = (128.0 * s).min(avail_tabs * 0.30);
+        let skins_w = (128.0 * s).min(avail_tabs * 0.30);
+        let ach_w = (176.0 * s).min(avail_tabs - ships_w - skins_w);
+        let btn_ships = UiRect::new(panel_x + pad, top_row_y, ships_w, btn_h);
+        let btn_skins = UiRect::new(btn_ships.x + btn_ships.w + gap, top_row_y, skins_w, btn_h);
+        let btn_ach = UiRect::new(btn_skins.x + btn_skins.w + gap, top_row_y, ach_w, btn_h);
         let btn_back = UiRect::new(panel_x + panel_w - pad - back_w, top_row_y, back_w, btn_h);
 
         let band_h = 50.0 * s;
@@ -419,6 +508,25 @@ impl HangarScreen {
             cards.push((UiRect::new(x, y, card_w, card_h), skin.id));
         }
 
+        // Compute ship archetype grid
+        let sn = ARCHETYPES.len();
+        let ship_cols = (((area_w + cgap) / (min_w + cgap)).floor() as usize).clamp(1, sn.max(1));
+        let srows = (sn + ship_cols - 1) / ship_cols;
+        let scard_w = (area_w - cgap * ((ship_cols.saturating_sub(1)) as f32)) / ship_cols as f32;
+        let scard_h = (192.0 * s)
+            .min((area_h - cgap * ((srows.saturating_sub(1)) as f32)) / srows.max(1) as f32)
+            .max(82.0);
+        let sgrid_h = scard_h * (srows as f32) + cgap * (srows.saturating_sub(1) as f32);
+        let sgrid_top = area_y + area_h - ((area_h - sgrid_h).max(0.0)) * 0.5;
+        let mut ship_cards = Vec::with_capacity(sn);
+        for (i, arch) in ARCHETYPES.iter().enumerate() {
+            let r = i / ship_cols;
+            let c = i % ship_cols;
+            let x = area_x + (c as f32) * (scard_w + cgap);
+            let y = sgrid_top - ((r + 1) as f32) * scard_h - (r as f32) * cgap;
+            ship_cards.push((UiRect::new(x, y, scard_w, scard_h), arch.id));
+        }
+
         // Compute achievements pagination
         let rgap = ROW_GAP * s;
         let rh = ROW_H * s;
@@ -429,6 +537,7 @@ impl HangarScreen {
             s,
             panel,
             area,
+            btn_ships,
             btn_skins,
             btn_ach,
             btn_back,
@@ -436,6 +545,8 @@ impl HangarScreen {
             btn_next,
             cols,
             cards,
+            ship_cols,
+            ship_cards,
             ach_per_page,
             ach_page_count,
         }
@@ -473,6 +584,7 @@ impl HangarScreen {
             true,
         );
         let sub = match self.tab {
+            HangarTab::Ships => "Choose a starter ship archetype with unique combat perks.",
             HangarTab::Skins => "Pick a paint for your ship. Locked skins show how to earn them.",
             HangarTab::Achievements => "Every achievement, and earned status across all runs.",
         };
@@ -502,12 +614,15 @@ impl HangarScreen {
             6.0 * s,
         );
 
-        let tab_px = pt_px(15.0, s, 11.0);
+        let tab_px = pt_px(14.5, s, 10.5);
+        draw_button(ui_alpha, ui_text, l.btn_ships, &self.btn_ships, tab_px, s);
         draw_button(ui_alpha, ui_text, l.btn_skins, &self.btn_skins, tab_px, s);
         draw_button(ui_alpha, ui_text, l.btn_ach, &self.btn_ach, tab_px, s);
         draw_button(ui_alpha, ui_text, l.btn_back, &self.btn_back, tab_px, s);
 
-        if self.tab == HangarTab::Skins {
+        if self.tab == HangarTab::Ships {
+            self.draw_ships_tab(&l, ui_alpha, ui_text, fonts);
+        } else if self.tab == HangarTab::Skins {
             self.draw_skins_tab(&l, ui_alpha, ui_add, ui_text, fonts);
         } else {
             self.draw_achievements_tab(&l, ui_alpha, ui_add, ui_text, fonts);
@@ -519,13 +634,18 @@ impl HangarScreen {
         // Footer bar / status flash
         let (footer_txt, footer_col) = if self.message_left > 0.0 && !self.message.is_empty() {
             (self.message.as_str(), self.message_color)
+        } else if self.tab == HangarTab::Ships {
+            (
+                "ARROWS move  |  ENTER equip  |  TAB skins  |  ESC back",
+                MUTED,
+            )
         } else if self.tab == HangarTab::Skins {
             (
                 "ARROWS move  |  ENTER select  |  TAB achievements  |  ESC back",
                 MUTED,
             )
         } else {
-            ("ARROWS page  |  TAB skins  |  ESC back", MUTED)
+            ("ARROWS page  |  TAB ships  |  ESC back", MUTED)
         };
         let footer_pt = pt_px(11.5, s, 9.5);
         let footer_fit = fonts.fit_text(FontId::Regular, footer_pt, footer_txt, w - 40.0 * s);
@@ -541,6 +661,129 @@ impl HangarScreen {
             245,
             true,
         );
+    }
+
+    fn draw_ships_tab(
+        &self,
+        l: &HangarLayout,
+        ui_alpha: &mut SdfBatch,
+        ui_text: &mut TextBatch,
+        fonts: &FontPack,
+    ) {
+        let s = l.s;
+        let selected_id = self.selected_archetype_id();
+        for (idx, (rect, aid)) in l.ship_cards.iter().enumerate() {
+            let arch = get_archetype(aid);
+            let is_selected = arch.id == selected_id;
+            let is_cursor = idx == self.cursor;
+            let is_hovered =
+                self.has_pointer && rect.contains(self.hovered_pos[0], self.hovered_pos[1]);
+            if is_cursor {
+                let pad = 3.0 * s;
+                ui_alpha.panel_outline(
+                    rect.x - pad,
+                    rect.y - pad,
+                    rect.w + 2.0 * pad,
+                    rect.h + 2.0 * pad,
+                    10.0 * s,
+                    2.6,
+                    linear_rgba(arch.accent, 240, 1.0),
+                );
+            }
+            let bg = if is_selected {
+                mix_rgb(PANEL, arch.accent, 0.22)
+            } else if is_hovered {
+                mix_rgb(PANEL, arch.accent, 0.12)
+            } else {
+                mix_rgb(PANEL, [24, 38, 60], 0.35)
+            };
+            draw_panel(
+                ui_alpha,
+                *rect,
+                8.0 * s,
+                if is_selected { 2.0 } else { 1.4 },
+                bg,
+                225,
+                if is_selected {
+                    arch.accent
+                } else {
+                    [90, 108, 138]
+                },
+                if is_selected { 235 } else { 120 },
+                3.0 * s,
+            );
+            let pad = 12.0 * s;
+            let top = rect.y + rect.h - pad;
+            let inner_w = (rect.w - 2.0 * pad).max(40.0);
+            ui_text.draw(
+                arch.role,
+                FontId::Bold,
+                pt_px(9.5, s, 8.0),
+                rect.x + pad,
+                top - 6.0 * s,
+                AlignX::Left,
+                AlignY::Center,
+                arch.accent,
+                245,
+                false,
+            );
+            let title_pt = pt_px(17.0, s, 12.5);
+            ui_text.draw(
+                fonts.fit_text(FontId::Head, title_pt, arch.name, inner_w),
+                FontId::Head,
+                title_pt,
+                rect.x + pad,
+                top - 26.0 * s,
+                AlignX::Left,
+                AlignY::Center,
+                TEXT,
+                255,
+                false,
+            );
+            let desc_pt = pt_px(11.0, s, 9.0);
+            ui_text.draw(
+                fonts.fit_text(FontId::Regular, desc_pt, arch.desc, inner_w),
+                FontId::Regular,
+                desc_pt,
+                rect.x + pad,
+                top - 50.0 * s,
+                AlignX::Left,
+                AlignY::Center,
+                MUTED,
+                235,
+                false,
+            );
+            let perk_pt = pt_px(10.5, s, 8.5);
+            ui_text.draw(
+                fonts.fit_text(FontId::Bold, perk_pt, arch.perk_line, inner_w),
+                FontId::Bold,
+                perk_pt,
+                rect.x + pad,
+                rect.y + 34.0 * s,
+                AlignX::Left,
+                AlignY::Center,
+                mix_rgb(arch.accent, TEXT, 0.35),
+                245,
+                false,
+            );
+            let badge = if is_selected {
+                "EQUIPPED"
+            } else {
+                "TAP / ENTER TO EQUIP"
+            };
+            ui_text.draw(
+                badge,
+                FontId::Bold,
+                pt_px(9.5, s, 8.0),
+                rect.x + pad,
+                rect.y + 14.0 * s,
+                AlignX::Left,
+                AlignY::Center,
+                if is_selected { SUCCESS } else { MUTED },
+                240,
+                false,
+            );
+        }
     }
 
     fn draw_skins_tab(

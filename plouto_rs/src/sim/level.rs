@@ -719,12 +719,17 @@ fn pick_powerup_kind_for_wave(
     kind
 }
 
-fn make_powerup(pos: Vec2, kind: &str, wave: i32, rng: &mut SimRng) -> PowerUp {
-    if kind == "weapon" {
+fn make_powerup(pos: Vec2, kind: &str, wave: i32, rules: &RunRules, rng: &mut SimRng) -> PowerUp {
+    let resolved = if rules.vampire_hull && kind == "heal" {
+        "shield"
+    } else {
+        kind
+    };
+    if resolved == "weapon" {
         let wkey = weapon_drop_key(wave, rng);
         PowerUp::new(pos, "weapon", Some(wkey.to_string()))
     } else {
-        PowerUp::new(pos, kind, None)
+        PowerUp::new(pos, resolved, None)
     }
 }
 
@@ -757,7 +762,7 @@ pub fn maybe_spawn_wave_powerup(
             18.0,
             map_type,
         );
-        powerups.push(make_powerup(pos, &kind, wave, rng));
+        powerups.push(make_powerup(pos, &kind, wave, rules, rng));
         if kind == "ultra" {
             pity.last_ultra_wave = wave;
             pity.kills_since_ultra = 0;
@@ -798,7 +803,12 @@ pub fn spawn_loot_on_enemy_death(
             Some(boss_weapon_key.to_string()),
         ));
 
-        let sustain = ["heal", "shield", "laser"][rng.index(3)];
+        let sustain_raw = ["heal", "shield", "laser"][rng.index(3)];
+        let sustain = if rules.vampire_hull && sustain_raw == "heal" {
+            "shield"
+        } else {
+            sustain_raw
+        };
         let spos = pos + Vec2::new(rng.range_f32(-35.0, 35.0), rng.range_f32(-35.0, 35.0));
         powerups.push(PowerUp::new(spos, sustain, None));
 
@@ -836,7 +846,7 @@ pub fn spawn_loot_on_enemy_death(
             pick_powerup_kind_for_wave(wave, "kill", pity, rng)
         };
         let ppos = pos + Vec2::new(rng.range_f32(-50.0, 50.0), rng.range_f32(-50.0, 50.0));
-        powerups.push(make_powerup(ppos, &kind, wave, rng));
+        powerups.push(make_powerup(ppos, &kind, wave, rules, rng));
         if kind == "ultra" {
             pity.last_ultra_wave = wave;
             pity.kills_since_ultra = 0;
@@ -864,7 +874,8 @@ pub fn spawn_wave_enemies(
     rng: &mut SimRng,
 ) -> WaveSpawnResult {
     let mut enemies = Vec::new();
-    if wave % crate::sim::config::BOSS_WAVE_EVERY == 0 {
+    let boss_every = rules.boss_wave_every.max(1);
+    if wave % boss_every == 0 {
         let behavior_name = get_boss_for_wave(wave, rng);
         let (hp, mut speed, attack_mult) = enemy_stats(behavior_name, wave, difficulty);
         speed *= rules.enemy_speed_mult;
@@ -911,8 +922,10 @@ pub fn spawn_wave_enemies(
             let mut affix = "";
             let mut shield_val = 0;
             if wave >= ELITE_SPAWN_BASE_WAVE {
-                let chance = (ELITE_SPAWN_CHANCE + ((wave - ELITE_SPAWN_BASE_WAVE) as f32) * 0.015)
-                    .min(0.35);
+                let chance = ((ELITE_SPAWN_CHANCE
+                    + ((wave - ELITE_SPAWN_BASE_WAVE) as f32) * 0.015)
+                    * rules.elite_chance_mult)
+                    .min(0.75);
                 if rng.f32() < chance {
                     is_elite = true;
                     affix = choose_elite_affix(rng);

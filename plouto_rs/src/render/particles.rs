@@ -743,6 +743,9 @@ impl ParticleSystem {
                 | SimEvent::AudioCue(_)
                 | SimEvent::WaveCleared(_)
                 | SimEvent::BossRewardOpened
+                | SimEvent::MutationDraftOpened
+                | SimEvent::ObjectiveCompleted { .. }
+                | SimEvent::ArenaPulse { .. }
                 | SimEvent::GameOver => {}
             }
         }

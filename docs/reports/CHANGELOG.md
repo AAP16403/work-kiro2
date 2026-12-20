@@ -2,6 +2,20 @@
 
 All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.3] — 2026-12-20 (Simulation rules 25)
+
+### Replayability Overhaul
+
+- **XP Leveling & Build-Defining Mutation Drafts:** Level up quickly from kills and objectives (first draft in Wave 1) to pick from 12 stackable mutations (max Lv. 3) across 4 synergy tags (`Ballistic`, `Volt`, `Kinetic`, `Drone`) with 2-piece synergy bonuses, reused card picker UI, and HUD XP/synergy readout.
+- **Combo Overdrive Fever:** Combo tiers grant real combat power — `OVERDRIVE` (`3.0x+`), `SURGE` (`5.0x+`), and `FEVER` (`8.0x`) boost fire rate, Ultra capacitor charge, crit chance, pierce, and move speed with pulsing ship auras.
+- **Interactive Objectives & Arena-Shape Mechanics:** Mid-wave Overcharge Capture Rings and fleeing Golden Loot Drones start on Wave 2; each arena shape (`circle`, `donut`, `cross`, `diamond`) now has its own signature mechanic including Diamond mirror-wall ricochet damage boosts.
+- **Hangar Ship Archetypes & Expanded Mutators:** Added 5 starter ship archetypes (*Vanguard*, *Interceptor*, *Rail-Lancer*, *Bulwark*, *Tactician*) in a new Hangar `Ships` tab, expanded mutators from 5 to 10 (*Ricochet*, *Elites x2*, *Blood Hull*, *Overclock*, *Apex Hunt*) with 2×5 chip grids, and wired full replay determinism for archetypes and mutation picks.
+
+### Android UX, Scaling & Audio
+
+- Normalized cross-device world scaling on Android phones and tablets so gameplay stays consistently sized independent of OS density bucketing.
+- Added dedicated phone-friendly compact Menu and tabbed Settings layouts, tightened touch hit slop, left-handed mirrored layout preset, control opacity slider, subtle Android haptics, real display-cutout/gesture safe insets (`shortEdges`), and re-enabled full WAV audio playback on Android via `rodio`/`oboe` with lifecycle pause/resume.
+
 ## [0.2.2] — 2026-12-20 (Simulation rules 24)
 
 - Overhauled Android touch controls with a tighter 6% default deadzone, smooth response curve, dynamic origin leashing for fast direction reversals, lower manual aim-to-fire threshold with hysteresis, and jitter filtering.

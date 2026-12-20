@@ -70,7 +70,7 @@ tasks.register('stageRustAssets') {
         def paths = []
         def digest = java.security.MessageDigest.getInstance('SHA-256')
         def fileDigest = java.security.MessageDigest.getInstance('SHA-256')
-        fileTree(sourceAssets).matching { exclude 'audio/**' }.files.sort { it.path }.each { source ->
+        fileTree(sourceAssets).files.sort { it.path }.each { source ->
             def relative = sourceAssets.toPath().relativize(source.toPath()).toString().replace('\\', '/')
             def destination = new File(assetRoot, relative)
             destination.parentFile.mkdirs()
@@ -99,7 +99,7 @@ tasks.register('buildRustAndroid', Exec) {
     dependsOn 'stageRustAssets'
     inputs.files(
         fileTree(new File(repoRoot, 'plouto_rs/src')),
-        fileTree(new File(repoRoot, 'assets')) { exclude 'audio/**' },
+        fileTree(new File(repoRoot, 'assets')),
         new File(repoRoot, 'Cargo.toml'),
         new File(repoRoot, 'Cargo.lock'),
         new File(repoRoot, 'plouto_rs/Cargo.toml')
@@ -113,6 +113,23 @@ tasks.register('buildRustAndroid', Exec) {
         'build', '--release', '--locked',
         '--manifest-path', new File(repoRoot, 'Cargo.toml').absolutePath,
         '--package', 'plouto_rs', '--lib'
+    doLast {
+        // Package libc++_shared.so for oboe/AAudio when present in the NDK sysroot.
+        def osName = System.getProperty('os.name').toLowerCase(java.util.Locale.ROOT)
+        def hostTag = osName.contains('win') ? 'windows-x86_64' : (osName.contains('mac') ? 'darwin-x86_64' : 'linux-x86_64')
+        def sysrootLib = new File(rustNdk.get().asFile, "toolchains/llvm/prebuilt/${hostTag}/sysroot/usr/lib")
+        [
+            'arm64-v8a': 'aarch64-linux-android',
+            'x86_64'   : 'x86_64-linux-android',
+        ].each { abi, triple ->
+            def src = new File(sysrootLib, "${triple}/libc++_shared.so")
+            if (src.isFile()) {
+                def dstDir = new File(packagedJniLibs, abi)
+                dstDir.mkdirs()
+                new File(dstDir, 'libc++_shared.so').bytes = src.bytes
+            }
+        }
+    }
 }
 
 tasks.named('preBuild').configure {

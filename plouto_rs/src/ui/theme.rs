@@ -13,6 +13,10 @@ pub const SUCCESS: [u8; 3] = [45, 170, 125];
 pub const GOLD: [u8; 3] = [255, 212, 95];
 
 static UI_DENSITY_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static UI_INSET_LEFT_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static UI_INSET_TOP_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static UI_INSET_RIGHT_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static UI_INSET_BOTTOM_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 
 /// Sets Android's physical-pixel scale per density-independent pixel.
 pub fn set_ui_density(density: f32) {
@@ -22,6 +26,60 @@ pub fn set_ui_density(density: f32) {
         1.0
     };
     UI_DENSITY_BITS.store(safe.to_bits(), Ordering::Relaxed);
+}
+
+/// Stores physical safe-area insets (top-down OS window coordinates) for Android UI layout.
+pub fn set_ui_safe_insets(insets: crate::android_platform::SafeInsets) {
+    let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    UI_INSET_LEFT_BITS.store(clean(insets.left).to_bits(), Ordering::Relaxed);
+    UI_INSET_TOP_BITS.store(clean(insets.top).to_bits(), Ordering::Relaxed);
+    UI_INSET_RIGHT_BITS.store(clean(insets.right).to_bits(), Ordering::Relaxed);
+    UI_INSET_BOTTOM_BITS.store(clean(insets.bottom).to_bits(), Ordering::Relaxed);
+}
+
+/// Returns physical safe-area insets (left, top, right, bottom); zero on desktop.
+#[inline]
+pub fn ui_safe_insets() -> crate::android_platform::SafeInsets {
+    if cfg!(target_os = "android") {
+        crate::android_platform::SafeInsets::new(
+            f32::from_bits(UI_INSET_LEFT_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(UI_INSET_TOP_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(UI_INSET_RIGHT_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(UI_INSET_BOTTOM_BITS.load(Ordering::Relaxed)),
+        )
+    } else {
+        crate::android_platform::SafeInsets::ZERO
+    }
+}
+
+/// Safe content rectangle in y-up screen coordinates for menus and overlays.
+#[inline]
+pub fn ui_safe_rect(width: u32, height: u32) -> UiRect {
+    let w = width.max(1) as f32;
+    let h = height.max(1) as f32;
+    if !cfg!(target_os = "android") {
+        return UiRect::new(0.0, 0.0, w, h);
+    }
+    let ins = ui_safe_insets().clamped_for(w, h);
+    let d = ui_density();
+    let pad_x = (12.0 * d).min(w * 0.05);
+    let pad_y = (10.0 * d).min(h * 0.05);
+    let left = ins.left.max(pad_x);
+    let right = ins.right.max(pad_x);
+    let top = ins.top.max(pad_y);
+    let bottom = ins.bottom.max(pad_y);
+    UiRect::new(
+        left,
+        bottom,
+        (w - left - right).max(1.0),
+        (h - top - bottom).max(1.0),
+    )
+}
+
+/// True on compact Android landscape phones where dedicated touch-first layouts apply.
+#[inline]
+pub fn is_compact_phone(width: u32, height: u32) -> bool {
+    cfg!(target_os = "android") && ui_logical_dimensions(width, height).1 < 600.0
 }
 
 /// Android physical pixels per density-independent pixel; desktop UI uses a 1:1 scale.
@@ -44,12 +102,37 @@ pub fn ui_logical_dimensions(width: u32, height: u32) -> (f32, f32) {
     )
 }
 
+/// Pure formula used on Android to normalize combat-world framing across phones
+/// and tablets regardless of OS density bucketing.
+#[inline]
+pub fn compute_android_world_scale(width: f32, height: f32) -> f32 {
+    (width.max(1.0) / 960.0)
+        .min(height.max(1.0) / 580.0)
+        .clamp(0.45, 8.0)
+}
+
+/// Unified combat-world display scale (physical pixels per simulation unit).
+/// Desktop uses 1:1.
+#[inline]
+pub fn ui_world_scale(width: f32, height: f32) -> f32 {
+    if cfg!(target_os = "android") {
+        compute_android_world_scale(width, height)
+    } else {
+        1.0
+    }
+}
+
 /// Responsive physical-pixel scale from the 980×620 logical design canvas.
 #[inline]
 pub fn ui_scale(width: u32, height: u32) -> f32 {
     let density = ui_density();
     let (w, h) = ui_logical_dimensions(width, height);
-    (w / 980.0).min(h / 620.0).clamp(0.85, 1.85) * density
+    let min_scale = if cfg!(target_os = "android") {
+        0.55
+    } else {
+        0.85
+    };
+    (w / 980.0).min(h / 620.0).clamp(min_scale, 1.85) * density
 }
 
 /// Caps a UI scale using design units while keeping Android dimensions density-aware.
@@ -105,7 +188,9 @@ impl UiRect {
     #[inline]
     pub fn contains(&self, px: f32, py: f32) -> bool {
         let slop = if cfg!(target_os = "android") {
-            f32::from_bits(UI_DENSITY_BITS.load(Ordering::Relaxed)) * 18.0
+            // Keep touch slop modest so tightly stacked chips never steal taps from neighbors;
+            // controls that need 48 dp targets use explicit hit rects.
+            f32::from_bits(UI_DENSITY_BITS.load(Ordering::Relaxed)) * 4.0
         } else {
             0.0
         };
@@ -424,4 +509,28 @@ pub fn draw_slider(
         * scale.clamp(0.85, 1.3);
     sdf.circle(kx, ky, kr, linear_rgba([245, 250, 255], 255, 1.0));
     sdf.ring(kx, ky, kr, kr, 1.6, linear_rgba(accent, 235, 1.0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_android_world_scale;
+
+    #[test]
+    fn android_world_scale_normalizes_phones_and_tablets() {
+        // Small phone (1280x720) -> visible sim view ~1031x580 instead of cramped 640x360 dp
+        let phone = compute_android_world_scale(1280.0, 720.0);
+        assert!((phone - 720.0 / 580.0).abs() < 1e-4);
+        assert!((720.0 / phone - 580.0).abs() < 1.0);
+
+        // Tall 20:9 phone (2400x1080) -> same vertical framing, wider horizontal FOV
+        let tall = compute_android_world_scale(2400.0, 1080.0);
+        assert!((1080.0 / tall - 580.0).abs() < 1.0);
+        assert!(2400.0 / tall > 1250.0);
+
+        // High-res tablet (2880x1800) -> bold, larger ships instead of tiny 1:1 dp framing
+        let tablet = compute_android_world_scale(2880.0, 1800.0);
+        assert!((tablet - 3.0).abs() < 1e-4);
+        assert!((2880.0 / tablet - 960.0).abs() < 1.0);
+        assert!((1800.0 / tablet - 600.0).abs() < 1.0);
+    }
 }

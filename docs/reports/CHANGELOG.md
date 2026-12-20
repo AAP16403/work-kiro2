@@ -2,6 +2,12 @@
 
 All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.2] — 2026-12-20 (Simulation rules 24)
+
+- Overhauled Android touch controls with a tighter 6% default deadzone, smooth response curve, dynamic origin leashing for fast direction reversals, lower manual aim-to-fire threshold with hysteresis, and jitter filtering.
+- Scaled touch sticks, action buttons, safe insets, and the compact combat HUD for small landscape phones (`568×320`–`640×360 dp`) through tablets, eliminating overlaps and bezel dead strips.
+- Added persisted Android touch settings for stick mode (Dynamic / Fixed), deadzone (2%–24%), and control size (80%–120%), plus upgraded stick and ability visual feedback.
+
 ## [Unreleased] — Simulation rules 24
 
 - Windows and Android show the shared game and rules versions in Settings. The Android package takes its version from Cargo and refreshes cached assets when their contents change.

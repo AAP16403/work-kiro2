@@ -186,5 +186,25 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
             Material::Accent,
         );
     }
+    // Imminent hatching: pulsing coral-white embryonic spine tips poke out of the slit.
+    if opening > 0.65 {
+        let poke = ((opening - 0.65) / 0.35).clamp(0.0, 1.0);
+        let tip_pulse = if reduce_motion {
+            1.0
+        } else {
+            0.85 + 0.15 * (time * 24.0 + seed).sin()
+        };
+        for z_off in [-1.8_f32, 0.0, 1.8] {
+            tapered_rod(
+                &mut mesh,
+                V3::new(12.2, 0.0, 4.0 + z_off),
+                V3::new(12.2 + (2.6 + poke * 3.0) * tip_pulse, z_off * 0.35, 4.0 + z_off * 0.9),
+                0.55,
+                0.12,
+                5,
+                Material::Eye,
+            );
+        }
+    }
     mesh
 }

@@ -278,20 +278,27 @@ pub(crate) fn build_mesh() -> Mesh {
     fit(mesh)
 }
 
-/// Cannons follow `windup`; the reactor breathes with time but is fixed under `reduce_motion`.
+/// Cannons follow `windup`, recover with kickback, and the rear engine scales with speed/dodge.
 pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
     let EnemyAnim {
         windup,
         time,
         seed,
         reduce_motion,
+        move_speed,
+        is_recovering,
+        is_dodging,
+        dodge_side,
         ..
     } = *a;
     let charge = windup.clamp(0.0, 1.0);
+    let rec_kick = if is_recovering { 0.45 } else { 0.0 };
     let mut mesh = Mesh::default();
     for side in SIDES {
+        let brace = if is_dodging { side * dodge_side * 0.25 } else { 0.0 };
+        let side_charge = (charge + rec_kick + brace).clamp(0.0, 1.25);
         let root = V3::new(2.5, side * GUN_Y, BARREL_Z);
-        let muzzle = cannon_muzzle(side, charge);
+        let muzzle = cannon_muzzle(side, side_charge);
         tapered_rod(&mut mesh, root, muzzle, 1.45, 1.05, 6, Material::ShellLight);
         tapered_rod(
             &mut mesh,
@@ -328,6 +335,24 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         8,
         4,
         Material::Eye,
+    );
+    // Animated rear engine flame scaling with travel speed and dodge burst.
+    let speed = (move_speed / 150.0).clamp(0.0, 1.0);
+    let dodge_boost = if is_dodging { 0.85 } else { 0.0 };
+    let flick = if reduce_motion {
+        1.0
+    } else {
+        0.86 + 0.14 * (time * 18.0 + seed).sin()
+    };
+    let plume_len = (2.4 + (speed + dodge_boost) * 6.0) * flick;
+    tapered_rod(
+        &mut mesh,
+        V3::new(-26.0, 0.0, 1.6),
+        V3::new(-26.0 - plume_len, 0.0, 1.6),
+        2.1 + dodge_boost * 0.5,
+        0.2,
+        7,
+        Material::Accent,
     );
     fit(mesh)
 }

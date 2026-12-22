@@ -357,23 +357,40 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
         let x = (windup / TELL_HOLD).clamp(0.0, 1.0);
         1.0 - (1.0 - x) * (1.0 - x)
     };
-    let (flap_tell, raise, spread, guard) = match e.ai.sub_state {
-        EnemySubState::QueenBroodTelegraph | EnemySubState::QueenEggArtilleryWindup => (
+    let (flap_tell, raise, spread, guard, lunge_x) = match e.ai.sub_state {
+        EnemySubState::QueenBroodTelegraph => (
             BROOD_FLAP.0 + tell * BROOD_FLAP.1,
             tell * BROOD_RAISE,
             0.0,
             0.0,
+            0.0,
         ),
-        EnemySubState::QueenSwarmTelegraph | EnemySubState::QueenRallyWindup => (
+        EnemySubState::QueenEggArtilleryWindup => (
+            BROOD_FLAP.0 + tell * (BROOD_FLAP.1 + 0.14),
+            tell * (BROOD_RAISE + 3.0),
+            tell * 2.5,
+            0.0,
+            0.0,
+        ),
+        EnemySubState::QueenSwarmTelegraph => (
             SWARM_FLAP.0 - tell * SWARM_FLAP.1,
             0.0,
             tell * SWARM_SPREAD,
             0.0,
+            0.0,
         ),
-        EnemySubState::QueenVolleyTelegraph
-        | EnemySubState::QueenSwoopWindup
-        | EnemySubState::QueenSwoopDash => (tell * VOLLEY_FLAP_GAIN, 0.0, 0.0, tell * VOLLEY_GUARD),
-        _ => (0.0, 0.0, 0.0, 0.0),
+        EnemySubState::QueenRallyWindup => (
+            0.22 + tell * 0.42,
+            tell * 5.0,
+            tell * (SWARM_SPREAD + 5.0),
+            0.0,
+            0.0,
+        ),
+        EnemySubState::QueenSwoopDash => (-0.45, -2.0, -2.5, 0.0, 12.0),
+        EnemySubState::QueenVolleyTelegraph | EnemySubState::QueenSwoopWindup => {
+            (tell * VOLLEY_FLAP_GAIN, 0.0, 0.0, tell * VOLLEY_GUARD, 0.0)
+        }
+        _ => (0.0, 0.0, 0.0, 0.0, 0.0),
     };
     // Movement (sim velocity) drives the wing beat and the stride; both are zero when still.
     let move_frac = calm((e.vel.length() / e.speed.max(1.0)).clamp(0.0, 1.0));
@@ -408,16 +425,16 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
             mesh.ellipsoid(spot, V3::new(0.6, 2.6, 1.8), 8, 6, Material::Glow);
         }
 
-        // Plated forearms reach out to the attack lane, then draw back to guard the heart.
+        // Plated forearms reach out to the attack lane, lunge forward on swoop, or guard the heart.
         let shoulder = arm_root(side);
         let elbow = V3::new(
-            10.0 + spread + guard * 0.35,
-            side * (17.0 + spread + guard * 0.45),
+            10.0 + spread + guard * 0.35 + lunge_x * 0.55,
+            side * (17.0 + spread + guard * 0.45).max(11.0),
             8.0 + raise + guard + shake,
         );
         let claw = V3::new(
-            16.0 + spread * 0.5 + guard,
-            side * (22.0 + spread + guard),
+            16.0 + spread * 0.5 + guard + lunge_x,
+            side * (22.0 + spread + guard).max(12.0),
             6.0 + raise + guard + shake,
         );
         tapered_rod(

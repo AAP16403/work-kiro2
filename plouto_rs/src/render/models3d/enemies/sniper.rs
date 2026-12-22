@@ -226,6 +226,8 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         time,
         seed,
         reduce_motion,
+        move_speed,
+        is_recovering,
         ..
     } = *a;
     let mut mesh = Mesh::default();
@@ -238,8 +240,13 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         (time * 2.1 + seed).sin()
     };
     let idle_swell = (1.0 - charge) * breathe * 0.06;
-    let muzzle_x = MUZZLE_X_IDLE + charge * MUZZLE_X_GAIN;
-    let rail_radius = 0.42 + charge * 0.58 + idle_swell;
+    let recoil_pull = if is_recovering { -3.5 } else { 0.0 };
+    let muzzle_x = MUZZLE_X_IDLE + charge * MUZZLE_X_GAIN + recoil_pull;
+    let rail_radius = if is_recovering {
+        0.34
+    } else {
+        0.42 + charge * 0.58 + idle_swell
+    };
     tapered_rod(
         &mut mesh,
         V3::new(3.0, 0.0, RAIL_Z + 0.2),
@@ -247,7 +254,11 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         rail_radius,
         0.24 + charge * 0.18,
         9,
-        Material::Core,
+        if is_recovering {
+            Material::ShellLight
+        } else {
+            Material::Core
+        },
     );
     if charge > 0.08 {
         tapered_rod(
@@ -260,6 +271,23 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
             Material::Eye,
         );
     }
+    // Lock-on stabilizer fins extend outward from the canards as charge approaches lock.
+    let fin_ext = if charge >= LOCK_WINDUP {
+        1.0
+    } else {
+        charge * 0.45
+    };
+    for side in [-1.0_f32, 1.0] {
+        tapered_rod(
+            &mut mesh,
+            V3::new(2.0, side * 5.2, 5.2),
+            V3::new(5.0 + fin_ext * 3.0, side * (8.2 + fin_ext * 3.4), 6.2 + fin_ext * 1.4),
+            0.65,
+            0.25,
+            5,
+            Material::Accent,
+        );
+    }
     // Lock collar appears at the same threshold the sim freezes its aim.
     if charge >= LOCK_WINDUP {
         mesh.torus_x(
@@ -269,5 +297,21 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
             Material::Accent,
         );
     }
+    // Rear violet-cyan thruster plume scaling with movement speed.
+    let speed = (move_speed / 120.0).clamp(0.0, 1.0);
+    let flick = if reduce_motion {
+        1.0
+    } else {
+        0.86 + 0.14 * (time * 16.0 + seed).sin()
+    };
+    tapered_rod(
+        &mut mesh,
+        V3::new(-30.2, 0.0, 1.4),
+        V3::new(-30.2 - (2.2 + speed * 5.8) * flick, 0.0, 1.4),
+        1.8,
+        0.18,
+        7,
+        Material::Glow,
+    );
     mesh
 }

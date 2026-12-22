@@ -1,7 +1,7 @@
 //! Boss thunder (Storm Sovereign): an upright armored cross around a recessed
 //! cyan vortex, gold filigree, and four suspended lightning crystals.
 use super::super::geom::*;
-use crate::sim::enemy::Enemy;
+use crate::sim::enemy::{Enemy, EnemySubState};
 
 /// Uniform mesh fit before the shared 1.08 presentation scale. The cross and
 /// crystals may extend slightly beyond the 40-unit gameplay body radius.
@@ -145,6 +145,61 @@ pub(crate) fn build_mesh() -> Mesh {
     fit(mesh)
 }
 
+/// Compute the 4 crystal center points in fitted model space (shared with crackling arc VFX).
+pub(crate) fn crystal_world_anchors(
+    e: &Enemy,
+    time: f32,
+    windup: f32,
+    reduce_motion: bool,
+) -> [V3; 4] {
+    let wave = |rate: f32, phase: f32, amp: f32| {
+        if reduce_motion {
+            0.0
+        } else {
+            (time * rate + phase).sin() * amp
+        }
+    };
+    let speed = if reduce_motion {
+        0.0
+    } else {
+        let cruise_speed = (e.speed * 0.4).max(1.0);
+        ((e.vel.x * e.vel.x + e.vel.y * e.vel.y).sqrt() / cruise_speed).min(1.0)
+    };
+    let sub = e.ai.sub_state;
+    let pulse = wave(2.1, e.seed, 1.35 + 0.9 * speed) * (1.0 - windup);
+    let radial_shift = match sub {
+        EnemySubState::ThunderTeleportOut => {
+            let prog = (1.0 - e.ai.sub_timer / 0.4).clamp(0.0, 1.0);
+            -10.0 * prog
+        }
+        EnemySubState::ThunderTeleportIn => {
+            let prog = (1.0 - e.ai.sub_timer / 0.25).clamp(0.0, 1.0);
+            -10.0 * (1.0 - prog)
+        }
+        EnemySubState::ThunderCageWindup => 5.5 * windup,
+        _ => -(windup * windup * 4.5),
+    };
+    let drift = match sub {
+        EnemySubState::ThunderTeleportOut | EnemySubState::ThunderTeleportIn => {
+            if reduce_motion { 0.0 } else { time * 4.2 + e.seed }
+        }
+        EnemySubState::ThunderSpiralAttack => {
+            if reduce_motion { 0.0 } else { time * 3.2 + e.seed }
+        }
+        _ => wave(1.2, e.seed, 0.055 + 0.05 * speed),
+    };
+    let (sd, cd) = drift.sin_cos();
+    let mut out = [V3::ZERO; 4];
+    for (i, &(bx, bz)) in ORBIT.iter().enumerate() {
+        let (ax, az) = (bx * cd - bz * sd, bx * sd + bz * cd);
+        let len = (ax * ax + az * az).sqrt().max(1e-4);
+        let dir = V3::new(ax / len, 0.0, az / len);
+        let push = pulse + radial_shift;
+        out[i] = (V3::new(ax, 0.0, az) + dir * push) * FIT;
+    }
+    out
+}
+
 /// Articulated (pose-driven) parts for this boss.
 pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: bool) -> Mesh {
     let mut mesh = Mesh::default();
@@ -161,18 +216,43 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
         let cruise_speed = (e.speed * 0.4).max(1.0);
         ((e.vel.x * e.vel.x + e.vel.y * e.vel.y).sqrt() / cruise_speed).min(1.0)
     };
-    // Idle breathing grows with speed; the windup damps it and coils the crystals inward.
+    let sub = e.ai.sub_state;
+    // Idle breathing grows with speed; substates choreograph inward collapse, cage flare, and spiral spin.
     let pulse = wave(2.1, e.seed, 1.35 + 0.9 * speed) * (1.0 - windup);
-    let coil = windup * windup * 4.5;
-    let drift = wave(1.2, e.seed, 0.055 + 0.05 * speed);
+    let radial_shift = match sub {
+        EnemySubState::ThunderTeleportOut => {
+            let prog = (1.0 - e.ai.sub_timer / 0.4).clamp(0.0, 1.0);
+            -10.0 * prog
+        }
+        EnemySubState::ThunderTeleportIn => {
+            let prog = (1.0 - e.ai.sub_timer / 0.25).clamp(0.0, 1.0);
+            -10.0 * (1.0 - prog)
+        }
+        EnemySubState::ThunderCageWindup => 5.5 * windup,
+        _ => -(windup * windup * 4.5),
+    };
+    let drift = match sub {
+        EnemySubState::ThunderTeleportOut | EnemySubState::ThunderTeleportIn => {
+            if reduce_motion { 0.0 } else { time * 4.2 + e.seed }
+        }
+        EnemySubState::ThunderSpiralAttack => {
+            if reduce_motion { 0.0 } else { time * 3.2 + e.seed }
+        }
+        _ => wave(1.2, e.seed, 0.055 + 0.05 * speed),
+    };
+    let rattle = if sub == EnemySubState::ThunderCageWindup {
+        12.0
+    } else {
+        7.0
+    };
     let (sd, cd) = drift.sin_cos();
     for (i, &(bx, bz)) in ORBIT.iter().enumerate() {
         let (ax, az) = (bx * cd - bz * sd, bx * sd + bz * cd);
-        let len = (ax * ax + az * az).sqrt();
+        let len = (ax * ax + az * az).sqrt().max(1e-4);
         let dir = V3::new(ax / len, 0.0, az / len);
-        let push = pulse - coil;
+        let push = pulse + radial_shift;
         // Charge rattle ramps with windup; calm pose under reduced motion.
-        let tilt = wave(1.7 + 7.0 * windup, i as f32, 0.06 + 0.14 * windup);
+        let tilt = wave(1.7 + rattle * windup, i as f32, 0.06 + 0.14 * windup);
         let (hw, hh) = if i % 2 == 0 { (8.2, 5.8) } else { (5.8, 8.2) };
         for face in [-1.0_f32, 1.0] {
             let crystal = V3::new(ax, face * 11.2, az) + dir * push;

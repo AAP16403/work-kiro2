@@ -247,7 +247,11 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
     let orbit = if reduce_motion {
         0.0
     } else {
-        time * if attacking { 2.2 } else { 0.58 }
+        time * match sub {
+            EnemySubState::LaserAttack => 3.2,
+            EnemySubState::LaserWingWindup | EnemySubState::LaserRefractDeploy => 2.2,
+            _ => 0.58,
+        }
     };
     let attack_flex = if !reduce_motion && attacking {
         (time * 7.5 + e.seed).sin() * 1.5
@@ -261,20 +265,21 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
         let speed01 = (e.vel.length() / HOVER_SPEED_REF).clamp(0.0, 1.0);
         (time * 2.6 + e.seed).sin() * (0.35 + 0.9 * speed01)
     };
-    // Wings open to the fan width as the commit windup charges, then the span settles.
-    let span = if sub == EnemySubState::LaserWingWindup {
-        SPAN_FOLDED + SPAN_SPREAD * w
-    } else {
-        (SPAN_FOLDED - SPAN_FOLD * w + attack_flex + hover).clamp(SPAN_MIN, SPAN_MAX)
+    // Wings flare wide during crystal deploy & wing windup, fold tightly on laser charge lock.
+    let span = match sub {
+        EnemySubState::LaserRefractDeploy => (SPAN_FOLDED + (SPAN_MAX - SPAN_FOLDED) * w).min(SPAN_MAX),
+        EnemySubState::LaserWingWindup => SPAN_FOLDED + SPAN_SPREAD * w,
+        _ => (SPAN_FOLDED - SPAN_FOLD * w + attack_flex + hover).clamp(SPAN_MIN, SPAN_MAX),
     };
     for side in [-1.0_f32, 1.0] {
         push_wing(&mut mesh, side, span);
     }
-    // The pylons squeeze inward during the charge telegraph.
-    let pylon_r = if sub == EnemySubState::LaserCharge {
-        PYLON_TIP_R - PYLON_CHARGE_SQUEEZE * w
-    } else {
-        PYLON_TIP_R
+    // Pylons push outward for RefractionNode deploy, squeeze tight for charge/attack lock.
+    let pylon_r = match sub {
+        EnemySubState::LaserCharge => PYLON_TIP_R - PYLON_CHARGE_SQUEEZE * w,
+        EnemySubState::LaserAttack => PYLON_TIP_R - PYLON_CHARGE_SQUEEZE * 0.85,
+        EnemySubState::LaserRefractDeploy => PYLON_TIP_R + 5.0 * w,
+        _ => PYLON_TIP_R,
     };
     let count = if e.ai.phase >= 2 { 4 } else { 2 };
     for i in 0..count {

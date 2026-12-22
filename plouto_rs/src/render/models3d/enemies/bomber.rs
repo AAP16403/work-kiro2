@@ -1,4 +1,4 @@
-//! Bomber role: quad-X mine layer. Static body, so there are no articulated parts.
+//! Bomber role: quad-X mine layer with articulated bomb-clamp fins and a rising molten payload.
 use super::super::geom::*;
 use super::super::EnemyAnim;
 
@@ -126,7 +126,60 @@ pub(crate) fn build_mesh() -> Mesh {
     mesh
 }
 
-/// No articulated parts.
-pub(crate) fn animated_parts(_a: &EnemyAnim<'_>) -> Mesh {
-    Mesh::default()
+/// Articulated parts: 4 hydraulic bomb-clamp fins and a rising central molten payload.
+pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
+    let EnemyAnim {
+        time,
+        seed,
+        windup,
+        reduce_motion,
+        is_stunned,
+        ..
+    } = *a;
+    let mut mesh = Mesh::default();
+    let w = windup.clamp(0.0, 1.0);
+    let charge = w * w * (3.0 - 2.0 * w);
+    let breath = if reduce_motion {
+        0.0
+    } else {
+        (time * 4.5 + seed).sin() * 0.35
+    };
+    let droop = if is_stunned { -1.2 } else { 0.0 };
+    // Four hydraulic outer bomb-clamp fins hinge outward & upward as windup rises.
+    for side in [-1.0_f32, 1.0] {
+        for forward in [-1.0_f32, 1.0] {
+            let base = V3::new(forward * 10.6, side * 10.6, 2.2 + droop * 0.4);
+            let out = 2.8 + charge * 2.6 + breath * 0.4;
+            let lift = 1.6 + charge * 4.0 + breath * 0.5 + droop;
+            let tip = V3::new(
+                forward * (10.6 + out),
+                side * (10.6 + out),
+                2.2 + lift,
+            );
+            tapered_rod(&mut mesh, base, tip, 1.45, 0.55, 6, Material::ShellLight);
+            tapered_rod(
+                &mut mesh,
+                base + V3::new(0.0, 0.0, 0.8),
+                tip + V3::new(0.0, 0.0, 0.6),
+                0.55,
+                0.28,
+                5,
+                Material::Accent,
+            );
+        }
+    }
+    // Central molten payload orb lifts out of the furnace bezel during BomberWindup.
+    let orb_r = 2.6 + charge * 2.1 + breath.abs() * 0.18;
+    mesh.ellipsoid(
+        V3::new(0.0, 0.0, 6.2 + charge * 3.8 + droop * 0.5),
+        V3::new(orb_r, orb_r, orb_r * 0.78),
+        10,
+        6,
+        if charge > 0.35 {
+            Material::Core
+        } else {
+            Material::Glow
+        },
+    );
+    mesh
 }

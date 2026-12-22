@@ -2580,3 +2580,288 @@ fn egg_sac_3d_model_splits_its_shell_as_hatching_approaches() {
         "the hatch opening pose should be preserved and stable in reduced-motion mode"
     );
 }
+
+#[test]
+fn hit_flash_brightens_enemy_and_boss_3d_meshes() {
+    use plouto_rs::render::models3d::{draw_boss_model, draw_enemy_model};
+    use plouto_rs::sim::enemy::Enemy;
+
+    let avg_luma = |batch: &SdfBatch| -> f32 {
+        let tris: Vec<_> = batch.instances.iter().filter(|i| i.kind == 4).collect();
+        assert!(!tris.is_empty());
+        tris.iter()
+            .map(|i| (i.color[0] + i.color[1] + i.color[2]) / 3.0)
+            .sum::<f32>()
+            / tris.len() as f32
+    };
+
+    let mut enemy = Enemy::new(9001, Vec2::ZERO, 100, 80.0, "tank");
+    let (mut a0, mut ad0) = (SdfBatch::default(), SdfBatch::default());
+    assert!(draw_enemy_model(
+        &enemy, &mut a0, &mut ad0, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.2, 0.0, 0.0, 0.0, 0.0, 1.0, [56, 226, 244], true,
+    ));
+    enemy.hit_flash_timer = 0.12;
+    let (mut a1, mut ad1) = (SdfBatch::default(), SdfBatch::default());
+    assert!(draw_enemy_model(
+        &enemy, &mut a1, &mut ad1, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.2, 0.0, 0.0, 0.0, 0.0, 1.0, [56, 226, 244], true,
+    ));
+    let (a0_luma, a1_luma) = (avg_luma(&a0), avg_luma(&a1));
+    assert!(
+        a1_luma > a0_luma + 0.08 && a1_luma > a0_luma * 1.5,
+        "enemy hit flash should visibly brighten 3D faces (idle={a0_luma:.4}, flash={a1_luma:.4})"
+    );
+
+    let mut boss = Enemy::new(9002, Vec2::ZERO, 1000, 80.0, "boss_brute");
+    let (mut ba0, mut bad0) = (SdfBatch::default(), SdfBatch::default());
+    assert!(draw_boss_model(
+        &boss, &mut ba0, &mut bad0, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.0, 0.0, 0.0, [255, 149, 54], true,
+    ));
+    boss.hit_flash_timer = 0.12;
+    let (mut ba1, mut bad1) = (SdfBatch::default(), SdfBatch::default());
+    assert!(draw_boss_model(
+        &boss, &mut ba1, &mut bad1, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.0, 0.0, 0.0, [255, 149, 54], true,
+    ));
+    let (ba0_luma, ba1_luma) = (avg_luma(&ba0), avg_luma(&ba1));
+    assert!(
+        ba1_luma > ba0_luma + 0.08 && ba1_luma > ba0_luma * 1.5,
+        "boss hit flash should visibly brighten 3D faces (idle={ba0_luma:.4}, flash={ba1_luma:.4})"
+    );
+}
+
+#[test]
+fn bomber_articulation_and_engineer_bolt_pose_and_role_states() {
+    use plouto_rs::render::models3d::draw_enemy_model_posed;
+    use plouto_rs::sim::enemy::{Enemy, EnemySubState};
+
+    let mesh_coords = |batch: &SdfBatch| -> Vec<f32> {
+        batch
+            .instances
+            .iter()
+            .filter(|i| i.kind == 4)
+            .flat_map(|i| [i.p0[0], i.p0[1], i.p1[0], i.p1[1], i.params[0], i.params[1]])
+            .collect()
+    };
+    let delta = |a: &[f32], b: &[f32]| -> f32 {
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum()
+    };
+
+    // Bomber clamp fins & rising molten payload orb
+    let mut bomber = Enemy::new(9010, Vec2::ZERO, 100, 80.0, "bomber");
+    let (mut ba, mut bad) = (SdfBatch::default(), SdfBatch::default());
+    assert!(draw_enemy_model_posed(
+        &bomber, &mut ba, &mut bad, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 157, 63], true, false, false,
+    ));
+    bomber.ai.sub_state = EnemySubState::BomberWindup;
+    let (mut bw, mut bwd) = (SdfBatch::default(), SdfBatch::default());
+    assert!(draw_enemy_model_posed(
+        &bomber, &mut bw, &mut bwd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.9, 1.0, [255, 157, 63], true, false, false,
+    ));
+    assert!(delta(&mesh_coords(&ba), &mesh_coords(&bw)) > 20.0, "bomber clamps and payload should articulate during windup");
+    let (mut br2, mut brd2) = (SdfBatch::default(), SdfBatch::default());
+    assert!(draw_enemy_model_posed(
+        &bomber, &mut br2, &mut brd2, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 2.0, 0.9, 1.0, [255, 157, 63], true, false, false,
+    ));
+    assert_eq!(mesh_coords(&bw), mesh_coords(&br2), "bomber reduced motion must stay steady");
+
+    // Engineer Arc-Bolt vs Mine pose
+    let mut eng = Enemy::new(9011, Vec2::ZERO, 100, 70.0, "engineer");
+    eng.ai.sub_state = EnemySubState::EngineerWindup;
+    let (mut em, mut emd) = (SdfBatch::default(), SdfBatch::default());
+    assert!(draw_enemy_model_posed(
+        &eng, &mut em, &mut emd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.85, 1.0, [91, 255, 191], true, false, false,
+    ));
+    eng.ai.engineer_bolt_mode = true;
+    let (mut eb, mut ebd) = (SdfBatch::default(), SdfBatch::default());
+    assert!(draw_enemy_model_posed(
+        &eng, &mut eb, &mut ebd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.85, 1.0, [91, 255, 191], true, false, false,
+    ));
+    assert!(delta(&mesh_coords(&em), &mesh_coords(&eb)) > 20.0, "engineer arc-bolt pose should differ from mine placement pose");
+    assert!(ebd.instances.len() > emd.instances.len(), "engineer arc-bolt should add a bridging electric arc");
+
+    // Flyer dash, Sniper recover recoil, Charger skid-brake, Swarm active surge
+    let mut flyer = Enemy::new(9012, Vec2::ZERO, 100, 90.0, "flyer");
+    let (mut fi, mut fid) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(&flyer, &mut fi, &mut fid, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [110, 220, 255], true, false, false);
+    flyer.ai.sub_state = EnemySubState::FlyerDashing;
+    let (mut fd, mut fdd) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(&flyer, &mut fd, &mut fdd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [110, 220, 255], true, false, false);
+    assert!(delta(&mesh_coords(&fi), &mesh_coords(&fd)) > 20.0, "flyer dash should hold swept dive pose");
+
+    let mut sniper = Enemy::new(9013, Vec2::ZERO, 100, 90.0, "sniper");
+    let (mut si, mut sid) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(&sniper, &mut si, &mut sid, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [236, 95, 255], true, false, false);
+    sniper.ai.sub_state = EnemySubState::SniperRecover;
+    let (mut sr, mut srd) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(&sniper, &mut sr, &mut srd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [236, 95, 255], true, false, false);
+    assert!(delta(&mesh_coords(&si), &mesh_coords(&sr)) > 4.0, "sniper recover should retract its rail");
+
+    let mut charger = Enemy::new(9014, Vec2::ZERO, 100, 90.0, "charger");
+    let (mut ci, mut cid) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(&charger, &mut ci, &mut cid, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 137, 48], true, false, false);
+    charger.ai.charge_brake_t = 0.2;
+    let (mut cb, mut cbd) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(&charger, &mut cb, &mut cbd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 137, 48], true, false, false);
+    assert!(delta(&mesh_coords(&ci), &mesh_coords(&cb)) > 20.0, "charger skid-brake should splay horns and flare retro sparks");
+
+    let swarm = Enemy::new(9015, Vec2::ZERO, 100, 70.0, "swarm");
+    let (mut swi, mut swid) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(&swarm, &mut swi, &mut swid, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 105, 76], true, false, false);
+    let (mut sws, mut swsd) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(&swarm, &mut sws, &mut swsd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 105, 76], true, false, true);
+    assert!(delta(&mesh_coords(&swi), &mesh_coords(&sws)) > 15.0, "swarm active surge should tuck wings and extend thruster");
+}
+
+#[test]
+fn rules_v18_boss_substates_and_hazards_render_cleanly() {
+    use plouto_rs::render::models3d::draw_boss_model;
+    use plouto_rs::sim::enemy::{Enemy, EnemySubState};
+    use plouto_rs::sim::hazards::{ArenaCage, BossMeteor, GravityField, PhalanxSpear, RefractionNode, Trap};
+    use plouto_rs::sim::projectile::Projectile;
+
+    let render_boss = |e: &Enemy, windup: f32, time: f32, rm: bool| -> Vec<f32> {
+        let (mut a, mut ad) = (SdfBatch::default(), SdfBatch::default());
+        assert!(draw_boss_model(e, &mut a, &mut ad, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.0, time, windup, [200, 180, 255], rm));
+        a.instances
+            .iter()
+            .filter(|i| i.kind == 4)
+            .flat_map(|i| [i.p0[0], i.p0[1], i.p1[0], i.p1[1], i.params[0], i.params[1]])
+            .collect()
+    };
+    let delta = |a: &[f32], b: &[f32]| -> f32 { a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum() };
+
+    // Forge Warden rotating back gear & Slag windup pose
+    let mut forge = Enemy::new(9101, Vec2::ZERO, 1000, 80.0, "boss_trapmaster");
+    let f_t0 = render_boss(&forge, 0.0, 0.0, false);
+    let f_t1 = render_boss(&forge, 0.0, 1.0, false);
+    assert!(delta(&f_t0, &f_t1) > 40.0, "Forge Warden back gear should rotate over time");
+    forge.ai.sub_state = EnemySubState::TrapmasterSlagWindup;
+    let f_slag = render_boss(&forge, 0.9, 0.0, true);
+    forge.ai.sub_state = EnemySubState::TrapmasterTelegraph;
+    let f_tele = render_boss(&forge, 0.9, 0.0, true);
+    assert!(delta(&f_slag, &f_tele) > 40.0, "Forge Warden slag windup should hoist gauntlets overhead");
+
+    // Gorgon Juggernaut seismic & boulder windups
+    let mut brute = Enemy::new(9102, Vec2::ZERO, 1000, 80.0, "boss_brute");
+    brute.ai.sub_state = EnemySubState::BruteTelegraph;
+    let b_tele = render_boss(&brute, 0.9, 0.0, true);
+    brute.ai.sub_state = EnemySubState::BruteSeismicWindup;
+    let b_seis = render_boss(&brute, 0.9, 0.0, true);
+    brute.ai.sub_state = EnemySubState::BruteBoulderWindup;
+    let b_bould = render_boss(&brute, 0.9, 0.0, true);
+    assert!(delta(&b_tele, &b_seis) > 40.0);
+    assert!(delta(&b_seis, &b_bould) > 40.0);
+
+    // Storm Sovereign teleport collapse vs cage flare vs spiral
+    let mut thunder = Enemy::new(9103, Vec2::ZERO, 1000, 80.0, "boss_thunder");
+    thunder.ai.sub_state = EnemySubState::ThunderTeleportOut;
+    thunder.ai.sub_timer = 0.05;
+    let t_out = render_boss(&thunder, 0.8, 0.2, true);
+    thunder.ai.sub_state = EnemySubState::ThunderCageWindup;
+    let t_cage = render_boss(&thunder, 0.8, 0.2, true);
+    assert!(delta(&t_out, &t_cage) > 40.0);
+
+    // Full draw_world smoke check with Rules v18 hazards & signature projectiles
+    let mut state = SimState::new(RunSetup { seed: 77, view_w: 1280, view_h: 720, ..RunSetup::default() });
+    state.traps.push(Trap::new(Vec2::new(60.0, 0.0), 28.0, 12, 6.0, 0.6, "spike"));
+    let mut stake1 = Trap::new(Vec2::new(-80.0, 40.0), 26.0, 14, 6.0, 0.5, "nexus_stake");
+    stake1.t = 0.6;
+    let mut stake2 = Trap::new(Vec2::new(20.0, 40.0), 26.0, 14, 6.0, 0.5, "nexus_stake");
+    stake2.t = 0.6;
+    state.traps.push(stake1);
+    state.traps.push(stake2);
+    state.arena_cages.push(ArenaCage {
+        owner_id: 1,
+        source: "boss_abyss_gaze".to_string(),
+        center: Vec2::ZERO,
+        start_radius: 260.0,
+        target_radius: 220.0,
+        current_radius: 240.0,
+        warn_total: 0.6,
+        warn_left: 0.0,
+        ttl: 5.0,
+        contact_damage: 10,
+    });
+    state.boss_meteors.push(BossMeteor {
+        owner_id: 1,
+        source: "boss_abyss_gaze".to_string(),
+        pos: Vec2::new(90.0, -60.0),
+        radius: 44.0,
+        damage: 14,
+        warn_total: 1.0,
+        warn_left: 0.4,
+        color: [165, 118, 255],
+    });
+    state.refraction_nodes.push(RefractionNode {
+        id: 1,
+        owner_id: 1,
+        source: "boss_laser".to_string(),
+        pos: Vec2::new(-120.0, -40.0),
+        target_pos: Vec2::new(-120.0, -40.0),
+        hp: 40,
+        max_hp: 60,
+        radius: 18.0,
+        ttl: 5.0,
+        active_angles_deg: [0.0, 120.0, 240.0],
+        fire_cd: 1.0,
+        fired_beams: false,
+    });
+    state.phalanx_spears.push(PhalanxSpear {
+        id: 1,
+        owner_id: 1,
+        source: "boss_womb_core".to_string(),
+        pos: Vec2::new(40.0, 110.0),
+        dir: Vec2::new(0.0, -1.0),
+        orbit_offset: Vec2::ZERO,
+        stage_delay: 0.0,
+        lock_total: 0.24,
+        lock_left: 0.1,
+        speed: 420.0,
+        damage: 14,
+        embed_as_stake: true,
+        stake_target: Vec2::ZERO,
+        launched: false,
+        ttl: 3.0,
+    });
+    state.gravity_fields.push(GravityField {
+        owner_id: 1,
+        source: "boss_eclipse_archon".to_string(),
+        center: Vec2::ZERO,
+        pull_strength: 72.0,
+        safe_angle_rad: 0.3,
+        safe_half_arc_rad: 0.45,
+        angular_vel_rad_s: 0.3,
+        warn_total: 0.9,
+        warn_left: 0.0,
+        ttl: 4.0,
+        outer_damage: 16,
+        pulse_cd: 0.5,
+    });
+    for (src, kind) in [
+        ("tank", "bullet"),
+        ("engineer", "arc_bolt"),
+        ("boss", "boomerang_lance"),
+        ("boss", "spear"),
+        ("boss", "egg_pod"),
+        ("boss", "slag_boulder"),
+        ("boss", "bullet"),
+    ] {
+        state
+            .projectiles
+            .push(Projectile::new(Vec2::new(10.0, 10.0), Vec2::new(120.0, 20.0), 10, 2.0, "enemy", kind).with_source(src));
+    }
+
+    let mut world = WorldRenderer::new();
+    world.reset(&state);
+    let (mut wa, mut wadd, mut ua, mut ut) = (
+        SdfBatch::with_capacity(512),
+        SdfBatch::with_capacity(512),
+        SdfBatch::with_capacity(128),
+        plouto_rs::render::text::TextBatch::default(),
+    );
+    world.draw_world(&state, 1.0, 1280.0, 720.0, Vec2::new(1.0, 0.0), None, false, &mut wa, &mut wadd, &mut ua, &mut ut, 1.0);
+    assert!(!wa.instances.is_empty() && !wadd.instances.is_empty());
+    for inst in wa.instances.iter().chain(wadd.instances.iter()) {
+        assert!(inst.p0[0].is_finite() && inst.p0[1].is_finite());
+        assert!(inst.p1[0].is_finite() && inst.p1[1].is_finite());
+    }
+}

@@ -245,17 +245,25 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         windup,
         reduce_motion,
         move_speed,
+        is_stunned,
+        engineer_bolt_mode,
+        support_pulse,
         ..
     } = *a;
     let mut mesh = Mesh::default();
     mesh.faces.reserve(512);
     let w = windup.clamp(0.0, 1.0);
-    let lift = CLAW_LIFT * w;
-    let pinch = CLAW_PINCH * w;
-    let reach = CLAW_REACH * w;
-    // Sway grows with travel speed and is damped as the claws lock onto the drop point.
+    let (lift, pinch, reach) = if is_stunned {
+        (-3.0, -0.5, -0.6)
+    } else if engineer_bolt_mode {
+        (CLAW_LIFT * w, -2.2 * w, 4.5 * w)
+    } else {
+        (CLAW_LIFT * w, CLAW_PINCH * w, CLAW_REACH * w)
+    };
+    // Sway grows with travel speed and is damped as the claws lock onto the drop point or stun.
     let move_n = (move_speed / MOVE_SPEED_REF).clamp(0.0, 1.0);
-    let sway_amp = SWAY_AMP * (1.0 + 0.6 * move_n) * (1.0 - 0.8 * w);
+    let sway_damp = if is_stunned { 0.2 } else { 1.0 - 0.8 * w };
+    let sway_amp = SWAY_AMP * (1.0 + 0.6 * move_n) * sway_damp;
     for side in [-1.0_f32, 1.0] {
         let sway = if reduce_motion {
             0.0
@@ -269,24 +277,44 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
     } else {
         (time * HOVER_RATE + seed).sin() * HOVER_BOB
     };
+    let pulse = (support_pulse / 0.8).clamp(0.0, 1.0);
     mesh.torus(
         V3::new(0.0, 0.0, -3.6 + hover),
-        12.4,
+        12.4 + pulse * 1.8,
         0.9,
         20,
         8,
         2,
         Material::Glow,
     );
+    if pulse > 0.02 {
+        mesh.torus(
+            V3::new(0.0, 0.0, 19.8 + hover * 0.4),
+            3.6 + pulse * 2.2,
+            0.48,
+            14,
+            6,
+            2,
+            Material::Glow,
+        );
+    }
     // Emitter in front of the claws grows through windup and is absent at rest.
     if w > 0.0 {
-        let r = 0.5 + 1.2 * w;
+        let r = if engineer_bolt_mode {
+            0.8 + 1.5 * w
+        } else {
+            0.5 + 1.2 * w
+        };
         mesh.ellipsoid(
             V3::new(16.0 + reach, 0.0, -4.0 + lift),
             V3::new(r, r, r),
             8,
             6,
-            Material::Core,
+            if engineer_bolt_mode {
+                Material::Glow
+            } else {
+                Material::Core
+            },
         );
     }
     mesh

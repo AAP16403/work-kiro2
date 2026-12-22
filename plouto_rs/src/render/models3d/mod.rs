@@ -15,8 +15,8 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::OnceLock;
 
 use crate::render::sdf::{linear_rgba_f, mix_rgb, SdfBatch};
-use crate::sim::config::ISO_SCALE_Y;
-use crate::sim::enemy::{Enemy, EnemySubState};
+use crate::sim::config::{ISO_SCALE_Y, SNIPER_AIM_SECONDS, SNIPER_LOCK_SECONDS};
+use crate::sim::enemy::{AttackPhase, Enemy, EnemySubState};
 use crate::sim::math::Vec2;
 
 use self::geom::*;
@@ -96,8 +96,7 @@ fn model_preview_fit_scale(behavior: &str, target_radius: f32) -> Option<f32> {
         .find_map(|(key, extent)| (*key == behavior).then_some(target_radius / extent.max(1e-3)))
 }
 
-/// Inputs for one regular enemy's articulated pose. Mirrors the parameters of the
-/// former single-function animated pose builder, so call sites only change shape.
+/// Inputs for one regular enemy's articulated pose derived from live sim state.
 #[derive(Clone, Copy)]
 pub(crate) struct EnemyAnim<'a> {
     pub(crate) behavior: &'a str,
@@ -109,6 +108,16 @@ pub(crate) struct EnemyAnim<'a> {
     pub(crate) move_speed: f32,
     pub(crate) tank_attack: f32,
     pub(crate) charger_dashing: bool,
+    pub(crate) is_active: bool,
+    pub(crate) is_recovering: bool,
+    pub(crate) is_dodging: bool,
+    pub(crate) dodge_side: f32,
+    pub(crate) is_stunned: bool,
+    pub(crate) engineer_bolt_mode: bool,
+    pub(crate) support_pulse: f32,
+    pub(crate) spitter_wide: bool,
+    pub(crate) tank_burst_active: bool,
+    pub(crate) swarm_surging: bool,
 }
 
 static POD_MESH: OnceLock<PodMesh> = OnceLock::new();
@@ -240,6 +249,16 @@ fn build_model_preview_extents() -> Vec<(&'static str, f32)> {
             move_speed: 0.0,
             tank_attack: 0.0,
             charger_dashing: false,
+            is_active: false,
+            is_recovering: false,
+            is_dodging: false,
+            dodge_side: 0.0,
+            is_stunned: false,
+            engineer_bolt_mode: false,
+            support_pulse: 0.0,
+            spitter_wide: false,
+            tank_burst_active: false,
+            swarm_surging: false,
         });
         mesh.faces.extend(articulated.faces);
         result.push((behavior, mesh_projected_extent(&mesh)));
@@ -480,6 +499,22 @@ pub fn draw_boss_model(
             [156, 229, 255],
         ];
     }
+    let hit_flash = (e.hit_flash_timer / 0.12).clamp(0.0, 1.0);
+    // Apply consistent rage crimson-hot escalation and subtle phase intensification to all 8 bosses.
+    if rage {
+        colors[3] = mix_rgb(colors[3], [255, 68, 92], 0.36);
+        colors[4] = mix_rgb(colors[4], [255, 68, 92], 0.38);
+    } else if e.ai.phase > 0 {
+        let p_boost = e.ai.phase.clamp(0, 2) as f32 * 0.07;
+        colors[4] = mix_rgb(colors[4], [255, 240, 215], p_boost);
+    }
+    if hit_flash > 0.0 {
+        let f = hit_flash * 0.72;
+        for (idx, slot) in colors.iter_mut().enumerate() {
+            let amt = if idx == 5 || idx == 7 { f * 0.45 } else { f };
+            *slot = mix_rgb(*slot, [255, 252, 244], amt);
+        }
+    }
     let bob = if reduce_motion {
         0.0
     } else {
@@ -489,6 +524,9 @@ pub fn draw_boss_model(
         let attack_lean = match e.ai.sub_state {
             EnemySubState::BruteCharge => 0.18,
             EnemySubState::BruteTelegraph => windup * 0.14,
+            EnemySubState::BruteSeismicWindup => -windup * 0.20,
+            EnemySubState::BruteBoulderWindup => -windup * 0.12,
+            EnemySubState::BruteStun => 0.14,
             _ => 0.0,
         };
         bob + attack_lean
@@ -573,6 +611,7 @@ pub fn draw_boss_model(
     } else {
         1.0
     };
+    let rage_glow_boost = if rage { 0.25 } else { 0.0 };
     if e.behavior == "boss_brute" {
         for side in [-1.0_f32, 1.0] {
             let eye = project_player_point(
@@ -587,7 +626,7 @@ pub fn draw_boss_model(
                 eye[0],
                 eye[1],
                 1.45 * scale * pulse,
-                linear_rgba_f(signature, 0.88, 1.38 + windup * 0.18),
+                linear_rgba_f(signature, 0.88, 1.38 + windup * 0.18 + rage_glow_boost),
             );
             add.circle(
                 eye[0],
@@ -596,12 +635,48 @@ pub fn draw_boss_model(
                 linear_rgba_f([255, 240, 196], 0.94, 1.2),
             );
         }
+        // Exhaust stack flames flare on Charge, Seismic Windup, and Rage.
+        let exhaust_hot = match e.ai.sub_state {
+            EnemySubState::BruteCharge => 1.0,
+            EnemySubState::BruteSeismicWindup => 0.65 + windup * 0.35,
+            EnemySubState::BruteBoulderWindup => 0.55 + windup * 0.3,
+            _ if rage => 0.72,
+            _ => 0.25,
+        };
+        if exhaust_hot > 0.3 || rage {
+            for side in [-1.0_f32, 1.0] {
+                let stack = project_player_point(
+                    V3::new(-20.5, side * 12.0, 22.0),
+                    center,
+                    scale,
+                    pitch,
+                    roll,
+                    yaw,
+                );
+                add.ellipse_glow(
+                    stack[0],
+                    stack[1],
+                    (3.4 + exhaust_hot * 4.4) * scale * pulse,
+                    (2.8 + exhaust_hot * 3.8) * scale * pulse,
+                    1.6,
+                    linear_rgba_f(
+                        if rage { [255, 86, 62] } else { [255, 148, 52] },
+                        0.26 + exhaust_hot * 0.34,
+                        1.45 + exhaust_hot * 0.4,
+                    ),
+                );
+            }
+        }
     } else if e.behavior != "boss_eclipse_archon" && eye_visibility > 0.035 {
         add.circle(
             core[0],
             core[1],
             core_radius * pulse * (1.0 + windup * 0.12),
-            linear_rgba_f(signature, 0.88 * eye_visibility, 1.42 + windup * 0.2),
+            linear_rgba_f(
+                signature,
+                0.88 * eye_visibility,
+                1.42 + windup * 0.2 + rage_glow_boost,
+            ),
         );
         add.circle(
             core[0],
@@ -610,16 +685,102 @@ pub fn draw_boss_model(
             linear_rgba_f([255, 255, 242], 0.92 * eye_visibility, 1.25),
         );
     }
+    if e.behavior == "boss_thunder"
+        && (rage
+            || matches!(
+                e.ai.sub_state,
+                EnemySubState::ThunderWindup
+                    | EnemySubState::ThunderCageWindup
+                    | EnemySubState::ThunderSpiralAttack
+            ))
+    {
+        let c_pts = bosses::thunder::crystal_world_anchors(e, time, windup, reduce_motion);
+        let proj: [[f32; 2]; 4] = c_pts.map(|p| project_player_point(p, center, scale, pitch, roll, yaw));
+        let arc_col = if rage { [255, 118, 128] } else { [125, 232, 255] };
+        let core_col = [255, 248, 200];
+        for i in 0..4 {
+            let a = proj[i];
+            let b = proj[(i + 1) % 4];
+            let mx = (a[0] + b[0]) * 0.5;
+            let my = (a[1] + b[1]) * 0.5;
+            let (jx, jy) = if reduce_motion {
+                (0.0, 0.0)
+            } else {
+                let s = (time * 34.0 + i as f32 * 2.1).sin();
+                let c = (time * 29.0 + i as f32 * 1.7).cos();
+                (s * 5.0 * scale, c * 5.0 * scale)
+            };
+            add.line(a[0], a[1], mx + jx, my + jy, 2.0 * scale, linear_rgba_f(arc_col, 0.65, 1.9));
+            add.line(mx + jx, my + jy, b[0], b[1], 2.0 * scale, linear_rgba_f(arc_col, 0.65, 1.9));
+            add.line(a[0], a[1], mx + jx, my + jy, 0.9 * scale, linear_rgba_f(core_col, 0.85, 2.2));
+            add.line(mx + jx, my + jy, b[0], b[1], 0.9 * scale, linear_rgba_f(core_col, 0.85, 2.2));
+        }
+    }
+    if e.behavior == "boss_laser" {
+        if e.ai.sub_state == EnemySubState::LaserAttack {
+            let eye_top = project_player_point(V3::new(20.6, 0.0, 12.0), center, scale, pitch, roll, yaw);
+            let eye_bot = project_player_point(V3::new(20.6, 0.0, -5.0), center, scale, pitch, roll, yaw);
+            add.line(
+                eye_top[0],
+                eye_top[1],
+                eye_bot[0],
+                eye_bot[1],
+                2.8 * scale,
+                linear_rgba_f([255, 185, 255], 0.92, 2.4),
+            );
+            add.circle(core[0], core[1], 4.2 * scale, linear_rgba_f([255, 250, 255], 0.95, 2.6));
+        } else if e.ai.sub_state == EnemySubState::LaserRefractDeploy {
+            for side in [-1.0_f32, 1.0] {
+                let tip = project_player_point(
+                    V3::new(17.2, side * 37.5, 4.0),
+                    center,
+                    scale,
+                    pitch,
+                    roll,
+                    yaw,
+                );
+                add.ring(
+                    tip[0],
+                    tip[1],
+                    (4.5 + windup * 3.5) * scale,
+                    (4.5 + windup * 3.5) * scale,
+                    1.6 * scale,
+                    linear_rgba_f([115, 245, 255], 0.72 + windup * 0.25, 2.1),
+                );
+            }
+        }
+    }
     if e.behavior == "boss_abyss_gaze" && eye_visibility > 0.08 {
+        let is_scissor = e.ai.sub_state == EnemySubState::AbyssScissorWindup;
         let pupil = project_player_point(V3::new(0.0, -13.8, 0.0), center, scale, pitch, roll, yaw);
+        let pupil_rx = if is_scissor { 0.85 } else { 1.5 } * scale;
+        let pupil_ry = if is_scissor { 7.6 } else { 6.2 } * scale;
         add.ellipse(
             pupil[0],
             pupil[1],
-            1.5 * scale,
-            6.2 * scale,
+            pupil_rx,
+            pupil_ry,
             0.0,
             linear_rgba_f([8, 13, 31], 0.96 * eye_visibility, 1.0),
         );
+        if is_scissor {
+            for side in [-1.0_f32, 1.0] {
+                let flare = project_player_point(
+                    V3::new(side * 10.5, -13.0, 0.0),
+                    center,
+                    scale,
+                    pitch,
+                    roll,
+                    yaw,
+                );
+                add.circle(
+                    flare[0],
+                    flare[1],
+                    (2.4 + windup * 2.2) * scale,
+                    linear_rgba_f([95, 248, 255], (0.72 + windup * 0.25) * eye_visibility, 2.2),
+                );
+            }
+        }
         if !reduce_motion {
             let glint =
                 project_player_point(V3::new(-3.2, -13.2, 3.4), center, scale, pitch, roll, yaw);
@@ -630,6 +791,32 @@ pub fn draw_boss_model(
                 linear_rgba_f([245, 255, 255], 0.9 * eye_visibility, 1.2),
             );
         }
+    }
+    if e.behavior == "boss_eclipse_archon"
+        && matches!(
+            e.ai.sub_state,
+            EnemySubState::EclipseTotalityWindup | EnemySubState::EclipseTotalityActive
+        )
+    {
+        let active = e.ai.sub_state == EnemySubState::EclipseTotalityActive;
+        let horizon = project_player_point(V3::ZERO, center, scale, pitch, roll, yaw);
+        let halo_r = (if active { 23.0 } else { 19.0 + windup * 5.0 }) * scale * pulse;
+        add.ring(
+            horizon[0],
+            horizon[1],
+            halo_r,
+            halo_r * 0.88,
+            (if active { 3.6 } else { 2.4 }) * scale,
+            linear_rgba_f([135, 248, 255], if active { 0.92 } else { 0.65 }, 2.3),
+        );
+        add.ring(
+            horizon[0],
+            horizon[1],
+            halo_r * 1.18,
+            halo_r * 1.04,
+            1.8 * scale,
+            linear_rgba_f([210, 92, 255], if active { 0.78 } else { 0.45 }, 2.0),
+        );
     }
     if e.ai.sub_state == EnemySubState::EclipseCharge {
         let f_yaw = player_yaw(facing);
@@ -680,6 +867,43 @@ pub fn draw_enemy_model(
     color: [u8; 3],
     reduce_motion: bool,
 ) -> bool {
+    draw_enemy_model_posed(
+        e,
+        alpha,
+        add,
+        center,
+        facing,
+        scale,
+        pitch,
+        roll,
+        time,
+        windup,
+        opacity,
+        color,
+        reduce_motion,
+        false,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_enemy_model_posed(
+    e: &Enemy,
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    center: [f32; 2],
+    facing: Vec2,
+    scale: f32,
+    pitch: f32,
+    roll: f32,
+    time: f32,
+    windup: f32,
+    opacity: f32,
+    color: [u8; 3],
+    reduce_motion: bool,
+    is_stunned: bool,
+    swarm_surging: bool,
+) -> bool {
     let behavior = e.behavior.as_str();
     let mesh = match behavior {
         "chaser" => chaser_mesh(),
@@ -708,7 +932,7 @@ pub fn draw_enemy_model(
         "ranged" => [255, 142, 51],
         _ => [90, 225, 255],
     };
-    let colors = if behavior == "tank" {
+    let mut colors = if behavior == "tank" {
         [
             [56, 65, 79],
             [126, 137, 153],
@@ -842,6 +1066,48 @@ pub fn draw_enemy_model(
         ]
     };
     let yaw = player_yaw(facing);
+    let hit_flash = (e.hit_flash_timer / 0.12).clamp(0.0, 1.0);
+    if windup > 0.05 && hit_flash <= 0.0 {
+        let boost = (windup * 0.22).clamp(0.0, 0.22);
+        colors[3] = mix_rgb(colors[3], [255, 248, 224], boost);
+        colors[4] = mix_rgb(colors[4], [255, 248, 224], boost);
+        colors[5] = mix_rgb(colors[5], [255, 248, 224], boost);
+    }
+    if is_stunned {
+        colors[1] = mix_rgb(colors[1], [165, 232, 255], 0.25);
+        colors[4] = mix_rgb(colors[4], [165, 232, 255], 0.25);
+    }
+    if hit_flash > 0.0 {
+        let f = hit_flash * 0.72;
+        for (idx, slot) in colors.iter_mut().enumerate() {
+            let amt = if idx == 5 || idx == 7 { f * 0.45 } else { f };
+            *slot = mix_rgb(*slot, [255, 252, 244], amt);
+        }
+    }
+    let pitch = if is_stunned && !reduce_motion {
+        pitch + (time * 31.0 + e.seed).sin() * 0.04
+    } else {
+        pitch
+    };
+    let roll = if is_stunned && !reduce_motion {
+        roll + (time * 37.0 + e.seed * 1.3).cos() * 0.05
+    } else {
+        roll
+    };
+    let attack_phase = e.attack_phase();
+    let is_active = matches!(attack_phase, AttackPhase::Active)
+        || e.ai.charger_dashing
+        || e.ai.lunge_t > 0.0
+        || swarm_surging;
+    let is_recovering = matches!(attack_phase, AttackPhase::Recover)
+        || e.ai.charge_brake_t > 0.0
+        || e.ai.post_lunge_t > 0.0;
+    let is_dodging = e.ai.dodge_active_left > 0.0;
+    let dodge_side = if is_dodging {
+        (facing.x * e.ai.dodge_direction.y - facing.y * e.ai.dodge_direction.x).clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
     let tank_attack = if behavior == "tank" && e.ai.sub_state == EnemySubState::TankWindup {
         windup.clamp(0.0, 1.0)
     } else {
@@ -867,10 +1133,21 @@ pub fn draw_enemy_model(
         move_speed: e.vel.length(),
         tank_attack,
         charger_dashing: e.ai.charger_dashing,
+        is_active,
+        is_recovering,
+        is_dodging,
+        dodge_side,
+        is_stunned,
+        engineer_bolt_mode: e.ai.engineer_bolt_mode,
+        support_pulse: e.ai.support_pulse,
+        spitter_wide: e.ai.volley_mode != 0,
+        tank_burst_active: e.ai.burst_shots_left > 0,
+        swarm_surging,
     });
     if matches!(
         behavior,
         "chaser"
+            | "bomber"
             | "flyer"
             | "swarm"
             | "egg_sac"
@@ -991,6 +1268,40 @@ pub fn draw_enemy_model(
                     1.55,
                     linear_rgba_f([255, 145, 70], opacity * 0.12, 1.05),
                 );
+                for side in [-1.0_f32, 1.0] {
+                    let tip = project_player_point(
+                        V3::new(35.5, side * 1.4, 21.0),
+                        center,
+                        scale,
+                        pitch,
+                        roll,
+                        yaw,
+                    );
+                    add.circle(
+                        tip[0],
+                        tip[1],
+                        2.1 * scale * pulse,
+                        linear_rgba_f([255, 224, 142], opacity * 0.85, 1.6),
+                    );
+                }
+            } else if e.ai.charge_brake_t > 0.0 {
+                let brake = (e.ai.charge_brake_t / 0.25).clamp(0.0, 1.0);
+                for side in [-1.0_f32, 1.0] {
+                    let retro = project_player_point(
+                        V3::new(14.0, side * 15.5, 4.5),
+                        center,
+                        scale,
+                        pitch,
+                        roll,
+                        yaw,
+                    );
+                    add.circle(
+                        retro[0],
+                        retro[1],
+                        (1.6 + brake * 1.8) * scale,
+                        linear_rgba_f([255, 232, 185], opacity * (0.45 + brake * 0.45), 1.5),
+                    );
+                }
             }
         }
     }
@@ -1004,6 +1315,31 @@ pub fn draw_enemy_model(
         );
     }
     if behavior == "bomber" {
+        let b_wind = if e.ai.sub_state == EnemySubState::BomberWindup {
+            windup.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if b_wind > 0.01 {
+            for side in [-1.0_f32, 1.0] {
+                for forward in [-1.0_f32, 1.0] {
+                    let arm_tip = project_player_point(
+                        V3::new(forward * 13.5, side * 13.5, 2.1),
+                        center,
+                        scale,
+                        pitch,
+                        roll,
+                        yaw,
+                    );
+                    add.circle(
+                        arm_tip[0],
+                        arm_tip[1],
+                        (1.2 + b_wind * 1.5) * scale,
+                        linear_rgba_f([255, 200, 96], opacity * (0.45 + b_wind * 0.45), 1.45),
+                    );
+                }
+            }
+        }
         let strobe_hz = if e.ai.sub_state == EnemySubState::BomberWindup {
             16.0
         } else {
@@ -1023,6 +1359,7 @@ pub fn draw_enemy_model(
             1.6,
             linear_rgba_f([255, 145, 48], opacity * 0.13, 1.18),
         );
+        // Keep this central furnace circle as the last additive push in the bomber branch.
         add.circle(
             core[0],
             core[1],
@@ -1085,6 +1422,25 @@ pub fn draw_enemy_model(
                     opacity * (0.48 + 0.42 * charge),
                     1.35,
                 ),
+            );
+            if behavior == "sniper" && windup >= (1.0 - SNIPER_LOCK_SECONDS / SNIPER_AIM_SECONDS) {
+                add.circle(
+                    p[0],
+                    p[1],
+                    (2.8 + charge * 1.4) * scale,
+                    linear_rgba_f([255, 145, 215], opacity * 0.85, 2.0),
+                );
+            }
+        }
+        if behavior == "sniper" {
+            let eng = project_player_point(V3::new(-30.0, 0.0, 1.4), center, scale, pitch, roll, yaw);
+            add.ellipse_glow(
+                eng[0],
+                eng[1],
+                3.0 * scale * pulse,
+                2.0 * scale * pulse,
+                1.5,
+                linear_rgba_f([210, 105, 255], opacity * 0.18, 1.35),
             );
         }
     }
@@ -1180,6 +1536,7 @@ pub fn draw_enemy_model(
             0.86 + 0.14 * (time * 5.2 + e.seed).sin()
         };
         let charge = windup.clamp(0.0, 1.0);
+        let splay = charge * if e.ai.volley_mode != 0 { 3.6 } else { 1.0 };
         for side in [-1.0_f32, 1.0] {
             let sac = project_player_point(
                 V3::new(-4.5, side * 13.8, 8.2 + charge * 1.2),
@@ -1203,11 +1560,27 @@ pub fn draw_enemy_model(
                 (1.8 + charge * 0.55) * scale * sac_pulse,
                 linear_rgba_f([232, 255, 157], opacity * (0.62 + charge * 0.22), 1.12),
             );
+            if charge > 0.05 {
+                let tip = project_player_point(
+                    V3::new(18.0 + charge * 1.8, side * (6.0 + splay), 16.0 + charge * 2.2),
+                    center,
+                    scale,
+                    pitch,
+                    roll,
+                    yaw,
+                );
+                add.circle(
+                    tip[0],
+                    tip[1],
+                    (1.5 + charge * 1.7) * scale,
+                    linear_rgba_f([210, 255, 92], opacity * (0.55 + charge * 0.35), 1.65),
+                );
+            }
         }
     }
     if behavior == "engineer" {
         if e.ai.support_pulse > 0.0 {
-            let pulse = (e.ai.support_pulse / 0.8).clamp(0.0, 1.0);
+            let spulse = (e.ai.support_pulse / 0.8).clamp(0.0, 1.0);
             add.arc(
                 center[0],
                 center[1],
@@ -1215,7 +1588,15 @@ pub fn draw_enemy_model(
                 1.5 * scale,
                 if reduce_motion { 0.0 } else { time * 2.8 },
                 2.3,
-                linear_rgba_f([95, 245, 195], opacity * (0.35 + 0.45 * pulse), 1.35),
+                linear_rgba_f([95, 245, 195], opacity * (0.35 + 0.45 * spulse), 1.35),
+            );
+            let beacon =
+                project_player_point(V3::new(0.0, 0.0, 19.8), center, scale, pitch, roll, yaw);
+            add.circle(
+                beacon[0],
+                beacon[1],
+                (3.0 + spulse * 2.8) * scale,
+                linear_rgba_f([125, 255, 210], opacity * (0.45 + spulse * 0.45), 1.6),
             );
         }
         if e.ai.sub_state == EnemySubState::EngineerWindup || windup > 0.0 {
@@ -1227,6 +1608,35 @@ pub fn draw_enemy_model(
                 (3.0 + windup * 2.5) * scale,
                 linear_rgba_f([180, 255, 229], opacity * 0.85, 1.35),
             );
+            if e.ai.engineer_bolt_mode {
+                let w = windup.clamp(0.0, 1.0);
+                let reach = 4.5 * w;
+                let lift = 3.8 * w;
+                let left = project_player_point(
+                    V3::new(14.5 + reach, -16.5 - 2.2 * w, -5.0 + lift),
+                    center,
+                    scale,
+                    pitch,
+                    roll,
+                    yaw,
+                );
+                let right = project_player_point(
+                    V3::new(14.5 + reach, 16.5 + 2.2 * w, -5.0 + lift),
+                    center,
+                    scale,
+                    pitch,
+                    roll,
+                    yaw,
+                );
+                add.line(
+                    left[0],
+                    left[1],
+                    right[0],
+                    right[1],
+                    (1.4 + w * 1.4) * scale,
+                    linear_rgba_f([125, 255, 232], opacity * 0.85, 1.95),
+                );
+            }
         }
     }
     if behavior == "swarm" {
@@ -1249,6 +1659,16 @@ pub fn draw_enemy_model(
             eye[1],
             1.6 * scale * pulse,
             linear_rgba_f([255, 216, 176], opacity * 0.84, 1.2),
+        );
+        let rear = project_player_point(V3::new(-19.5, 0.0, 0.8), center, scale, pitch, roll, yaw);
+        let surge_boost = if swarm_surging { 1.0 } else { windup * 0.65 };
+        add.ellipse_glow(
+            rear[0],
+            rear[1],
+            (2.2 + surge_boost * 2.6) * scale * pulse,
+            (1.6 + surge_boost * 1.1) * scale * pulse,
+            1.45,
+            linear_rgba_f([90, 232, 255], opacity * (0.14 + surge_boost * 0.28), 1.4),
         );
     }
     if behavior == "egg_sac" {

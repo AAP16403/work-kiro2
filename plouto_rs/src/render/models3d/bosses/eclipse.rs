@@ -200,18 +200,26 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
     let mut mesh = Mesh {
         faces: Vec::with_capacity(4_800),
     };
+    let sub = e.ai.sub_state;
+    let is_totality = matches!(
+        sub,
+        EnemySubState::EclipseTotalityWindup | EnemySubState::EclipseTotalityActive
+    );
+    let is_lance_windup = sub == EnemySubState::EclipseLanceWindup;
     let charging = matches!(
-        e.ai.sub_state,
+        sub,
         EnemySubState::EclipseCharge
             | EnemySubState::EclipseLanceWindup
             | EnemySubState::EclipseTotalityWindup
     );
     let bursting = matches!(
-        e.ai.sub_state,
+        sub,
         EnemySubState::EclipseBurst | EnemySubState::EclipseTotalityActive
     );
-    let escaping = e.ai.sub_state == EnemySubState::EclipseEscape;
-    let spin_rate = if bursting {
+    let escaping = sub == EnemySubState::EclipseEscape;
+    let spin_rate = if is_totality {
+        1.75
+    } else if bursting {
         1.35
     } else if charging {
         0.26
@@ -224,7 +232,15 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
         reduce_motion,
         time * spin_rate * if e.ai.rage { 1.4 } else { 1.0 },
     );
-    let extension = if charging {
+    let extension = if is_totality {
+        if sub == EnemySubState::EclipseTotalityActive {
+            1.0
+        } else {
+            windup
+        }
+    } else if is_lance_windup {
+        -0.25 * windup
+    } else if charging {
         windup
     } else if bursting {
         0.72
@@ -247,7 +263,9 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
         let precession = live(reduce_motion, phase * 0.38);
         let normal = rotate_about_axis(base_normal, V3::new(0.45, 0.2, 0.72), precession);
         let ring_radius = radius
-            + if bursting {
+            + if is_totality && index == 2 {
+                -11.0
+            } else if bursting {
                 5.0
             } else if charging {
                 2.0 * windup

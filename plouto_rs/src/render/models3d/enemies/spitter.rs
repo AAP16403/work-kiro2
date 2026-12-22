@@ -309,10 +309,15 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         seed,
         windup,
         reduce_motion,
+        spitter_wide,
+        is_recovering,
         ..
     } = *a;
     let mut mesh = Mesh::default();
     let charge = windup.clamp(0.0, 1.0);
+    let rec_scale = if is_recovering { 0.82 } else { 1.0 };
+    let spike_tuck = if is_recovering { -1.2 } else { 0.0 };
+    let splay = charge * if spitter_wide { 3.6 } else { 1.0 };
     let idle = if reduce_motion {
         0.0
     } else {
@@ -321,7 +326,7 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
     for side in [-1.0_f32, 1.0] {
         let sac = sac_center(side);
         // Two suspended bubbles ride the reservoir surface; charge lifts and swells them.
-        let big = 0.95 + charge * 0.4;
+        let big = (0.95 + charge * 0.4) * rec_scale;
         mesh.ellipsoid(
             sac + V3::new(idle, 0.0, 4.4 + idle * 0.3 + charge * 0.8),
             V3::new(big, big, big),
@@ -329,7 +334,7 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
             6,
             Material::Eye,
         );
-        let small = 0.62 + charge * 0.24;
+        let small = (0.62 + charge * 0.24) * rec_scale;
         mesh.ellipsoid(
             sac + V3::new(-5.6 - idle * 0.4, 0.0, 2.6 + idle * 0.35 + charge * 0.6),
             V3::new(small, small, small),
@@ -338,12 +343,12 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
             Material::Bone,
         );
 
-        // Loaded spike: lengthens and rises with charge, ending in a bead that marks the volley origin.
+        // Loaded spike: splays wider for 4-shot wide fan vs narrow 3-shot lane.
         let base = nozzle_top(side);
         let tip = V3::new(
-            18.0 + charge * 1.8,
-            side * (NOZZLE_Y + charge),
-            16.0 + charge * 2.2,
+            18.0 + charge * 1.8 + spike_tuck * 0.6,
+            side * (NOZZLE_Y + splay),
+            16.0 + charge * 2.2 + spike_tuck,
         );
         tapered_rod(&mut mesh, base, tip, 1.15, 0.7, 8, Material::ShellLight);
         tapered_rod(

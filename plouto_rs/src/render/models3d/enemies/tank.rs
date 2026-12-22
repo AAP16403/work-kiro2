@@ -405,6 +405,24 @@ fn add_cannon(mesh: &mut Mesh, side: f32, attack: f32, recoil: f32, suspension: 
     );
 }
 
+fn add_reactive_cheek(mesh: &mut Mesh, side: f32, flare: f32, droop: f32) {
+    // Always emitted so Tank face count stays identical across idle/surge/attack poses.
+    let fwd = flare * 2.8;
+    let out = flare * 2.1;
+    let base = V3::new(17.2 + fwd, side * (8.4 + out), 4.8 + droop);
+    let tip = V3::new(10.8 + fwd * 0.5, side * (16.4 + out), 5.6 + droop);
+    tapered_rod(mesh, base, tip, 1.9, 1.5, 6, Material::ShellLight);
+    tapered_rod(
+        mesh,
+        base + V3::new(0.6, side * 0.4, 1.2),
+        tip + V3::new(0.3, side * 0.4, 1.1),
+        0.72,
+        0.52,
+        5,
+        Material::Accent,
+    );
+}
+
 /// Articulated (pose-driven) parts for this role.
 pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
     let EnemyAnim {
@@ -414,13 +432,18 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         tank_attack,
         move_speed,
         reduce_motion,
+        is_recovering,
+        is_stunned,
+        tank_burst_active,
         ..
     } = *a;
     let mut mesh = Mesh::default();
     // Ease-out windup: most of the telegraph happens early and settles at the peak.
     let t = tank_attack.clamp(0.0, 1.0);
     let attack = 1.0 - (1.0 - t) * (1.0 - t);
-    let recoil = attack * RECOIL_DISTANCE;
+    let recover_settle = if is_recovering { 0.35 } else { 0.0 };
+    let droop = if is_stunned { -1.4 } else { 0.0 };
+    let flare = (tank_push / 0.65).clamp(0.0, 1.0);
     let suspension = if reduce_motion || tank_push <= 0.0 {
         0.0
     } else {
@@ -434,8 +457,16 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         time * (move_speed / 3.2) + seed * 0.13
     };
     for side in SIDES {
+        let stagger = if tank_burst_active && !reduce_motion {
+            if side < 0.0 { 0.28 } else { -0.18 }
+        } else {
+            0.0
+        };
+        let side_attack = (attack + recover_settle + stagger).clamp(0.0, 1.15);
+        let side_recoil = side_attack * RECOIL_DISTANCE;
         add_road_wheels(&mut mesh, side, suspension, track_phase);
-        add_cannon(&mut mesh, side, attack, recoil, suspension);
+        add_cannon(&mut mesh, side, side_attack + droop * 0.4, side_recoil, suspension + droop * 0.5);
+        add_reactive_cheek(&mut mesh, side, flare, droop * 0.3);
     }
     mesh
 }

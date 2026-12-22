@@ -168,13 +168,20 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         windup,
         reduce_motion,
         move_speed,
+        is_active,
+        is_dodging,
+        dodge_side,
         ..
     } = *a;
     let mut mesh = Mesh::default();
-    let thrust = (move_speed / FULL_SPEED).clamp(0.0, 1.0);
+    let thrust = if is_active {
+        1.0
+    } else {
+        (move_speed / FULL_SPEED).clamp(0.0, 1.0)
+    };
     let w = windup.clamp(0.0, 1.0);
     let lock = w * w * (3.0 - 2.0 * w);
-    // Windup charges the engines too, since the flyer is still during the telegraph.
+    // Windup and active dash both drive full thruster plumes.
     let glow = thrust.max(lock * GLOW_LOCK);
     let flicker = if reduce_motion {
         1.0
@@ -182,12 +189,15 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         1.0 + 0.07 * (time * 23.0 + seed).sin() + 0.04 * (time * 37.0 + seed * 1.3).sin()
     };
     // Reduced motion keeps only the calm launch pose, with no beat.
-    let flap = if reduce_motion {
+    let base_flap = if is_active {
+        FLAP_LAUNCH.0 * 1.15
+    } else if reduce_motion {
         FLAP_LAUNCH.1 * lock
     } else {
         let beat = (time * FLAP_RATE + seed).sin() * (FLAP_BEAT.0 + FLAP_BEAT.1 * thrust);
         beat * (1.0 - FLAP_LOCK_DAMP * lock) + FLAP_LAUNCH.0 * lock
     };
+    let flap = base_flap + if is_dodging && !reduce_motion { dodge_side * 0.16 } else { 0.0 };
     let (hinge, span, z) = WING_HINGE;
     append_insect_wing_pair(
         &mut mesh,

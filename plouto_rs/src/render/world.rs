@@ -186,13 +186,29 @@ impl WorldRenderer {
         let rm = state.runtime.reduce_motion;
         self.particles.handle_sim_events(events, rm);
 
-        // Add restrained engine motes to the newly modeled fighters and pod. They carry no
-        // combat effect, and reduced-motion mode uses a sparse, slower plume.
+        // Add restrained engine and ability motes. Reduced-motion mode uses a sparse, slower plume.
         for enemy in state.enemies.iter().filter(|enemy| {
-            matches!(enemy.behavior.as_str(), "chaser" | "bomber")
-                && enemy.vel.length_squared() > 25.0
+            let b = enemy.behavior.as_str();
+            (matches!(b, "chaser" | "bomber") && enemy.vel.length_squared() > 25.0)
+                || (b == "charger"
+                    && (enemy.ai.sub_state == EnemySubState::ChargerCharging
+                        || enemy.ai.charge_brake_t > 0.0))
+                || (b == "flyer" && enemy.ai.sub_state == EnemySubState::FlyerDashing)
+                || (enemy.is_elite
+                    && enemy.elite_affix == "swift"
+                    && enemy.ai.dodge_active_left > 0.0)
         }) {
-            let cadence = if rm { 0.24 } else { 0.085 };
+            let b = enemy.behavior.as_str();
+            let is_braking = b == "charger" && enemy.ai.charge_brake_t > 0.0;
+            let is_swift_dodge =
+                enemy.is_elite && enemy.elite_affix == "swift" && enemy.ai.dodge_active_left > 0.0;
+            let cadence = if rm {
+                0.24
+            } else if is_braking || is_swift_dodge {
+                0.045
+            } else {
+                0.085
+            };
             if state.time
                 - self
                     .last_model_trail_at
@@ -204,24 +220,54 @@ impl WorldRenderer {
                 continue;
             }
             self.last_model_trail_at.insert(enemy.id, state.time);
-            let direction = enemy.vel.normalized();
-            let rear = enemy.pos
-                - direction
-                    * if enemy.behavior == "chaser" {
-                        16.0
-                    } else {
-                        13.0
-                    };
-            let color = if enemy.behavior == "chaser" {
-                [80, 210, 255]
+            let direction = if is_swift_dodge && enemy.ai.dodge_direction.length_squared() > 1e-4 {
+                enemy.ai.dodge_direction.normalized()
+            } else if enemy.vel.length_squared() > 1e-4 {
+                enemy.vel.normalized()
             } else {
-                [255, 142, 58]
+                Vec2::new(1.0, 0.0)
+            };
+            if is_braking {
+                let perp = direction.perp();
+                for side in [-1.0_f32, 1.0] {
+                    self.particles.emit_sparks(
+                        enemy.pos + perp * (side * 12.0),
+                        [255, 192, 92],
+                        if rm { 1 } else { 2 },
+                        if rm { 24.0 } else { 58.0 },
+                        0.20,
+                        1.8,
+                        Some((-direction + perp * (side * 0.55)).normalized()),
+                        0.32,
+                    );
+                }
+                continue;
+            }
+            let back_off = match b {
+                "chaser" => 16.0,
+                "charger" => 22.0,
+                "flyer" => 18.0,
+                _ => 13.0,
+            };
+            let rear = enemy.pos - direction * back_off;
+            let color = match b {
+                "chaser" => [80, 210, 255],
+                "flyer" => [130, 240, 255],
+                "charger" => [255, 152, 56],
+                _ if is_swift_dodge => [155, 245, 255],
+                _ => [255, 142, 58],
             };
             self.particles.emit(
                 rear,
                 color,
                 if rm { 1 } else { 2 },
-                if rm { 14.0 } else { 34.0 },
+                if rm {
+                    14.0
+                } else if is_swift_dodge || b == "flyer" {
+                    46.0
+                } else {
+                    34.0
+                },
                 if rm { 0.16 } else { 0.24 },
                 if rm { 1.4 } else { 2.0 },
                 Some(-direction),
@@ -714,7 +760,7 @@ impl WorldRenderer {
         }
 
         // 6. Traps
-        for tr in &state.traps {
+        for (tr_i, tr) in state.traps.iter().enumerate() {
             let (sx, sy) = to_iso_cam(tr.pos, cam, view_w, view_h, shake);
             let tr_clock = if rm { 0.0 } else { tr.t };
             let pulse = 0.6 + 0.4 * (tr_clock * 16.0).sin();
@@ -857,6 +903,25 @@ impl WorldRenderer {
                             1.5,
                         ),
                     );
+                    // Three drifting magma hot-spots (static under reduced motion).
+                    for i in 0..3 {
+                        let ang = i as f32 * (TAU / 3.0) + if rm { 0.0 } else { tr_clock * 0.9 };
+                        let orbit = if rm {
+                            0.5
+                        } else {
+                            0.36 + 0.22 * (tr_clock * 2.1 + i as f32 * 1.9).sin()
+                        };
+                        let hx = sx + ang.cos() * rx * orbit;
+                        let hy = sy + ang.sin() * ry * orbit;
+                        let br = (2.8 + if rm { 0.0 } else { 1.6 * (tr_clock * 6.0 + i as f32).sin().abs() })
+                            * fade.max(0.4);
+                        world_add.circle(
+                            hx,
+                            hy,
+                            br,
+                            linear_rgba_f([255, 232, 138], 0.72 * fade, 1.7),
+                        );
+                    }
                 }
                 "spore_pod" => {
                     let armed = tr.t >= tr.armed_delay;
@@ -944,7 +1009,7 @@ impl WorldRenderer {
                             linear_rgba_f([255, 224, 240], 0.85, 1.9),
                         );
                     }
-                    // Implanted crimson lance pylon rising out of the floor.
+                    // Implanted crimson lance pylon rising out of the floor with crystal crown.
                     world_add.line(
                         sx,
                         sy,
@@ -960,6 +1025,98 @@ impl WorldRenderer {
                         sy + 24.0,
                         1.7,
                         linear_rgba_f([255, 238, 245], 0.96, 2.3),
+                    );
+                    let crown = [
+                        [sx, sy + 28.0],
+                        [sx + 5.0, sy + 22.0],
+                        [sx, sy + 16.0],
+                        [sx - 5.0, sy + 22.0],
+                    ];
+                    world_add.polyline_closed(
+                        &crown,
+                        1.8,
+                        linear_rgba_f([255, 195, 225], 0.92, 2.2),
+                    );
+                    // Subtle crimson chain-link warning lines to nearby active stakes (<= 180u).
+                    for (other_i, other) in state.traps.iter().enumerate() {
+                        if other.kind == "nexus_stake" && other_i > tr_i {
+                            let d_sq = (other.pos - tr.pos).length_squared();
+                            if d_sq <= 180.0 * 180.0 {
+                                let (ox, oy) = to_iso_cam(other.pos, cam, view_w, view_h, shake);
+                                world_add.line(
+                                    sx,
+                                    sy + 14.0,
+                                    ox,
+                                    oy + 14.0,
+                                    1.6,
+                                    linear_rgba_f([255, 78, 125], 0.34 + pulse * 0.22, 1.7),
+                                );
+                            }
+                        }
+                    }
+                }
+                "spike" => {
+                    let armed = tr.t >= tr.armed_delay;
+                    let prog = (tr.t / tr.armed_delay.max(0.01)).clamp(0.0, 1.0);
+                    let rx = tr.radius * SQRT_2 * ISO_SCALE_X;
+                    let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
+                    let col = if armed {
+                        [255, 138, 56]
+                    } else {
+                        [215, 165, 92]
+                    };
+                    world_alpha.ellipse(
+                        sx,
+                        sy,
+                        rx,
+                        ry,
+                        0.0,
+                        linear_rgba_f([38, 22, 14], if armed { 0.38 } else { 0.18 }, 1.0),
+                    );
+                    world_add.ring(
+                        sx,
+                        sy,
+                        rx,
+                        ry,
+                        if armed { 2.6 } else { 1.9 },
+                        linear_rgba_f(col, if armed { 0.85 } else { 0.52 + prog * 0.28 }, 1.65),
+                    );
+                    if !armed {
+                        world_add.arc_aspect(
+                            sx,
+                            sy,
+                            rx * 0.78,
+                            2.4,
+                            -FRAC_PI_2,
+                            TAU * prog,
+                            ISO_SCALE_Y / ISO_SCALE_X,
+                            linear_rgba_f([255, 228, 175], 0.82, 1.7),
+                        );
+                    }
+                    // Four radiating forged bronze/molten blade spikes.
+                    let spike_len = tr.radius * (if armed { 0.92 } else { 0.45 + 0.4 * prog });
+                    for i in 0..4 {
+                        let ang = i as f32 * FRAC_PI_2 + FRAC_PI_4;
+                        let tip_w = tr.pos + Vec2::new(ang.cos(), ang.sin()) * spike_len;
+                        let (tx, ty) = to_iso_cam(tip_w, cam, view_w, view_h, shake);
+                        world_add.line(
+                            sx,
+                            sy + 2.0,
+                            tx,
+                            ty + if armed { 4.0 } else { 1.0 },
+                            if armed { 3.2 } else { 2.1 },
+                            linear_rgba_f(col, if armed { 0.92 } else { 0.65 }, 1.8),
+                        );
+                    }
+                    world_add.circle(
+                        sx,
+                        sy + 2.0,
+                        if armed { 4.6 + pulse * 1.4 } else { 3.2 },
+                        linear_rgba_f(
+                            if armed { [255, 215, 138] } else { [180, 128, 72] },
+                            if armed { 0.95 } else { 0.72 },
+                            1.85,
+                        ),
                     );
                 }
                 _ => {
@@ -1017,14 +1174,32 @@ impl WorldRenderer {
                 let pb = lerp_v2(eb.prev_pos, eb.pos, interp);
                 let (ax, ay) = to_iso_cam(pa, cam, view_w, view_h, shake);
                 let (bx, by) = to_iso_cam(pb, cam, view_w, view_h, shake);
-                world_add.line(
-                    ax,
-                    ay - 3.0,
-                    bx,
-                    by - 3.0,
-                    1.3,
-                    linear_rgba_f(link_col, 0.16, 1.2),
-                );
+                let segs = 4usize;
+                for s in 0..segs {
+                    let t0 = s as f32 / segs as f32 + 0.05;
+                    let t1 = t0 + 0.14;
+                    let p0x = ax + (bx - ax) * t0;
+                    let p0y = ay - 3.0 + (by - ay) * t0;
+                    let p1x = ax + (bx - ax) * t1;
+                    let p1y = ay - 3.0 + (by - ay) * t1;
+                    world_add.line(
+                        p0x,
+                        p0y,
+                        p1x,
+                        p1y,
+                        1.6,
+                        linear_rgba_f(link_col, 0.24, 1.35),
+                    );
+                }
+                let mx = (ax + bx) * 0.5;
+                let my = (ay + by) * 0.5 - 3.0;
+                let node = [
+                    [mx, my + 3.5],
+                    [mx + 3.5, my],
+                    [mx, my - 3.5],
+                    [mx - 3.5, my],
+                ];
+                world_add.polyline_closed(&node, 1.3, linear_rgba_f(link_col, 0.36, 1.5));
             }
         }
 
@@ -1075,12 +1250,48 @@ impl WorldRenderer {
                     1.8,
                     linear_rgba_f([135, 245, 255], 0.88, 2.2),
                 );
-                // Orbiting boundary runes clearly signal movement-only energy barrier (shots pass freely).
+                // Orbiting vertical energy pylons + upper crown ring signal movement-only containment cage.
+                let crown_lift = 26.0;
+                let mut prev_top: Option<[f32; 2]> = None;
+                let mut first_top: Option<[f32; 2]> = None;
                 for i in 0..8 {
-                    let a = motion_t * 0.85 + i as f32 * (TAU / 8.0);
+                    let a = (if rm { 0.0 } else { motion_t * 0.85 }) + i as f32 * (TAU / 8.0);
                     let rx_p = cx + a.cos() * rx;
                     let ry_p = cy + a.sin() * ry;
+                    let top = [rx_p, ry_p + crown_lift];
+                    world_add.line(
+                        rx_p,
+                        ry_p,
+                        top[0],
+                        top[1],
+                        2.1,
+                        linear_rgba_f([135, 118, 255], 0.44, 1.7),
+                    );
                     world_add.circle(rx_p, ry_p, 3.6, linear_rgba_f([165, 245, 255], 0.85, 2.0));
+                    world_add.circle(top[0], top[1], 2.2, linear_rgba_f([165, 245, 255], 0.72, 1.9));
+                    if let Some(pt) = prev_top {
+                        world_add.line(
+                            pt[0],
+                            pt[1],
+                            top[0],
+                            top[1],
+                            1.4,
+                            linear_rgba_f([135, 232, 255], 0.36, 1.65),
+                        );
+                    } else {
+                        first_top = Some(top);
+                    }
+                    prev_top = Some(top);
+                }
+                if let (Some(pt), Some(ft)) = (prev_top, first_top) {
+                    world_add.line(
+                        pt[0],
+                        pt[1],
+                        ft[0],
+                        ft[1],
+                        1.4,
+                        linear_rgba_f([135, 232, 255], 0.36, 1.65),
+                    );
                 }
             }
         }
@@ -1118,6 +1329,28 @@ impl WorldRenderer {
                     1.25,
                 ),
             );
+            // Accretion swirl ring around the boss center.
+            let acc_r = 68.0 * SQRT_2 * ISO_SCALE_X;
+            world_add.arc_aspect(
+                gx,
+                gy,
+                acc_r,
+                4.2,
+                if rm { 0.0 } else { -motion_t * 1.6 },
+                TAU * 0.72,
+                iso_aspect,
+                linear_rgba_f([182, 108, 255], if live { 0.52 } else { 0.32 }, 1.9),
+            );
+            world_add.arc_aspect(
+                gx,
+                gy,
+                acc_r * 0.78,
+                2.4,
+                if rm { PI } else { motion_t * 2.4 },
+                TAU * 0.6,
+                iso_aspect,
+                linear_rgba_f([85, 255, 224], if live { 0.68 } else { 0.42 }, 2.1),
+            );
             for sign in [-1.0_f32, 1.0] {
                 let ea = gf.safe_angle_rad + sign * half_w;
                 let dir = Vec2::new(ea.cos(), ea.sin());
@@ -1145,6 +1378,22 @@ impl WorldRenderer {
                     2.0,
                     linear_rgba_f([210, 255, 246], 0.88, 2.0),
                 );
+                // Inward-pointing safe-corona chevrons along the wedge edges.
+                let inward = dir.perp() * (-sign);
+                for frac in [0.35_f32, 0.68] {
+                    let base = gf.center + dir * (state.room_radius * frac);
+                    let tip = base + inward * 18.0;
+                    let (bx0, by0) = to_iso_cam(base, cam, view_w, view_h, shake);
+                    let (tx0, ty0) = to_iso_cam(tip, cam, view_w, view_h, shake);
+                    world_add.line(
+                        bx0,
+                        by0,
+                        tx0,
+                        ty0,
+                        2.0,
+                        linear_rgba_f([135, 255, 232], 0.72, 1.9),
+                    );
+                }
             }
             // Inward gravity pull streaks around the Event Horizon
             for i in 0..12 {
@@ -1201,10 +1450,28 @@ impl WorldRenderer {
                 iso_aspect,
                 linear_rgba_f([145, 245, 255], 0.85, 2.0),
             );
-            // Descending angled void comet streak
+            // Growing dark ground shadow ellipse scaling up as impact approaches.
+            let sh_scale = 0.28 + 0.72 * prog;
+            world_alpha.ellipse(
+                mx,
+                my,
+                rx * sh_scale,
+                ry * sh_scale,
+                0.0,
+                linear_rgba_f([10, 6, 22], 0.22 + prog * 0.38, 1.0),
+            );
+            // Descending angled void comet streak with layered tail.
             let rem = 1.0 - prog;
             let comet_x = mx + rem * 110.0;
             let comet_y = my + rem * 220.0;
+            world_add.line(
+                comet_x + 28.0,
+                comet_y + 56.0,
+                comet_x,
+                comet_y,
+                8.2,
+                linear_rgba_f([125, 78, 255], 0.35, 1.8),
+            );
             world_add.line(
                 comet_x + 18.0,
                 comet_y + 36.0,
@@ -1212,6 +1479,14 @@ impl WorldRenderer {
                 comet_y,
                 5.4,
                 linear_rgba_f([155, 110, 255], 0.72, 2.0),
+            );
+            world_add.line(
+                comet_x + 10.0,
+                comet_y + 20.0,
+                comet_x,
+                comet_y,
+                2.4,
+                linear_rgba_f([145, 245, 255], 0.88, 2.2),
             );
             world_add.circle(
                 comet_x,
@@ -1241,9 +1516,15 @@ impl WorldRenderer {
             let rot = if rm { 0.0 } else { motion_t * 2.4 };
             let r_c = node.radius * 0.88;
             let mut pts = [[0.0_f32; 2]; 4];
-            for (i, pt) in pts.iter_mut().enumerate() {
+            let mut inner_pts = [[0.0_f32; 2]; 4];
+            for i in 0..4 {
                 let a = rot + i as f32 * FRAC_PI_2;
-                *pt = [nx + a.cos() * r_c, ny + 8.0 + a.sin() * r_c * 0.72];
+                pts[i] = [nx + a.cos() * r_c, ny + 8.0 + a.sin() * r_c * 0.72];
+                let ia = -rot * 1.4 + FRAC_PI_4 + i as f32 * FRAC_PI_2;
+                inner_pts[i] = [
+                    nx + ia.cos() * (r_c * 0.56),
+                    ny + 8.0 + ia.sin() * (r_c * 0.42),
+                ];
             }
             world_add.glow(
                 nx,
@@ -1252,8 +1533,26 @@ impl WorldRenderer {
                 1.7,
                 linear_rgba_f([115, 235, 255], 0.42, 1.8),
             );
+            // Floating vertical crystal spire facet + counter-rotating diamond rings.
+            world_add.line(
+                nx,
+                ny - 2.0,
+                nx,
+                ny + 22.0,
+                3.4,
+                linear_rgba_f([135, 245, 255], 0.65, 1.95),
+            );
             world_add.polyline_closed(&pts, 2.6, linear_rgba_f([135, 245, 255], 0.95, 2.2));
+            world_add.polyline_closed(&inner_pts, 1.8, linear_rgba_f([255, 130, 235], 0.85, 2.0));
             world_add.circle(nx, ny + 8.0, 4.5, linear_rgba_f([255, 185, 248], 0.96, 2.3));
+            // Exact 3-direction refraction sightline ticks predicting split beams.
+            for &deg in &node.active_angles_deg {
+                let rad = deg.to_radians();
+                let td = Vec2::new(rad.cos(), rad.sin());
+                let (t0x, t0y) = to_iso_cam(node.pos + td * (node.radius + 6.0), cam, view_w, view_h, shake);
+                let (t1x, t1y) = to_iso_cam(node.pos + td * (node.radius + 26.0), cam, view_w, view_h, shake);
+                world_add.line(t0x, t0y + 6.0, t1x, t1y + 6.0, 1.5, linear_rgba_f([145, 245, 255], 0.45, 1.7));
+            }
             // Destructible HP arc under the prism
             let hp_f = (node.hp as f32 / node.max_hp.max(1) as f32).clamp(0.0, 1.0);
             let rx = node.radius * 1.35 * SQRT_2 * ISO_SCALE_X;
@@ -1819,11 +2118,29 @@ impl WorldRenderer {
                     1.0,
                     linear_rgba_f([255, 235, 245], 0.5 + lock_p * 0.45, 2.3),
                 );
+                let d_r = 5.5 + (1.0 - lock_p) * 4.5;
+                let reticle = [
+                    [ex, ey + d_r],
+                    [ex + d_r, ey],
+                    [ex, ey - d_r],
+                    [ex - d_r, ey],
+                ];
+                world_add.polyline_closed(
+                    &reticle,
+                    1.6,
+                    linear_rgba_f([255, 165, 200], 0.55 + lock_p * 0.4, 2.1),
+                );
             }
             let tail = sp.pos - dir * if sp.launched { 34.0 } else { 20.0 };
             let tip = sp.pos + dir * 18.0;
+            let guard = sp.pos + dir * 6.0;
+            let perp = dir.perp();
             let (tx, ty) = to_iso_cam(tail, cam, view_w, view_h, shake);
             let (hx, hy) = to_iso_cam(tip, cam, view_w, view_h, shake);
+            let (glx, gly) = to_iso_cam(guard + perp * 7.5, cam, view_w, view_h, shake);
+            let (grx, gry) = to_iso_cam(guard - perp * 7.5, cam, view_w, view_h, shake);
+            let (blx, bly) = to_iso_cam(guard + perp * 4.5, cam, view_w, view_h, shake);
+            let (brx, bry) = to_iso_cam(guard - perp * 4.5, cam, view_w, view_h, shake);
             let body_col = if sp.embed_as_stake {
                 [255, 132, 72]
             } else {
@@ -1837,6 +2154,16 @@ impl WorldRenderer {
                 if sp.launched { 6.2 } else { 4.8 },
                 linear_rgba_f(body_col, 0.88, 2.1),
             );
+            world_add.line(
+                glx,
+                gly + lift,
+                grx,
+                gry + lift,
+                2.4,
+                linear_rgba_f(body_col, 0.88, 2.2),
+            );
+            let head = [[hx, hy + lift], [blx, bly + lift], [brx, bry + lift]];
+            world_add.polyline_closed(&head, 1.9, linear_rgba_f([255, 245, 230], 0.96, 2.5));
             world_add.line(
                 tx,
                 ty + lift,
@@ -2807,19 +3134,53 @@ fn draw_enemy(
             add_batch,
         );
     } else {
+        let is_stunned = state.time < e.stun_until;
+        let swarm_surging = b == "swarm"
+            && state.swarm_brain.as_ref().is_some_and(|brain| {
+                let (subgroup, _) = swarm_formation_key(e);
+                brain.subgroup_modes[subgroup] == SwarmMode::Surge
+            });
         let turn = world_move_dir.x * to_player.y - world_move_dir.y * to_player.x;
+        let lat_accel = (-world_move_dir.y * e.ai.accel_vec.x + world_move_dir.x * e.ai.accel_vec.y)
+            / 420.0;
+        let accel_bank = lat_accel.clamp(-0.22, 0.22);
+        let dodge_bank = if e.ai.dodge_active_left > 0.0 {
+            let dodge_side = (world_move_dir.x * e.ai.dodge_direction.y
+                - world_move_dir.y * e.ai.dodge_direction.x)
+                .clamp(-1.0, 1.0);
+            dodge_side * 0.30
+        } else {
+            0.0
+        };
+        let attack_pitch = if (b == "chaser" && e.ai.lunge_t > 0.0)
+            || (b == "flyer" && e.ai.sub_state == EnemySubState::FlyerDashing)
+            || (b == "charger" && e.ai.sub_state == EnemySubState::ChargerCharging)
+        {
+            0.14
+        } else if (b == "charger" && e.ai.charge_brake_t > 0.0)
+            || (b == "sniper" && e.ai.sub_state == EnemySubState::SniperRecover)
+        {
+            -0.16
+        } else {
+            0.0
+        };
         let model_pitch = if rm {
             0.0
+        } else if is_stunned {
+            0.18
         } else {
-            (et * 2.7 + e.seed).sin() * 0.035 - windup * 0.08
+            (et * 2.7 + e.seed).sin() * 0.035 - windup * 0.08 + attack_pitch
         };
         let model_roll = if rm {
             0.0
+        } else if is_stunned {
+            ((et * 34.0 + e.seed).sin() * 0.12).clamp(-0.24, 0.24)
         } else {
-            (turn * 0.17 + (et * 3.4 + e.seed).sin() * 0.025).clamp(-0.20, 0.20)
+            (turn * 0.17 + accel_bank + dodge_bank + (et * 3.4 + e.seed).sin() * 0.025)
+                .clamp(-0.34, 0.34)
         };
         let model_scale = enemy_model_scale(b, r_vis);
-        let modeled = crate::render::models3d::draw_enemy_model(
+        let modeled = crate::render::models3d::draw_enemy_model_posed(
             e,
             alpha_batch,
             add_batch,
@@ -2833,6 +3194,8 @@ fn draw_enemy(
             k_spawn,
             render_col,
             rm,
+            is_stunned,
+            swarm_surging,
         );
         if !modeled {
             draw_non_boss_enemy(
@@ -2913,6 +3276,52 @@ fn draw_enemy(
                 radius,
                 2.0,
                 linear_rgba(reticle_col, 48, 1.2),
+            );
+        }
+    }
+
+    if b == "tank" && e.ai.push_t > 0.0 {
+        let surge = (e.ai.push_t / 0.65).clamp(0.0, 1.0);
+        let aim_ang = model_dir.y.atan2(model_dir.x) + FRAC_PI_4;
+        let shield_r = (model_r + 12.0) * SQRT_2 * ISO_SCALE_X;
+        let iso_aspect = ISO_SCALE_Y / ISO_SCALE_X;
+        add_batch.arc_aspect(
+            sx,
+            cy,
+            shield_r,
+            4.2,
+            aim_ang - 0.85,
+            1.70,
+            iso_aspect,
+            linear_rgba_f([255, 178, 72], 0.58 + surge * 0.34, 1.85),
+        );
+        add_batch.arc_aspect(
+            sx,
+            cy,
+            shield_r * 1.06,
+            1.9,
+            aim_ang - 0.78,
+            1.56,
+            iso_aspect,
+            linear_rgba_f([135, 245, 255], 0.75 + surge * 0.2, 2.1),
+        );
+    }
+
+    if b == "charger" && e.ai.charge_brake_t > 0.0 {
+        let brake = (e.ai.charge_brake_t / 0.25).clamp(0.0, 1.0);
+        let perp = world_move_dir.perp();
+        for side in [-1.0_f32, 1.0] {
+            let p0 = e.pos - world_move_dir * 12.0 + perp * (side * 12.0);
+            let p1 = p0 - world_move_dir * (18.0 * brake + 6.0);
+            let (x0, y0) = to_iso_cam(p0, cam_world, view_w, view_h, shake);
+            let (x1, y1) = to_iso_cam(p1, cam_world, view_w, view_h, shake);
+            add_batch.line(
+                x0,
+                y0 - 4.0,
+                x1,
+                y1 - 4.0,
+                2.4,
+                linear_rgba_f([255, 195, 92], 0.45 + brake * 0.45, 1.75),
             );
         }
     }
@@ -3280,6 +3689,37 @@ fn draw_enemy_status_overlays(
                         linear_rgba([205, 250, 255], 205, 1.7),
                     );
                 }
+                if e.ai.dodge_active_left > 0.0 && e.ai.dodge_direction.length_squared() > 1e-4 {
+                    let d = e.ai.dodge_direction.normalized();
+                    let back = Vec2::new(
+                        -(d.x - d.y) * ISO_SCALE_X,
+                        -(d.x + d.y) * ISO_SCALE_Y,
+                    )
+                    .normalized();
+                    let side = back.perp();
+                    for k in 0..3 {
+                        let off = (k as f32 + 1.0) * 9.0;
+                        let px = sx + back.x * off;
+                        let py = cy + back.y * off;
+                        let w = 6.0 - k as f32 * 1.1;
+                        add_batch.line(
+                            px - back.x * 5.0 + side.x * w,
+                            py - back.y * 5.0 + side.y * w,
+                            px,
+                            py,
+                            1.9,
+                            linear_rgba_f([165, 248, 255], 0.8 - k as f32 * 0.2, 2.0),
+                        );
+                        add_batch.line(
+                            px - back.x * 5.0 - side.x * w,
+                            py - back.y * 5.0 - side.y * w,
+                            px,
+                            py,
+                            1.9,
+                            linear_rgba_f([165, 248, 255], 0.8 - k as f32 * 0.2, 2.0),
+                        );
+                    }
+                }
             }
             "shielded" => {
                 if e.ai.shield_channel_left > 0.0 {
@@ -3451,6 +3891,7 @@ fn draw_enemy_status_overlays(
                 let ward_col = affix_col;
                 let aura_rx = ELITE_WARD_RADIUS * SQRT_2 * ISO_SCALE_X * (1.0 + pulse * 0.025);
                 let aura_ry = aura_rx * (ISO_SCALE_Y / ISO_SCALE_X);
+                let aspect = ISO_SCALE_Y / ISO_SCALE_X;
                 add_batch.ring(
                     sx,
                     sy - 6.0,
@@ -3459,6 +3900,31 @@ fn draw_enemy_status_overlays(
                     2.2,
                     linear_rgba(ward_col, (70.0 + pulse * 35.0) as u8, 1.35),
                 );
+                let hex_rot = if reduce_motion { 0.0 } else { et * 0.55 };
+                for i in 0..6 {
+                    add_batch.arc_aspect(
+                        sx,
+                        sy - 6.0,
+                        aura_rx * 0.96,
+                        2.0,
+                        hex_rot + i as f32 * (TAU / 6.0),
+                        0.46,
+                        aspect,
+                        linear_rgba_f([165, 218, 255], 0.35 + pulse * 0.25, 1.6),
+                    );
+                }
+                // Expanding Bulwark Pulse ripple right after the pulse fires (cd resets near 4.5s).
+                if e.ai.elite_action_cd > 3.7 {
+                    let rp = (1.0 - (e.ai.elite_action_cd - 3.7) / 0.8).clamp(0.0, 1.0);
+                    add_batch.ring(
+                        sx,
+                        sy - 6.0,
+                        aura_rx * (0.25 + 0.75 * rp),
+                        aura_ry * (0.25 + 0.75 * rp),
+                        3.2 * (1.0 - rp * 0.6),
+                        linear_rgba_f([180, 232, 255], (1.0 - rp) * 0.78, 2.0),
+                    );
+                }
                 for i in 0..3 {
                     let ang = if reduce_motion { 0.0 } else { et * 0.8 } + i as f32 * (TAU / 3.0);
                     let nx = sx + ang.cos() * (r_vis + 7.0);
@@ -4958,6 +5424,31 @@ fn draw_boss(
                 2.4 + windup * 1.8,
                 linear_rgba_f([255, 235, 110], 0.35 + windup * 0.45, 1.8),
             );
+            // Glowing Tesla anchor pylons at both endpoints of each tripwire.
+            for (px, py) in [(x0, y0), (x1, y1)] {
+                add_batch.ring(
+                    px,
+                    py,
+                    11.0,
+                    11.0 * aspect,
+                    2.0,
+                    linear_rgba_f([115, 238, 255], 0.55 + windup * 0.35, 1.9),
+                );
+                add_batch.line(
+                    px,
+                    py,
+                    px,
+                    py + 16.0,
+                    2.4,
+                    linear_rgba_f([255, 238, 138], 0.78, 2.0),
+                );
+                add_batch.circle(
+                    px,
+                    py + 16.0,
+                    3.2,
+                    linear_rgba_f([210, 250, 255], 0.92, 2.2),
+                );
+            }
         }
         let count = e.ai.laser_tick.round().max(3.0) as usize;
         let start_angle = e.ai.charge_dir.y.atan2(e.ai.charge_dir.x);
@@ -5702,25 +6193,59 @@ fn draw_projectile(
                     0.0,
                     linear_rgba([0, 0, 0], 115, 1.0),
                 );
-                add_batch.glow(sx, sy + lift, 22.0, 1.8, linear_rgba_f(col, 0.55, 1.7));
-                alpha_batch.circle(
-                    sx,
-                    sy + lift,
-                    if is_egg { 7.5 } else { 9.0 },
-                    linear_rgba(col, 250, 1.2),
-                );
-                add_batch.circle(sx, sy + lift, 3.6, linear_rgba([255, 244, 225], 255, 2.0));
+                let py = sy + lift;
+                if is_egg {
+                    add_batch.glow(sx, py, 22.0, 1.8, linear_rgba_f(col, 0.55, 1.7));
+                    alpha_batch.ellipse(
+                        sx,
+                        py,
+                        7.8,
+                        9.6,
+                        0.0,
+                        linear_rgba([205, 85, 195], 245, 1.15),
+                    );
+                    add_batch.ring(
+                        sx,
+                        py,
+                        8.2,
+                        10.0,
+                        1.8,
+                        linear_rgba_f([195, 255, 112], 0.72, 1.8),
+                    );
+                    add_batch.circle(
+                        sx,
+                        py,
+                        3.4 + 0.8 * (motion_t * 14.0).sin().abs(),
+                        linear_rgba([255, 238, 255], 255, 2.0),
+                    );
+                    // Landing target crosshair inside warning ring.
+                    add_batch.line(lx - 7.0, ly, lx + 7.0, ly, 1.4, linear_rgba_f(col, 0.65, 1.6));
+                    add_batch.line(lx, ly - 4.0, lx, ly + 4.0, 1.4, linear_rgba_f(col, 0.65, 1.6));
+                } else {
+                    let sdir = if p.vel.length_squared() > 1e-4 {
+                        let d = p.vel.normalized();
+                        Vec2::new((d.x - d.y) * ISO_SCALE_X, (d.x + d.y) * ISO_SCALE_Y).normalized()
+                    } else {
+                        Vec2::new(1.0, 0.0)
+                    };
+                    add_batch.line(
+                        sx - sdir.x * 16.0,
+                        py - sdir.y * 16.0,
+                        sx,
+                        py,
+                        6.8,
+                        linear_rgba_f([255, 112, 36], 0.58, 1.75),
+                    );
+                    add_batch.glow(sx, py, 24.0, 1.8, linear_rgba_f(col, 0.58, 1.7));
+                    let obs = reg_poly(sx, py, 9.6, 6, motion_t * 5.0, 0.92);
+                    alpha_batch.polygon(&obs, linear_rgba([46, 30, 26], 250, 1.05));
+                    add_batch.polyline_closed(&obs, 1.6, linear_rgba_f([255, 152, 58], 0.88, 1.85));
+                    add_batch.line(sx - 6.0, py - 2.0, sx + 6.0, py + 2.0, 2.0, linear_rgba_f([255, 224, 128], 0.95, 2.1));
+                    add_batch.line(sx - 2.0, py + 6.0, sx + 2.0, py - 6.0, 2.0, linear_rgba_f([255, 185, 78], 0.92, 2.0));
+                }
                 return;
             }
             "boomerang_lance" => {
-                let dir = if p.vel.length_squared() > 1e-4 {
-                    p.vel.normalized()
-                } else {
-                    let a = motion_t * 14.0;
-                    Vec2::new(a.cos(), a.sin())
-                };
-                let (ax, ay) = to_iso_cam(pos - dir * 24.0, cam_world, view_w, view_h, shake);
-                let (bx, by) = to_iso_cam(pos + dir * 24.0, cam_world, view_w, view_h, shake);
                 let col = if p.boomerang_stage == 2 {
                     [115, 248, 225]
                 } else if p.boomerang_stage == 1 {
@@ -5728,23 +6253,21 @@ fn draw_projectile(
                 } else {
                     [198, 128, 255]
                 };
-                add_batch.line(
-                    ax,
-                    ay + 6.0,
-                    bx,
-                    by + 6.0,
-                    6.2,
-                    linear_rgba_f(col, 0.78, 2.1),
-                );
-                add_batch.line(
-                    ax,
-                    ay + 6.0,
-                    bx,
-                    by + 6.0,
-                    2.4,
-                    linear_rgba_f([255, 250, 240], 0.96, 2.6),
-                );
-                add_batch.ring(sx, sy + 6.0, 10.0, 6.0, 1.8, linear_rgba_f(col, 0.72, 1.9));
+                let spin = motion_t * 15.0;
+                let gy = sy + 6.0;
+                // Rotating bladed diamond glaive with crossed twin blades and spin halo.
+                let blade = reg_poly(sx, gy, 19.0, 4, spin, 0.72);
+                alpha_batch.polygon(&blade, linear_rgba_f(col, 0.42, 1.3));
+                add_batch.polyline_closed(&blade, 3.0, linear_rgba_f(col, 0.92, 2.2));
+                for off in [0.0_f32, FRAC_PI_2] {
+                    let a = spin + off;
+                    let c = a.cos() * 21.0;
+                    let s = a.sin() * 14.0;
+                    add_batch.line(sx - c, gy - s, sx + c, gy + s, 4.2, linear_rgba_f(col, 0.78, 2.1));
+                    add_batch.line(sx - c, gy - s, sx + c, gy + s, 1.8, linear_rgba_f([255, 252, 242], 0.96, 2.5));
+                }
+                add_batch.ring(sx, gy, 12.5, 8.2, 1.8, linear_rgba_f(col, 0.72, 1.9));
+                add_batch.circle(sx, gy, 3.8, linear_rgba_f([255, 252, 244], 0.96, 2.4));
                 return;
             }
             "spear" => {
@@ -5753,8 +6276,13 @@ fn draw_projectile(
                 } else {
                     Vec2::new(1.0, 0.0)
                 };
+                let perp = dir.perp();
                 let (tx, ty) = to_iso_cam(pos - dir * 30.0, cam_world, view_w, view_h, shake);
-                let (hx, hy) = to_iso_cam(pos + dir * 14.0, cam_world, view_w, view_h, shake);
+                let (hx, hy) = to_iso_cam(pos + dir * 16.0, cam_world, view_w, view_h, shake);
+                let (glx, gly) = to_iso_cam(pos + dir * 5.0 + perp * 7.5, cam_world, view_w, view_h, shake);
+                let (grx, gry) = to_iso_cam(pos + dir * 5.0 - perp * 7.5, cam_world, view_w, view_h, shake);
+                let (blx, bly) = to_iso_cam(pos + dir * 4.0 + perp * 4.2, cam_world, view_w, view_h, shake);
+                let (brx, bry) = to_iso_cam(pos + dir * 4.0 - perp * 4.2, cam_world, view_w, view_h, shake);
                 add_batch.line(
                     tx,
                     ty + 6.0,
@@ -5763,6 +6291,16 @@ fn draw_projectile(
                     5.4,
                     linear_rgba_f([255, 82, 138], 0.85, 2.1),
                 );
+                add_batch.line(
+                    glx,
+                    gly + 6.0,
+                    grx,
+                    gry + 6.0,
+                    2.2,
+                    linear_rgba_f([255, 118, 165], 0.88, 2.1),
+                );
+                let head = [[hx, hy + 6.0], [blx, bly + 6.0], [brx, bry + 6.0]];
+                add_batch.polyline_closed(&head, 1.8, linear_rgba_f([255, 242, 235], 0.96, 2.5));
                 add_batch.line(
                     tx,
                     ty + 6.0,
@@ -5934,7 +6472,77 @@ fn draw_projectile(
                     add_batch.circle(sx, sy, 2.6, linear_rgba([255, 250, 225], 255, 2.0));
                     return;
                 }
+                "tank" => {
+                    let dir = if p.vel.length_squared() > 1e-6 {
+                        p.vel.normalized()
+                    } else {
+                        Vec2::new(1.0, 0.0)
+                    };
+                    let (tx, ty) = to_iso_cam(pos - dir * 24.0, cam_world, view_w, view_h, shake);
+                    let screen_dir = Vec2::new(
+                        (dir.x - dir.y) * ISO_SCALE_X,
+                        (dir.x + dir.y) * ISO_SCALE_Y,
+                    )
+                    .normalized();
+                    let screen_angle = screen_dir.y.atan2(screen_dir.x);
+                    add_batch.line(tx, ty, sx, sy, 6.8, linear_rgba([255, 148, 48], 185, 1.7));
+                    add_batch.line(tx, ty, sx, sy, 2.6, linear_rgba([255, 232, 152], 235, 2.0));
+                    add_batch.ring(tx, ty, 7.2, 4.4, 1.6, linear_rgba_f([255, 192, 92], 0.52, 1.55));
+                    alpha_batch.ellipse(
+                        sx,
+                        sy,
+                        8.4,
+                        4.8,
+                        screen_angle,
+                        linear_rgba([38, 48, 62], 255, 1.15),
+                    );
+                    add_batch.circle(
+                        sx + screen_dir.x * 3.8,
+                        sy + screen_dir.y * 3.8,
+                        3.4,
+                        linear_rgba([120, 248, 255], 255, 2.1),
+                    );
+                    return;
+                }
+                "engineer" => {
+                    let dir = if p.vel.length_squared() > 1e-6 {
+                        p.vel.normalized()
+                    } else {
+                        Vec2::new(1.0, 0.0)
+                    };
+                    let (tx, ty) = to_iso_cam(pos - dir * 20.0, cam_world, view_w, view_h, shake);
+                    let dx = sx - tx;
+                    let dy = sy - ty;
+                    let len = dx.hypot(dy).max(1.0);
+                    let nx = -dy / len;
+                    let ny = dx / len;
+                    let slot = (motion_t * 28.0) as u32;
+                    let mut prev = [tx, ty];
+                    for i in 1..=3 {
+                        let t = i as f32 / 3.0;
+                        let j = if i == 3 {
+                            0.0
+                        } else {
+                            let seed = p.vel.x.to_bits() ^ p.vel.y.to_bits();
+                            (hash_u32(slot ^ (i * 197) ^ seed) - 0.5) * 9.0
+                        };
+                        let cur = [tx + dx * t + nx * j, ty + dy * t + ny * j];
+                        add_batch.line(prev[0], prev[1], cur[0], cur[1], 4.2, linear_rgba([95, 245, 215], 200, 1.85));
+                        add_batch.line(prev[0], prev[1], cur[0], cur[1], 1.7, linear_rgba([235, 255, 250], 255, 2.25));
+                        prev = cur;
+                    }
+                    add_batch.ring(sx, sy, 8.2, 8.2, 1.8, linear_rgba([95, 245, 215], 210, 1.8));
+                    add_batch.circle(sx, sy, 3.2, linear_rgba([240, 255, 252], 255, 2.2));
+                    return;
+                }
                 "boss" => {
+                    let dir = if p.vel.length_squared() > 1e-6 {
+                        p.vel.normalized()
+                    } else {
+                        Vec2::new(1.0, 0.0)
+                    };
+                    let (tx, ty) = to_iso_cam(pos - dir * 18.0, cam_world, view_w, view_h, shake);
+                    add_batch.line(tx, ty, sx, sy, 5.2, linear_rgba(SIG_BOSS_COLOR, 165, 1.75));
                     if glow_on {
                         add_batch.glow(
                             sx,
@@ -5953,6 +6561,18 @@ fn draw_projectile(
                         linear_rgba(SIG_BOSS_COLOR, 230, 1.8),
                     );
                     alpha_batch.circle(sx, sy, 8.2, linear_rgba(SIG_BOSS_COLOR, 250, 1.25));
+                    let glint_a = motion_t * 6.0;
+                    for off in [0.0_f32, FRAC_PI_2] {
+                        let a = glint_a + off;
+                        add_batch.line(
+                            sx - a.cos() * 6.5,
+                            sy - a.sin() * 6.5,
+                            sx + a.cos() * 6.5,
+                            sy + a.sin() * 6.5,
+                            1.6,
+                            linear_rgba(SIG_BOSS_CORE, 240, 2.1),
+                        );
+                    }
                     add_batch.circle(sx, sy, 4.0, linear_rgba(SIG_BOSS_CORE, 255, 2.1));
                     return;
                 }

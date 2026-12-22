@@ -111,7 +111,14 @@ pub(crate) fn build_mesh() -> Mesh {
 /// Articulated (pose-driven) parts for this boss.
 pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: bool) -> Mesh {
     let mut mesh = Mesh::default();
-    let tell = match e.ai.sub_state {
+    let sub = e.ai.sub_state;
+    let is_pulse = sub == EnemySubState::WombPulseTelegraph;
+    let is_phalanx = matches!(
+        sub,
+        EnemySubState::NexusPhalanxWindup | EnemySubState::NexusPhalanxCascade
+    );
+    let is_stakes = sub == EnemySubState::NexusStakesWindup;
+    let tell = match sub {
         EnemySubState::WombPulseTelegraph
         | EnemySubState::NexusPhalanxWindup
         | EnemySubState::NexusStakesWindup => windup,
@@ -121,7 +128,8 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
     let idle_phase = if reduce_motion { 0.0 } else { time };
     let (mut normals, mut radii) = ([V3::ZERO; 3], [0.0_f32; 3]);
     for (index, (base_normal, axis, base_radius, speed)) in RING_SPECS.into_iter().enumerate() {
-        let phase = idle_phase * speed
+        let rate_boost = if is_phalanx { 1.45 } else { 1.0 };
+        let phase = idle_phase * speed * rate_boost
             + index as f32 * 0.72
             + tell * tell * speed.signum() * PULSE_SPEED_KICK;
         let precession = if reduce_motion {
@@ -131,7 +139,13 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
         };
         let spin = if reduce_motion { 0.0 } else { phase };
         let normal = rotate_about_axis(base_normal, axis, precession);
-        let radius = base_radius - tell * PULSE_RING_CONTRACT;
+        let radius = if is_pulse {
+            base_radius - tell * PULSE_RING_CONTRACT
+        } else if is_phalanx {
+            base_radius + tell * 3.8
+        } else {
+            base_radius
+        };
         normals[index] = normal;
         radii[index] = radius;
         push_gyro_ring(&mut mesh, radius, normal, spin);
@@ -197,12 +211,25 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
         };
         let angle = base + wave + sign * tell * RIB_CURL;
         let z = (base * 2.0).sin() * RIB_ARC_Z;
-        let (middle_r, tip_r) = (
-            RIB_MIDDLE_R - tell * PULSE_RIB_GATHER,
-            RIB_TIP_R - tell * PULSE_RIB_TIP_CONTRACT,
+        let (middle_r, tip_r, z_bias) = if is_pulse {
+            (
+                RIB_MIDDLE_R - tell * PULSE_RIB_GATHER,
+                RIB_TIP_R - tell * PULSE_RIB_TIP_CONTRACT,
+                0.0,
+            )
+        } else if is_phalanx {
+            (RIB_MIDDLE_R + tell * 4.0, RIB_TIP_R + tell * 7.5, tell * 6.5)
+        } else if is_stakes {
+            (RIB_MIDDLE_R + tell * 2.5, RIB_TIP_R + tell * 5.0, -tell * 7.5)
+        } else {
+            (RIB_MIDDLE_R, RIB_TIP_R, 0.0)
+        };
+        let middle = V3::new(
+            angle.cos() * middle_r,
+            angle.sin() * middle_r,
+            z * 0.68 + z_bias * 0.5,
         );
-        let middle = V3::new(angle.cos() * middle_r, angle.sin() * middle_r, z * 0.68);
-        let tip = V3::new(angle.cos() * tip_r, angle.sin() * tip_r, z);
+        let tip = V3::new(angle.cos() * tip_r, angle.sin() * tip_r, z + z_bias);
         let root = V3::new(angle.cos() * RIB_ROOT_R, angle.sin() * RIB_ROOT_R, z * 0.38);
         tapered_rod(&mut mesh, root, middle, 4.6, 3.8, 8, Material::Dark);
         mesh.ellipsoid(middle, V3::new(4.2, 4.2, 4.2), 8, 5, Material::ShellLight);

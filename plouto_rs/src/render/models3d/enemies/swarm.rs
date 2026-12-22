@@ -189,15 +189,20 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         windup,
         reduce_motion,
         move_speed,
+        swarm_surging,
         ..
     } = *a;
+    let speed01 = (move_speed / FLAP_FULL_SPEED).clamp(0.0, 1.0);
     let beat = if reduce_motion {
         0.0
     } else {
-        let speed01 = (move_speed / FLAP_FULL_SPEED).clamp(0.0, 1.0);
         (time * FLAP_RATE + seed).sin() * (FLAP_BASE_AMPLITUDE + speed01 * FLAP_SPEED_AMPLITUDE)
     };
-    let flap = beat - windup.clamp(0.0, 1.0) * SURGE_TUCK;
+    let flap = if swarm_surging {
+        -SURGE_TUCK * 1.15
+    } else {
+        beat - windup.clamp(0.0, 1.0) * SURGE_TUCK
+    };
 
     let mut mesh = Mesh::default();
     append_insect_wing_pair(
@@ -220,6 +225,22 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
                 Material::Glow,
             );
         },
+    );
+    // Compact rear cyan thruster plume scaling with speed and active surge.
+    let flick = if reduce_motion {
+        1.0
+    } else {
+        0.86 + 0.14 * (time * 22.0 + seed).sin()
+    };
+    let plume = (2.0 + speed01 * 3.8 + if swarm_surging { 4.2 } else { 0.0 }) * flick;
+    tapered_rod(
+        &mut mesh,
+        V3::new(-19.5, 0.0, 0.8),
+        V3::new(-19.5 - plume, 0.0, 0.8),
+        1.65 + if swarm_surging { 0.5 } else { 0.0 },
+        0.15,
+        6,
+        Material::Glow,
     );
     mesh
 }

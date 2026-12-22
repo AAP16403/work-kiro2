@@ -198,8 +198,9 @@ pub(crate) fn build_mesh() -> Mesh {
 /// Articulated (pose-driven) parts for this boss.
 pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: bool) -> Mesh {
     let mut mesh = Mesh::default();
+    let sub = e.ai.sub_state;
     // `coil` is the telegraph charge across active Abyss attack tells (zero when orbiting).
-    let coil = match e.ai.sub_state {
+    let coil = match sub {
         EnemySubState::AbyssTelegraph
         | EnemySubState::AbyssCageWindup
         | EnemySubState::AbyssScissorWindup => windup.clamp(0.0, 1.0),
@@ -210,6 +211,15 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
         // Static hook (kept under reduce_motion): tips roll toward the nearest horizontal axis.
         let hook_sign = -(base.sin() * base.cos()).signum();
         let twist_sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let is_horizontal = i == 0 || i == 3;
+        let reach_scale = match sub {
+            EnemySubState::AbyssCageWindup => 1.0 + 0.12 * coil,
+            EnemySubState::AbyssScissorWindup => {
+                if is_horizontal { 1.0 + 0.24 * coil } else { 1.0 - 0.34 * coil }
+            }
+            _ => 1.0 - WINDUP_REACH_LOSS * coil,
+        };
+        let wave_gain = if sub == EnemySubState::AbyssMeteorRain { 1.75 } else { 1.0 };
         let mut prev = V3::new(base.cos() * 18.0, -8.0, base.sin() * 16.0);
         for seg in 1..=SEGMENTS {
             let t = seg as f32 / SEGMENTS as f32;
@@ -217,17 +227,18 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
                 (0.0, 0.0)
             } else {
                 (
-                    (time * 1.3 + e.seed + i as f32 * 1.07 + seg as f32 * 0.74).sin()
-                        * (0.16 + 0.48 * t),
-                    (time * 1.55 + e.seed + i as f32).sin() * (3.0 + 7.0 * t),
+                    (time * (1.3 * wave_gain) + e.seed + i as f32 * 1.07 + seg as f32 * 0.74).sin()
+                        * (0.16 + 0.48 * t) * wave_gain,
+                    (time * 1.55 + e.seed + i as f32).sin() * (3.0 + 7.0 * t) * wave_gain,
                 )
             };
+            let sky_lift = if sub == EnemySubState::AbyssMeteorRain { 8.0 * t } else { 0.0 };
             let angle = base + curl + hook_sign * HOOK * t * t * t + twist_sign * coil * TWIST * t;
-            let radius = 19.0 + t * (reach - 19.0) * (1.0 - WINDUP_REACH_LOSS * coil);
+            let radius = 19.0 + t * (reach - 19.0) * reach_scale;
             let next = V3::new(
                 angle.cos() * radius,
                 -8.0 - coil * TIP_LIFT * t * t + bob,
-                angle.sin() * radius,
+                angle.sin() * radius + sky_lift,
             );
             let (r0, r1) = (joint_radius(seg - 1), joint_radius(seg));
             tapered_rod(&mut mesh, prev, next, r0, r1, 7, Material::ShellLight);

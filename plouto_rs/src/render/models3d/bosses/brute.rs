@@ -215,6 +215,8 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
     };
     let ramp = windup.clamp(0.0, 1.0);
     let droop = if daze { 1.0 } else { 0.0 };
+    let seismic = if state == EnemySubState::BruteSeismicWindup { ramp } else { 0.0 };
+    let boulder = if state == EnemySubState::BruteBoulderWindup { ramp } else { 0.0 };
 
     for side in [-1.0_f32, 1.0] {
         let shoulder = V3::new(-1.0, side * 19.0, 1.0);
@@ -225,16 +227,16 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
         } else {
             wave * 2.6 * (1.0 - ramp)
         };
-        // Telegraph: paws reach forward and down. Daze: arms hang slack.
+        // Telegraph: paws reach forward/down. Seismic: rear high to stomp. Boulder: hoist overhead. Daze: hang slack.
         let elbow = V3::new(
             -7.5 + swing + ramp * 4.0,
-            side * 28.0,
-            -3.5 - ramp - droop * 5.0,
+            side * (28.0 - boulder * 5.0),
+            -3.5 - ramp * (1.0 - seismic - boulder) + seismic * 7.0 + boulder * 9.0 - droop * 5.0,
         );
         let hand = V3::new(
-            -12.0 + swing * 1.7 + ramp * 9.0,
-            side * (31.5 + droop * 3.0),
-            -8.5 - ramp * 4.0 - droop * 6.5,
+            -12.0 + swing * 1.7 + ramp * 9.0 - boulder * 4.0,
+            side * (31.5 + droop * 3.0 - boulder * 11.0),
+            -8.5 - ramp * 4.0 * (1.0 - seismic - boulder) + seismic * 14.0 + boulder * 18.0 - droop * 6.5,
         );
         tapered_rod(
             &mut mesh,
@@ -251,11 +253,12 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
     }
 
     for (x, phase) in LEG_COLUMNS {
+        let front_lift = if phase < 0.0 { seismic * 9.0 } else { 0.0 };
         for side in [-1.0_f32, 1.0] {
             let stride_x = stride * side * phase;
-            let hip = V3::new(x, side * 13.5, -1.0);
-            let knee = V3::new(x - 2.5 + stride_x * 0.4, side * 19.5, -10.5);
-            let foot = V3::new(x - 4.0 + stride_x, side * 22.5, -17.5);
+            let hip = V3::new(x, side * 13.5, -1.0 + front_lift * 0.25);
+            let knee = V3::new(x - 2.5 + stride_x * 0.4, side * 19.5, -10.5 + front_lift * 0.7);
+            let foot = V3::new(x - 4.0 + stride_x, side * 22.5, -17.5 + front_lift);
             tapered_rod(&mut mesh, hip, knee, 6.4, 4.8, 8, Material::Shell);
             tapered_rod(&mut mesh, knee, foot, 4.8, 3.6, 8, Material::ShellLight);
             mesh.ellipsoid(foot, V3::new(9.5, 9.5, 4.2), 10, 7, Material::Bone);

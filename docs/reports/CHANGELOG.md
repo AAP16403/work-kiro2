@@ -2,6 +2,15 @@
 
 All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.6] — 2026-12-22 (Simulation rules 25)
+
+- Render-only polish pass (no simulation changes; `SIMULATION_RULES_VERSION` stays `25`, full replay compatibility with `0.2.5`).
+- Upgraded shared 3D enemy/boss pose pipeline with `draw_enemy_model_posed`, warm-white hit flash blending across all 8 palette slots, windup energy boosts, stun cyan tint/jitter, acceleration banking, dodge-lean rolls, dive/recoil pitch cues, and consistent crimson-hot rage escalation across all 8 bosses.
+- Articulated and polished all 11 regular enemy 3D models (Bomber clamp fins and rising payload, Tank reactive surge plates and staggered burst recoil, Engineer splayed Arc-Bolt claw pose and beacon halo, Spitter nozzle splay, Ranged/Sniper thrusters and lock stabilizer fins, Charger skid-brake horn splay, Chaser/Flyer swept lunge and dash fins, Swarm thruster and surge tuck, Egg Sac imminent-hatch spines).
+- Choreographed all 8 boss 3D models with sub-state poses and model-anchored VFX (Storm Sovereign crystal collapse/flare/spiral and inter-crystal arcs, Prisma Overlord refract deploy and eye flare, Forge Warden rotating toothed cogwheel and overhead slag heave, Brood Matriarch swoop/artillery/rally poses, Gorgon Juggernaut seismic/boulder windups and exhaust flames, Ocular Abyss scissor jaws and pupil narrowing, Origin Nexus phalanx halo and stakes flare, Eclipse Archon totality corona rings and lance draw-back).
+- Upgraded arena ability, hazard, elite, trail, and projectile visuals (molten pool hot-spots, chain-linked nexus stakes, forged caltrops, dashed squad tactic links, pylon-crowned ArenaCage, swirling GravityField, shadowed comet meteors, counter-rotating RefractionNode prisms, faceted PhalanxSpear lock reticles, Tank surge arc, Charger skid sparks, Swift slipstream wake, Warden hex-arc/bulwark pulse, Storm tripwire Tesla pylons, plus dedicated `tank` siege shell and crackling `engineer` Arc-Bolt projectiles).
+- Updated `docs/design/ANIMATION_STATE_MAP.md` to Rules v25 and added regression tests in `plouto_rs/tests/render_and_ui.rs`.
+
 ## [0.2.5] — 2026-12-20 (Simulation rules 25)
 
 - Fixed the Android `UnsatisfiedLinkError: cannot locate symbol "__cxa_pure_virtual"` launch crash by linking `libc++_static` and `libc++abi` via `plouto_rs/build.rs` (left unlinked by `oboe-sys 0.6.1`).

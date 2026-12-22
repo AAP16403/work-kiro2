@@ -241,17 +241,21 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         reduce_motion,
         move_speed,
         charger_dashing,
+        is_recovering,
+        is_stunned,
         ..
     } = *a;
     let mut mesh = Mesh::default();
     let w = windup.clamp(0.0, 1.0);
     let charge = w * w * (3.0 - 2.0 * w);
     let dash = if charger_dashing { 1.0 } else { 0.0 };
+    let brake = if is_recovering && !charger_dashing { 1.0 } else { 0.0 };
+    let droop = if is_stunned { -4.2 } else { 0.0 };
     let calm = if reduce_motion { 0.0 } else { 1.0 };
     let speed = (move_speed / 170.0).clamp(0.0, 1.0);
-    let idle = (1.0 - charge) * (1.0 - dash) * calm;
+    let idle = (1.0 - charge) * (1.0 - dash) * (1.0 - brake) * calm;
     let sway = (time * 2.2 + seed).sin() * (0.45 + 0.9 * speed) * idle;
-    let splay = speed * 1.2 * idle;
+    let splay = speed * 1.2 * idle + brake * 4.2;
     let flick = if reduce_motion {
         0.0
     } else {
@@ -264,23 +268,23 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
             (
                 17.0 - charge,
                 6.5 - charge * 1.5 + splay,
-                9.0 + charge * 2.0 + sway * 0.5,
+                9.0 + charge * 2.0 + sway * 0.5 + droop * 0.3,
             ),
         );
         let arc = at(
             side,
             (
-                23.5 + dash * 4.0 - charge * 0.5,
+                23.5 + dash * 4.0 - charge * 0.5 - brake * 1.8,
                 4.2 - charge * 1.2 - dash * 0.4 + splay * 1.4,
-                12.0 + charge * 3.0 + sway * 0.6,
+                12.0 + charge * 3.0 + sway * 0.6 + brake * 2.2 + droop * 0.6,
             ),
         );
         let tip = at(
             side,
             (
-                29.0 + dash * 7.5 - charge * 0.8,
+                29.0 + dash * 7.5 - charge * 0.8 - brake * 3.0,
                 (2.2 - charge - dash * 0.4 + splay * 1.6).max(1.4),
-                15.0 + charge * 3.5 + dash * 2.5 + sway,
+                15.0 + charge * 3.5 + dash * 2.5 + brake * 4.0 + droop + sway,
             ),
         );
         tapered_rod(&mut mesh, root, elbow, 2.0, 1.6, 8, Material::ShellLight);
@@ -326,13 +330,18 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
             );
         }
 
-        // Rear turbine flame: longer on dash, flickering while moving.
+        // Rear turbine flame: longer on dash, shortened to idle embers while braking.
         let engine = at(side, (ENGINE.0 - 7.0, ENGINE.1, ENGINE.2));
+        let flame_len = if brake > 0.0 {
+            1.6 + flick * 0.25
+        } else {
+            3.5 + dash * 8.0 + flick * 0.6
+        };
         tapered_rod(
             &mut mesh,
             engine,
-            engine + V3::new(-3.5 - dash * 8.0 - flick * 0.6, 0.0, -0.4),
-            2.8 + dash * 1.2,
+            engine + V3::new(-flame_len, 0.0, -0.4),
+            (2.8 + dash * 1.2) * if brake > 0.0 { 0.65 } else { 1.0 },
             0.18,
             7,
             Material::Accent,

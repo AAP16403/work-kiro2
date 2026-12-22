@@ -1,8 +1,8 @@
 # Animation State Map
 
 **Prepared:** 2026-11-16  
-**Last checked against code: 2026-11-17**  
-**Evidence:** Source inspection only (`plouto_rs/src/render/world.rs`, `render/models3d.rs`, `render/player_art.rs`, `sim/enemy.rs`, `sim/behaviors.rs`, `sim/bosses.rs`, `sim/step.rs`). The game was not launched and no tests were run in this pass. Spot checks covered the claims most likely to drift; the regular-enemy table was not checked line by line.
+**Last checked against code: 2026-12-22 (Rules v25 render polish)**  
+**Evidence:** Source inspection + headless verification (`plouto_rs/src/render/world.rs`, `render/models3d/mod.rs`, `render/models3d/enemies/`, `render/models3d/bosses/`, `tests/render_and_ui.rs`). The game window was not launched.
 
 ## Timing contract
 
@@ -59,9 +59,16 @@ Boss phase transitions cancel an unlaunched telegraph, clear its linked beam whe
 
 ## Current render integration
 
-Today the render code reads `EnemySubState`, the per-role `e.ai` fields listed above, `e.t`, and `windup` derived from those. It does not read a single attack-phase value.
+`draw_enemy_model_posed` consumes `Enemy::attack_phase()`, active/recovering/dodging/stunned flags, `dodge_side`, `engineer_bolt_mode`, `support_pulse`, `spitter_wide`, `tank_burst_active`, and `swarm_surging` alongside `e.t` and eased `windup`. The backwards-compatible `draw_enemy_model` delegates to it with neutral defaults for preview and legacy test callers.
 
-Character geometry is modularized under `render/models3d/player.rs`, `render/models3d/enemies/`, and `render/models3d/bosses/`. The regular-enemy and boss poses still read their named simulation substates and timers directly; rendering does not yet consume one shared `Enemy::attack_phase()` value. Keep the state inputs listed in this document consistent with the source. `../plans/ENEMY_AI_PLAN.md` records the broader current AI/render boundary. Render code may read simulation state for presentation, but must never write it.
+All 11 regular enemies and all 8 bosses render with:
+- **Hit flash** blended from `e.hit_flash_timer` toward bright warm-white on every mesh slot (keeping dark silhouettes intact during non-flashed frames).
+- **Physical motion cues**: acceleration banking, sharp dodge-lean rolls, stun nose-droop/tremor, active lunge/charge/dash pitch-in, and recovery skid-brake pitch-back (all static/calm under `reduce_motion`).
+- **Role-specific Rules v25 articulation & ability VFX**: Bomber articulated bomb-clamp fins and rising molten payload; Tank reactive surge cheek plates, staggered burst recoil, and directional frontal armor arc; Engineer splayed Arc-Bolt claw pose with bridging electric arc and support beacon halo; Spitter wide vs narrow nozzle splay; Ranged & Sniper rear thrusters, Sniper lock-on stabilizer fins and recovery recoil; Charger horn-splay skid-brake with ground sparks; Chaser swept lunge dive and dodge fins; Flyer swept dash wings; Swarm surge tuck and thruster; Egg Sac imminent-hatch embryonic spines.
+- **Boss Rules v25 choreography & rage escalation**: Consistent crimson-hot `rage` and phase energy escalation across all 8 bosses; Storm Sovereign crystal collapse/flare/spiral + crackling inter-crystal arcs + tripwire Tesla pylons; Prisma Overlord wide crystal-deploy pose, eye slit flare, and counter-rotating `RefractionNode` prisms; Forge Warden rotating toothed back cogwheel, overhead slag heave, asymmetric summon pose, bubbling `molten_pool` spots, and forged `"spike"` caltrops; Brood Matriarch swoop dive, artillery wing lift, and rally spread; Gorgon Juggernaut rearing `BruteSeismicWindup`, overhead `BruteBoulderWindup`, and flaring exhaust stacks; Ocular Abyss cage/scissor/meteor tentacle choreography, pupil narrowing, and pylon-crowned `ArenaCage`; Origin Nexus phalanx halo/stakes flare, faceted `PhalanxSpear` lock reticles, and chain-linked `nexus_stake` pylons; Eclipse Archon totality corona halo, contracting inner ring, accretion swirl, and bladed `boomerang_lance` glaives.
+- **Signature enemy projectiles**: dedicated `tank` siege shell, crackling `engineer` Arc-Bolt, veined `egg_pod`, magma-fissured `slag_boulder`, bladed `boomerang_lance`, faceted `spear`, and star-glinted `boss` comet orbs.
+
+Character geometry remains modularized under `render/models3d/player.rs`, `render/models3d/enemies/`, and `render/models3d/bosses/`. Render code reads simulation state for presentation only and never writes it.
 
 ## Review checklist
 

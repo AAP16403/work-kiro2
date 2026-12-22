@@ -214,6 +214,9 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         windup,
         reduce_motion,
         move_speed,
+        is_active,
+        is_dodging,
+        dodge_side,
         ..
     } = *a;
     let mut mesh = Mesh::default();
@@ -227,29 +230,34 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
     } else {
         (time * 9.0 + seed).sin() * speed * 0.045 + (time * 4.2 + seed * 0.6).sin() * 0.015
     };
-    let sweep = idle_flex + coil * 0.22;
+    let active_sweep = if is_active { 0.34 } else { coil * 0.22 };
+    let base_sweep = idle_flex + active_sweep;
     for side in [-1.0_f32, 1.0] {
+        let diff_deflect = if is_dodging { side * dodge_side * 0.14 } else { 0.0 };
         append_flap_plate(
             &mut mesh,
             &FIN,
             side,
             V3::new(-7.0, side * 12.0, 2.5),
-            sweep,
+            base_sweep + diff_deflect,
             0.7,
             Material::ShellLight,
             Material::Dark,
         );
     }
 
-    // The turbine lengthens into a solid flame while moving or winding up. The
-    // flicker matches the exhaust pulse in mod.rs; reduced motion holds it steady.
-    let thrust = speed.max(coil * 0.72);
+    // The turbine lengthens into a solid flame while moving, winding up, or lunging.
+    let thrust = if is_active {
+        1.0
+    } else {
+        speed.max(coil * 0.72)
+    };
     let flicker = if reduce_motion {
         1.0
     } else {
         0.84 + 0.16 * (time * 11.0 + seed).sin()
     };
-    let plume_len = (2.2 + thrust * 7.0) * flicker;
+    let plume_len = (2.2 + thrust * if is_active { 9.5 } else { 7.0 }) * flicker;
     let plume_width = (2.6 + thrust * 0.9) * flicker;
     push_plume(
         &mut mesh,
@@ -272,13 +280,14 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         );
     }
 
-    // Nose charge: a glow that grows toward the lunge warning as the windup builds.
-    if coil > 0.02 {
+    // Nose charge: a glow that grows toward the lunge warning and sharpens during active lunge.
+    let spear = if is_active { 1.0 } else { coil };
+    if spear > 0.02 {
         tapered_rod(
             &mut mesh,
             V3::new(21.0, 0.0, 2.1),
-            V3::new(21.0 + 1.5 * coil, 0.0, 2.1),
-            0.30 + 0.45 * coil,
+            V3::new(21.0 + if is_active { 2.8 } else { 1.5 * spear }, 0.0, 2.1),
+            0.30 + 0.45 * spear,
             0.10,
             7,
             Material::Glow,

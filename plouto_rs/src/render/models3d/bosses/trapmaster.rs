@@ -54,7 +54,7 @@ fn turn(mesh: &mut Mesh) {
 
 pub(crate) fn build_mesh() -> Mesh {
     let mut mesh = Mesh::default();
-    // Back gear: bronze wheel in the rear plane, braced to the top of the torso.
+    // Back gear outer rim (the 8 teeth + inner accent ring rotate inside `animated_parts`).
     mesh.torus(
         V3::new(0.0, GEAR_Y, GEAR_Z),
         39.0,
@@ -63,15 +63,6 @@ pub(crate) fn build_mesh() -> Mesh {
         8,
         AXIS_Y,
         Material::Shell,
-    );
-    mesh.torus(
-        V3::new(0.0, GEAR_Y, GEAR_Z),
-        35.0,
-        1.7,
-        20,
-        7,
-        AXIS_Y,
-        Material::Accent,
     );
     tapered_rod(
         &mut mesh,
@@ -82,13 +73,6 @@ pub(crate) fn build_mesh() -> Mesh {
         8,
         Material::Dark,
     );
-    for i in 0..8 {
-        let (sa, ca) = (i as f32 * (TAU / 8.0)).sin_cos();
-        let root = V3::new(ca * 37.0, GEAR_Y, GEAR_Z + sa * 37.0);
-        let tooth = V3::new(ca * 47.0, GEAR_Y, GEAR_Z + sa * 47.0);
-        tapered_rod(&mut mesh, root, tooth, 5.0, 3.0, 8, Material::ShellLight);
-        mesh.ellipsoid(tooth, V3::new(2.8, 2.8, 2.8), 6, 4, Material::Glow);
-    }
     mesh.ellipsoid(
         V3::new(0.0, 0.0, 3.0),
         V3::new(22.5, 13.0, 26.0),
@@ -258,23 +242,61 @@ pub(crate) fn build_mesh() -> Mesh {
 pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: bool) -> Mesh {
     let mut mesh = Mesh::default();
     let calm = |v: f32| if reduce_motion { 0.0 } else { v };
-    // Load rises inside Forge Warden attack & summon telegraphs (smoothstep, full by 85% of tell).
-    let load = if matches!(
-        e.ai.sub_state,
+    let sub = e.ai.sub_state;
+    let is_attack_windup = matches!(
+        sub,
         EnemySubState::TrapmasterTelegraph
             | EnemySubState::TrapmasterSlagWindup
             | EnemySubState::TrapmasterSummonTelegraph
-    ) {
+    );
+    // Load rises inside Forge Warden attack & summon telegraphs (smoothstep, full by 85% of tell).
+    let load = if is_attack_windup {
         let w = (windup / 0.85).clamp(0.0, 1.0);
         w * w * (3.0 - 2.0 * w)
     } else {
         0.0
     };
+    // Rotating toothed back cogwheel + inner accent ring (accelerates during attacks & rage).
+    let gear_speed = if e.ai.rage {
+        1.65
+    } else if is_attack_windup {
+        1.4
+    } else {
+        0.48
+    };
+    let gear_ang = calm(time * gear_speed);
+    mesh.torus(
+        V3::new(0.0, GEAR_Y, GEAR_Z),
+        35.0,
+        1.7,
+        20,
+        7,
+        AXIS_Y,
+        Material::Accent,
+    );
+    for i in 0..8 {
+        let (sa, ca) = (gear_ang + i as f32 * (TAU / 8.0)).sin_cos();
+        let root = V3::new(ca * 37.0, GEAR_Y, GEAR_Z + sa * 37.0);
+        let tooth = V3::new(ca * 47.0, GEAR_Y, GEAR_Z + sa * 47.0);
+        tapered_rod(&mut mesh, root, tooth, 5.0, 3.0, 8, Material::ShellLight);
+        mesh.ellipsoid(tooth, V3::new(2.8, 2.8, 2.8), 6, 4, Material::Glow);
+    }
     for side in [-1.0_f32, 1.0] {
         let swing = calm((time * 2.4 + e.seed).sin() * 2.0);
+        let (side_out, hoist_e, hoist_w) = match sub {
+            EnemySubState::TrapmasterSlagWindup => (2.5 * load, load * 8.0, load * 16.0),
+            EnemySubState::TrapmasterSummonTelegraph => {
+                if side > 0.0 {
+                    (4.0 * load, load * 11.0, load * 21.0)
+                } else {
+                    (5.0 * load, load * 1.0, load * 2.0)
+                }
+            }
+            _ => (load * 9.0, load * 2.0, load * 3.0),
+        };
         let shoulder = V3::new(side * 18.0, -2.0, 17.0);
-        let elbow = V3::new(side * (27.0 + swing), -5.0, 11.0 + load * 2.0);
-        let wrist = V3::new(side * (40.0 + load * 9.0), -8.0, -8.0 + load * 3.0);
+        let elbow = V3::new(side * (27.0 + swing), -5.0, 11.0 + hoist_e);
+        let wrist = V3::new(side * (40.0 + side_out), -8.0, -8.0 + hoist_w);
         tapered_rod(
             &mut mesh,
             shoulder,

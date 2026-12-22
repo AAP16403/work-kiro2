@@ -318,12 +318,17 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
     let rec_scale = if is_recovering { 0.82 } else { 1.0 };
     let spike_tuck = if is_recovering { -1.2 } else { 0.0 };
     let splay = charge * if spitter_wide { 3.6 } else { 1.0 };
-    let idle = if reduce_motion {
-        0.0
-    } else {
-        (time * BUBBLE_RATE + seed).sin() * BUBBLE_SWAY
-    };
     for side in [-1.0_f32, 1.0] {
+        let phase_offset = if side < 0.0 {
+            0.0
+        } else {
+            std::f32::consts::PI * (1.0 - charge)
+        };
+        let idle = if reduce_motion {
+            0.0
+        } else {
+            (time * BUBBLE_RATE + seed + phase_offset).sin() * BUBBLE_SWAY
+        };
         let sac = sac_center(side);
         // Two suspended bubbles ride the reservoir surface; charge lifts and swells them.
         let big = (0.95 + charge * 0.4) * rec_scale;

@@ -2,6 +2,15 @@
 
 All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.7] — 2026-12-22 (Simulation rules 25)
+
+- Render-only enemy distinguishability and locomotion polish pass (no simulation changes; `SIMULATION_RULES_VERSION` stays `25`, full replay compatibility with `0.2.5`/`0.2.6`).
+- Gave all 11 regular enemies distinct 3D hull armor liveries and aligned signature colors (`chaser` crimson-charcoal, `bomber` hazard bronze/ochre, `ranged` cobalt navy, `sniper` royal indigo, `tank` olive-steel, `charger` rust-iron, `spitter` moss-olive, `flyer` silver-ice, `engineer` teal-mint with mint-emerald reactor, `swarm` plum-magenta, `egg_sac` bio-plum chitin).
+- Wired elite 3D armor trim (royal gold `ShellLight`, affix-tinted `Accent` for `swift`, `warden`, `mender`, `shielded`, `splitter`, etc., plus an additive crown halo) and colorblind 3D tinting for both regular enemies and bosses (`draw_enemy_model_posed` and `draw_boss_model_posed`).
+- Added continuous Bomber yaw spin (`reduce_motion`-safe), an orbiting mint-emerald Engineer diagnostic beacon node, out-of-phase Spitter cruising bubble pumping, continuous Tank moving tread thrum, stronger Charger stalking jaw breathing and turbine pulse, amplified Chaser/Flyer wing motion, and faster Swarm wing buzz.
+- Replaced the shared hover bob with per-role locomotion cadence, cruising pitch/roll personalities, role-coded ground footprint markers, and an expanding spawn-in warp ring.
+- Updated `docs/design/ANIMATION_STATE_MAP.md` and added 2 regression tests in `plouto_rs/tests/render_and_ui.rs`.
+
 ## [0.2.6] — 2026-12-22 (Simulation rules 25)
 
 - Render-only polish pass (no simulation changes; `SIMULATION_RULES_VERSION` stays `25`, full replay compatibility with `0.2.5`).

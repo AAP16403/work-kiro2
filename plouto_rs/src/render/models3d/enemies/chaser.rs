@@ -228,7 +228,7 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
     let idle_flex = if reduce_motion {
         0.0
     } else {
-        (time * 9.0 + seed).sin() * speed * 0.045 + (time * 4.2 + seed * 0.6).sin() * 0.015
+        (time * 9.0 + seed).sin() * speed * 0.061 + (time * 4.2 + seed * 0.6).sin() * 0.020
     };
     let active_sweep = if is_active { 0.34 } else { coil * 0.22 };
     let base_sweep = idle_flex + active_sweep;
@@ -257,7 +257,7 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
     } else {
         0.84 + 0.16 * (time * 11.0 + seed).sin()
     };
-    let plume_len = (2.2 + thrust * if is_active { 9.5 } else { 7.0 }) * flicker;
+    let plume_len = (2.2 + thrust * if is_active { 9.5 } else { 8.2 }) * flicker;
     let plume_width = (2.6 + thrust * 0.9) * flicker;
     push_plume(
         &mut mesh,

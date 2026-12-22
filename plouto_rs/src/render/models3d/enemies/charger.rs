@@ -254,8 +254,8 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
     let calm = if reduce_motion { 0.0 } else { 1.0 };
     let speed = (move_speed / 170.0).clamp(0.0, 1.0);
     let idle = (1.0 - charge) * (1.0 - dash) * (1.0 - brake) * calm;
-    let sway = (time * 2.2 + seed).sin() * (0.45 + 0.9 * speed) * idle;
-    let splay = speed * 1.2 * idle + brake * 4.2;
+    let sway = (time * 2.6 + seed).sin() * (0.75 + 1.35 * speed) * idle;
+    let splay = speed * 1.45 * idle + brake * 4.2;
     let flick = if reduce_motion {
         0.0
     } else {
@@ -335,7 +335,8 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         let flame_len = if brake > 0.0 {
             1.6 + flick * 0.25
         } else {
-            3.5 + dash * 8.0 + flick * 0.6
+            let stalk_pulse = (1.0 - dash) * speed * (time * 12.0 + seed).sin() * 0.75 * calm;
+            3.5 + dash * 8.0 + flick * 0.6 + stalk_pulse
         };
         tapered_rod(
             &mut mesh,

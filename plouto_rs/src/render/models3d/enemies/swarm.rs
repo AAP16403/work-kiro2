@@ -43,7 +43,7 @@ const WING_HINGE_SPAN: f32 = 3.0;
 const WING_HINGE_Z: f32 = 5.8;
 const WING_THICKNESS: f32 = 1.0;
 
-const FLAP_RATE: f32 = 17.0;
+const FLAP_RATE: f32 = 23.0;
 const FLAP_BASE_AMPLITUDE: f32 = 0.16;
 const FLAP_SPEED_AMPLITUDE: f32 = 0.14;
 const FLAP_FULL_SPEED: f32 = 170.0;

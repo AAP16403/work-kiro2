@@ -340,6 +340,35 @@ pub fn draw_boss_model(
     color: [u8; 3],
     reduce_motion: bool,
 ) -> bool {
+    draw_boss_model_posed(
+        e,
+        alpha,
+        add,
+        center,
+        facing,
+        scale,
+        time,
+        windup,
+        color,
+        reduce_motion,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_boss_model_posed(
+    e: &Enemy,
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    center: [f32; 2],
+    facing: Vec2,
+    scale: f32,
+    time: f32,
+    windup: f32,
+    color: [u8; 3],
+    reduce_motion: bool,
+    colorblind: bool,
+) -> bool {
     let Some(mesh) = boss_mesh(e.behavior.as_str()) else {
         return false;
     };
@@ -498,6 +527,13 @@ pub fn draw_boss_model(
             [255, 76, 225],
             [156, 229, 255],
         ];
+    }
+    if colorblind {
+        colors[0] = mix_rgb(colors[0], color, 0.38);
+        colors[1] = mix_rgb(colors[1], color, 0.32);
+        colors[3] = mix_rgb(colors[3], color, 0.68);
+        colors[4] = mix_rgb(colors[4], color, 0.65);
+        colors[6] = mix_rgb(colors[6], color, 0.55);
     }
     let hit_flash = (e.hit_flash_timer / 0.12).clamp(0.0, 1.0);
     // Apply consistent rage crimson-hot escalation and subtle phase intensification to all 8 bosses.
@@ -883,6 +919,7 @@ pub fn draw_enemy_model(
         reduce_motion,
         false,
         false,
+        false,
     )
 }
 
@@ -903,6 +940,7 @@ pub fn draw_enemy_model_posed(
     reduce_motion: bool,
     is_stunned: bool,
     swarm_surging: bool,
+    colorblind: bool,
 ) -> bool {
     let behavior = e.behavior.as_str();
     let mesh = match behavior {
@@ -920,138 +958,150 @@ pub fn draw_enemy_model_posed(
         _ => return false,
     };
     let signature = match behavior {
-        "chaser" => [74, 211, 249],
+        "chaser" => [255, 98, 72],
         "sniper" => [236, 95, 255],
         "spitter" => [181, 255, 76],
         "flyer" => [110, 220, 255],
         "engineer" => [91, 255, 191],
-        "swarm" => [255, 105, 76],
+        "swarm" => [232, 108, 226],
         "egg_sac" => [255, 113, 131],
         "tank" => [56, 226, 244],
-        "bomber" | "charger" => [255, 157, 63],
-        "ranged" => [255, 142, 51],
+        "bomber" => [255, 192, 48],
+        "charger" => [255, 132, 42],
+        "ranged" => [76, 206, 255],
         _ => [90, 225, 255],
     };
     let mut colors = if behavior == "tank" {
+        // Armored olive-steel dreadnought
         [
-            [56, 65, 79],
-            [126, 137, 153],
-            [13, 20, 30],
-            [255, 143, 55],
-            [50, 222, 241],
-            [196, 255, 255],
-            [118, 255, 250],
-            [255, 207, 112],
+            [52, 74, 68],
+            [120, 154, 142],
+            [11, 18, 24],
+            [255, 152, 48],
+            [44, 236, 246],
+            [198, 255, 255],
+            [110, 255, 248],
+            [255, 210, 112],
         ]
     } else if behavior == "chaser" {
+        // Crimson-charcoal hunter
         [
-            [42, 54, 71],
-            [120, 135, 153],
-            [8, 14, 24],
-            [255, 116, 62],
-            [62, 205, 241],
-            [205, 248, 255],
-            [255, 224, 170],
-            [244, 126, 96],
+            [78, 34, 44],
+            [162, 80, 92],
+            [10, 12, 20],
+            [255, 104, 46],
+            [58, 212, 244],
+            [214, 250, 255],
+            [255, 122, 62],
+            [255, 118, 86],
         ]
     } else if behavior == "bomber" {
+        // Industrial hazard bronze/ochre mine-layer
         [
-            [40, 50, 64],
-            [112, 126, 145],
-            [8, 14, 23],
-            [255, 137, 48],
-            [255, 158, 54],
-            [255, 218, 133],
-            [255, 234, 166],
-            [72, 205, 228],
+            [78, 56, 30],
+            [170, 130, 64],
+            [10, 13, 20],
+            [255, 168, 34],
+            [255, 198, 46],
+            [255, 232, 146],
+            [255, 240, 174],
+            [64, 214, 236],
         ]
     } else if behavior == "ranged" {
+        // Cobalt navy gunship
         [
-            [38, 48, 63],
-            [112, 127, 147],
+            [34, 58, 98],
+            [94, 140, 204],
             [8, 14, 24],
-            [255, 134, 48],
-            [58, 214, 239],
-            [207, 249, 255],
-            [92, 235, 248],
-            [255, 197, 111],
+            [255, 144, 48],
+            [56, 212, 255],
+            [212, 250, 255],
+            [86, 232, 255],
+            [255, 198, 108],
         ]
     } else if behavior == "sniper" {
+        // Deep royal indigo rail craft
         [
-            [39, 45, 63],
-            [118, 128, 148],
+            [48, 34, 80],
+            [128, 98, 182],
             [9, 10, 22],
-            [238, 87, 252],
-            [74, 210, 240],
-            [245, 204, 255],
-            [229, 62, 244],
-            [255, 154, 255],
+            [242, 78, 255],
+            [70, 214, 244],
+            [248, 206, 255],
+            [232, 58, 248],
+            [255, 152, 255],
         ]
     } else if behavior == "charger" {
+        // Scorched rust-iron bull
         [
-            [40, 48, 62],
-            [118, 130, 148],
-            [8, 13, 22],
-            [255, 137, 48],
-            [64, 212, 237],
-            [255, 238, 201],
-            [255, 177, 64],
-            [255, 222, 151],
+            [86, 38, 28],
+            [178, 98, 66],
+            [10, 12, 20],
+            [255, 126, 34],
+            [58, 214, 240],
+            [255, 236, 196],
+            [255, 162, 46],
+            [255, 214, 138],
         ]
     } else if behavior == "spitter" {
+        // Toxic moss-olive bio-craft
         [
-            [39, 49, 60],
-            [116, 134, 146],
-            [8, 15, 22],
-            [187, 255, 42],
-            [67, 215, 236],
+            [36, 62, 42],
+            [98, 144, 94],
+            [8, 15, 20],
+            [186, 255, 36],
+            [62, 218, 238],
             [229, 255, 151],
-            [170, 255, 25],
+            [168, 255, 24],
             [235, 255, 92],
         ]
     } else if behavior == "flyer" {
+        // Bright silver-ice titanium interceptor
         [
-            [40, 49, 63],
-            [116, 132, 151],
+            [58, 84, 112],
+            [162, 198, 228],
             [8, 14, 24],
-            [255, 128, 58],
-            [60, 211, 239],
-            [255, 232, 196],
-            [255, 142, 68],
-            [255, 190, 127],
+            [255, 138, 52],
+            [80, 232, 255],
+            [255, 234, 198],
+            [255, 148, 64],
+            [255, 196, 132],
         ]
     } else if behavior == "engineer" {
+        // Teal-mint utility mech
         [
-            [58, 70, 85],
-            [137, 151, 168],
-            [12, 18, 28],
-            [255, 145, 52],
-            [60, 214, 237],
-            [255, 230, 171],
-            [255, 184, 62],
-            [255, 213, 132],
+            [38, 78, 76],
+            [106, 176, 164],
+            [10, 18, 26],
+            [255, 162, 46],
+            [52, 244, 192],
+            [224, 255, 240],
+            [255, 184, 58],
+            [255, 216, 132],
         ]
     } else if behavior == "swarm" {
+        // Plum-magenta dart fighter
         [
-            [42, 51, 66],
-            [122, 136, 153],
-            [8, 14, 24],
-            [255, 112, 82],
-            [66, 214, 241],
-            [255, 222, 181],
-            [255, 104, 74],
-            [255, 182, 143],
+            [64, 36, 68],
+            [144, 88, 150],
+            [9, 12, 22],
+            [255, 106, 62],
+            [62, 218, 244],
+            [255, 224, 182],
+            [255, 98, 56],
+            [255, 180, 142],
         ]
     } else if behavior == "egg_sac" {
+        // Bio-plum chitin
         [
-            [48, 38, 53],
-            [132, 99, 116],
-            [18, 14, 27],
-            [255, 104, 131],
-            [245, 91, 119],
-            [255, 226, 188],
-            [255, 140, 112],
-            [203, 169, 157],
+            [58, 36, 62],
+            [146, 102, 126],
+            [16, 12, 24],
+            [255, 98, 134],
+            [246, 88, 122],
+            [255, 228, 190],
+            [255, 136, 112],
+            [204, 172, 160],
         ]
     } else {
         [
@@ -1065,7 +1115,30 @@ pub fn draw_enemy_model_posed(
             mix_rgb(color, signature, 0.34),
         ]
     };
-    let yaw = player_yaw(facing);
+    let yaw = if behavior == "bomber" && !reduce_motion {
+        player_yaw(facing) + time * (0.65 + windup * 2.4) + e.seed * 0.25
+    } else {
+        player_yaw(facing)
+    };
+    if colorblind {
+        colors[0] = mix_rgb(colors[0], color, 0.38);
+        colors[1] = mix_rgb(colors[1], color, 0.32);
+        colors[3] = mix_rgb(colors[3], color, 0.68);
+        colors[4] = mix_rgb(colors[4], color, 0.65);
+        colors[6] = mix_rgb(colors[6], color, 0.55);
+    }
+    if e.is_elite {
+        let affix_tint = match e.elite_affix.as_str() {
+            "swift" => [92, 242, 255],
+            "warden" => [116, 196, 255],
+            "mender" => [82, 255, 168],
+            "shielded" => [86, 224, 255],
+            "splitter" => [255, 104, 232],
+            _ => crate::sim::config::elite_affix_color(&e.elite_affix),
+        };
+        colors[1] = mix_rgb(colors[1], [255, 216, 82], 0.42);
+        colors[3] = mix_rgb(colors[3], affix_tint, 0.48);
+    }
     let hit_flash = (e.hit_flash_timer / 0.12).clamp(0.0, 1.0);
     if windup > 0.05 && hit_flash <= 0.0 {
         let boost = (windup * 0.22).clamp(0.0, 0.22);
@@ -1194,6 +1267,18 @@ pub fn draw_enemy_model_posed(
     } else {
         0.84 + 0.16 * (time * 11.0 + e.seed).sin()
     };
+    if e.is_elite {
+        // Placed before the bomber branch so Bomber's central furnace circle remains last in `add`.
+        let crown = project_player_point(V3::new(0.0, 0.0, 16.0), center, scale, pitch, roll, yaw);
+        add.ring(
+            crown[0],
+            crown[1],
+            (7.6 + 0.8 * pulse) * scale,
+            (3.4 + 0.35 * pulse) * scale,
+            1.15 * scale,
+            linear_rgba_f([255, 218, 86], opacity * 0.58, 1.35),
+        );
+    }
     let exhaust_color = match behavior {
         "sniper" => [225, 82, 255],
         "flyer" => [94, 214, 255],

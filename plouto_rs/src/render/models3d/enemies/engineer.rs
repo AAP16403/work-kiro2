@@ -5,7 +5,7 @@ use super::super::EnemyAnim;
 
 /// Idle arm sway (rad/s, amplitude in mesh units) before speed and windup scaling.
 const SWAY_RATE: f32 = 5.2;
-const SWAY_AMP: f32 = 1.1;
+const SWAY_AMP: f32 = 1.65;
 /// Claw pose at full windup: lift, pinch closing, and forward reach (mesh units).
 const CLAW_LIFT: f32 = 3.8;
 const CLAW_PINCH: f32 = 2.4;
@@ -287,6 +287,17 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
         2,
         Material::Glow,
     );
+    // Always-emitted orbiting diagnostic beacon node so Engineer reads as a hovering support mech.
+    let orbit_rate = 2.1 + pulse * 2.2;
+    let orbit_ang = if reduce_motion {
+        0.0
+    } else {
+        time * orbit_rate + seed
+    };
+    let (os, oc) = orbit_ang.sin_cos();
+    let beacon_pos = V3::new(oc * 14.5, os * 14.5, 14.2 + hover * 0.5);
+    mesh.ellipsoid(beacon_pos, V3::new(1.5, 1.5, 1.5), 8, 5, Material::Glow);
+    mesh.torus(beacon_pos, 2.3, 0.36, 12, 5, 2, Material::Accent);
     if pulse > 0.02 {
         mesh.torus(
             V3::new(0.0, 0.0, 19.8 + hover * 0.4),

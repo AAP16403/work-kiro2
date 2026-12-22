@@ -444,12 +444,17 @@ pub(crate) fn animated_parts(a: &EnemyAnim<'_>) -> Mesh {
     let recover_settle = if is_recovering { 0.35 } else { 0.0 };
     let droop = if is_stunned { -1.4 } else { 0.0 };
     let flare = (tank_push / 0.65).clamp(0.0, 1.0);
-    let suspension = if reduce_motion || tank_push <= 0.0 {
+    let speed_n = (move_speed / 120.0).clamp(0.0, 1.0);
+    let suspension = if reduce_motion {
         0.0
-    } else {
+    } else if tank_push > 0.0 {
         (time * SUSPENSION_RATE + seed).sin()
             * tank_push.clamp(0.0, SUSPENSION_PUSH_CAP)
             * SUSPENSION_AMPLITUDE
+    } else if move_speed > 5.0 {
+        (time * 9.5 + seed).sin() * 0.35 * speed_n
+    } else {
+        0.0
     };
     let track_phase = if reduce_motion || move_speed <= 1.0 {
         0.0

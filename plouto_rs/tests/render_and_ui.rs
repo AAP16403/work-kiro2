@@ -2649,17 +2649,17 @@ fn bomber_articulation_and_engineer_bolt_pose_and_role_states() {
     let mut bomber = Enemy::new(9010, Vec2::ZERO, 100, 80.0, "bomber");
     let (mut ba, mut bad) = (SdfBatch::default(), SdfBatch::default());
     assert!(draw_enemy_model_posed(
-        &bomber, &mut ba, &mut bad, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 157, 63], true, false, false,
+        &bomber, &mut ba, &mut bad, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 157, 63], true, false, false, false,
     ));
     bomber.ai.sub_state = EnemySubState::BomberWindup;
     let (mut bw, mut bwd) = (SdfBatch::default(), SdfBatch::default());
     assert!(draw_enemy_model_posed(
-        &bomber, &mut bw, &mut bwd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.9, 1.0, [255, 157, 63], true, false, false,
+        &bomber, &mut bw, &mut bwd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.9, 1.0, [255, 157, 63], true, false, false, false,
     ));
     assert!(delta(&mesh_coords(&ba), &mesh_coords(&bw)) > 20.0, "bomber clamps and payload should articulate during windup");
     let (mut br2, mut brd2) = (SdfBatch::default(), SdfBatch::default());
     assert!(draw_enemy_model_posed(
-        &bomber, &mut br2, &mut brd2, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 2.0, 0.9, 1.0, [255, 157, 63], true, false, false,
+        &bomber, &mut br2, &mut brd2, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 2.0, 0.9, 1.0, [255, 157, 63], true, false, false, false,
     ));
     assert_eq!(mesh_coords(&bw), mesh_coords(&br2), "bomber reduced motion must stay steady");
 
@@ -2668,12 +2668,12 @@ fn bomber_articulation_and_engineer_bolt_pose_and_role_states() {
     eng.ai.sub_state = EnemySubState::EngineerWindup;
     let (mut em, mut emd) = (SdfBatch::default(), SdfBatch::default());
     assert!(draw_enemy_model_posed(
-        &eng, &mut em, &mut emd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.85, 1.0, [91, 255, 191], true, false, false,
+        &eng, &mut em, &mut emd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.85, 1.0, [91, 255, 191], true, false, false, false,
     ));
     eng.ai.engineer_bolt_mode = true;
     let (mut eb, mut ebd) = (SdfBatch::default(), SdfBatch::default());
     assert!(draw_enemy_model_posed(
-        &eng, &mut eb, &mut ebd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.85, 1.0, [91, 255, 191], true, false, false,
+        &eng, &mut eb, &mut ebd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.85, 1.0, [91, 255, 191], true, false, false, false,
     ));
     assert!(delta(&mesh_coords(&em), &mesh_coords(&eb)) > 20.0, "engineer arc-bolt pose should differ from mine placement pose");
     assert!(ebd.instances.len() > emd.instances.len(), "engineer arc-bolt should add a bridging electric arc");
@@ -2681,33 +2681,33 @@ fn bomber_articulation_and_engineer_bolt_pose_and_role_states() {
     // Flyer dash, Sniper recover recoil, Charger skid-brake, Swarm active surge
     let mut flyer = Enemy::new(9012, Vec2::ZERO, 100, 90.0, "flyer");
     let (mut fi, mut fid) = (SdfBatch::default(), SdfBatch::default());
-    draw_enemy_model_posed(&flyer, &mut fi, &mut fid, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [110, 220, 255], true, false, false);
+    draw_enemy_model_posed(&flyer, &mut fi, &mut fid, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [110, 220, 255], true, false, false, false);
     flyer.ai.sub_state = EnemySubState::FlyerDashing;
     let (mut fd, mut fdd) = (SdfBatch::default(), SdfBatch::default());
-    draw_enemy_model_posed(&flyer, &mut fd, &mut fdd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [110, 220, 255], true, false, false);
+    draw_enemy_model_posed(&flyer, &mut fd, &mut fdd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [110, 220, 255], true, false, false, false);
     assert!(delta(&mesh_coords(&fi), &mesh_coords(&fd)) > 20.0, "flyer dash should hold swept dive pose");
 
     let mut sniper = Enemy::new(9013, Vec2::ZERO, 100, 90.0, "sniper");
     let (mut si, mut sid) = (SdfBatch::default(), SdfBatch::default());
-    draw_enemy_model_posed(&sniper, &mut si, &mut sid, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [236, 95, 255], true, false, false);
+    draw_enemy_model_posed(&sniper, &mut si, &mut sid, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [236, 95, 255], true, false, false, false);
     sniper.ai.sub_state = EnemySubState::SniperRecover;
     let (mut sr, mut srd) = (SdfBatch::default(), SdfBatch::default());
-    draw_enemy_model_posed(&sniper, &mut sr, &mut srd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [236, 95, 255], true, false, false);
+    draw_enemy_model_posed(&sniper, &mut sr, &mut srd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [236, 95, 255], true, false, false, false);
     assert!(delta(&mesh_coords(&si), &mesh_coords(&sr)) > 4.0, "sniper recover should retract its rail");
 
     let mut charger = Enemy::new(9014, Vec2::ZERO, 100, 90.0, "charger");
     let (mut ci, mut cid) = (SdfBatch::default(), SdfBatch::default());
-    draw_enemy_model_posed(&charger, &mut ci, &mut cid, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 137, 48], true, false, false);
+    draw_enemy_model_posed(&charger, &mut ci, &mut cid, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 137, 48], true, false, false, false);
     charger.ai.charge_brake_t = 0.2;
     let (mut cb, mut cbd) = (SdfBatch::default(), SdfBatch::default());
-    draw_enemy_model_posed(&charger, &mut cb, &mut cbd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 137, 48], true, false, false);
+    draw_enemy_model_posed(&charger, &mut cb, &mut cbd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 137, 48], true, false, false, false);
     assert!(delta(&mesh_coords(&ci), &mesh_coords(&cb)) > 20.0, "charger skid-brake should splay horns and flare retro sparks");
 
     let swarm = Enemy::new(9015, Vec2::ZERO, 100, 70.0, "swarm");
     let (mut swi, mut swid) = (SdfBatch::default(), SdfBatch::default());
-    draw_enemy_model_posed(&swarm, &mut swi, &mut swid, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 105, 76], true, false, false);
+    draw_enemy_model_posed(&swarm, &mut swi, &mut swid, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 105, 76], true, false, false, false);
     let (mut sws, mut swsd) = (SdfBatch::default(), SdfBatch::default());
-    draw_enemy_model_posed(&swarm, &mut sws, &mut swsd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 105, 76], true, false, true);
+    draw_enemy_model_posed(&swarm, &mut sws, &mut swsd, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 105, 76], true, false, true, false);
     assert!(delta(&mesh_coords(&swi), &mesh_coords(&sws)) > 15.0, "swarm active surge should tuck wings and extend thruster");
 }
 
@@ -2864,4 +2864,234 @@ fn rules_v18_boss_substates_and_hazards_render_cleanly() {
         assert!(inst.p0[0].is_finite() && inst.p0[1].is_finite());
         assert!(inst.p1[0].is_finite() && inst.p1[1].is_finite());
     }
+}
+
+#[test]
+fn regular_enemies_have_distinct_hull_liveries_and_elite_and_colorblind_tints() {
+    use plouto_rs::render::models3d::draw_enemy_model_posed;
+    use plouto_rs::sim::config::enemy_color;
+    use plouto_rs::sim::enemy::Enemy;
+
+    let avg_srgb = |batch: &SdfBatch| -> [f32; 3] {
+        let tris: Vec<_> = batch.instances.iter().filter(|i| i.kind == 4).collect();
+        assert!(!tris.is_empty());
+        let mut sum = [0.0_f32; 3];
+        for t in &tris {
+            for c in 0..3 {
+                sum[c] += t.color[c].max(0.0).powf(1.0 / 2.2);
+            }
+        }
+        let n = tris.len() as f32;
+        [sum[0] / n, sum[1] / n, sum[2] / n]
+    };
+    let dist = |a: [f32; 3], b: [f32; 3]| -> f32 {
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    };
+
+    let roles = [
+        "chaser", "bomber", "ranged", "tank", "charger", "flyer", "engineer", "swarm",
+    ];
+    let mut averages = Vec::with_capacity(roles.len());
+    for (idx, role) in roles.iter().enumerate() {
+        let e = Enemy::new(9200 + idx as u64, Vec2::ZERO, 100, 80.0, role);
+        let (mut a, mut ad) = (SdfBatch::default(), SdfBatch::default());
+        assert!(draw_enemy_model_posed(
+            &e,
+            &mut a,
+            &mut ad,
+            [320.0, 240.0],
+            Vec2::new(1.0, 0.0),
+            1.25,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            enemy_color(role, false),
+            true,
+            false,
+            false,
+            false,
+        ));
+        averages.push((*role, avg_srgb(&a)));
+    }
+    for i in 0..averages.len() {
+        for j in (i + 1)..averages.len() {
+            let (ra, ca) = averages[i];
+            let (rb, cb) = averages[j];
+            let d = dist(ca, cb);
+            assert!(
+                d > 0.035,
+                "roles {ra} and {rb} should have distinct average 3D armor colors (dist={d:.4}, {ra}={ca:?}, {rb}={cb:?})"
+            );
+        }
+    }
+
+    // Elite armor trim + colorblind tint must visibly shift 3D mesh colors.
+    let base_tank = Enemy::new(9250, Vec2::ZERO, 100, 80.0, "tank");
+    let (mut ba, mut bad) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(
+        &base_tank,
+        &mut ba,
+        &mut bad,
+        [320.0, 240.0],
+        Vec2::new(1.0, 0.0),
+        1.25,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        enemy_color("tank", false),
+        true,
+        false,
+        false,
+        false,
+    );
+    let base_rgb = avg_srgb(&ba);
+
+    let mut elite_tank = base_tank.clone();
+    elite_tank.is_elite = true;
+    elite_tank.elite_affix = "mender".to_string();
+    let (mut ea, mut ead) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(
+        &elite_tank,
+        &mut ea,
+        &mut ead,
+        [320.0, 240.0],
+        Vec2::new(1.0, 0.0),
+        1.25,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        enemy_color("tank", false),
+        true,
+        false,
+        false,
+        false,
+    );
+    let elite_rgb = avg_srgb(&ea);
+    assert!(
+        dist(base_rgb, elite_rgb) > 0.02,
+        "elite armor trim should visibly tint 3D tank faces (base={base_rgb:?}, elite={elite_rgb:?})"
+    );
+    assert!(
+        ead.instances.len() > bad.instances.len(),
+        "elite enemies should render an additive crown halo"
+    );
+
+    let mut swift_tank = base_tank.clone();
+    swift_tank.is_elite = true;
+    swift_tank.elite_affix = "swift".to_string();
+    let (mut sa, mut sad) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(
+        &swift_tank,
+        &mut sa,
+        &mut sad,
+        [320.0, 240.0],
+        Vec2::new(1.0, 0.0),
+        1.25,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        enemy_color("tank", false),
+        true,
+        false,
+        false,
+        false,
+    );
+    let swift_rgb = avg_srgb(&sa);
+    assert!(
+        dist(elite_rgb, swift_rgb) > 0.005,
+        "different elite affixes should tint accent armor differently (mender={elite_rgb:?}, swift={swift_rgb:?})"
+    );
+
+    let (mut cba, mut cbad) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(
+        &base_tank,
+        &mut cba,
+        &mut cbad,
+        [320.0, 240.0],
+        Vec2::new(1.0, 0.0),
+        1.25,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        enemy_color("tank", true),
+        true,
+        false,
+        false,
+        true,
+    );
+    let cb_rgb = avg_srgb(&cba);
+    assert!(
+        dist(base_rgb, cb_rgb) > 0.03,
+        "colorblind mode should visibly tint 3D tank armor (base={base_rgb:?}, cb={cb_rgb:?})"
+    );
+}
+
+#[test]
+fn bomber_spins_and_engineer_beacon_orbits_and_freeze_in_reduced_motion() {
+    use plouto_rs::render::models3d::draw_enemy_model_posed;
+    use plouto_rs::sim::enemy::Enemy;
+
+    let mesh_coords = |batch: &SdfBatch| -> Vec<f32> {
+        batch
+            .instances
+            .iter()
+            .filter(|i| i.kind == 4)
+            .flat_map(|i| [i.p0[0], i.p0[1], i.p1[0], i.p1[1], i.params[0], i.params[1]])
+            .collect()
+    };
+    let delta = |a: &[f32], b: &[f32]| -> f32 {
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum()
+    };
+
+    let bomber = Enemy::new(9300, Vec2::ZERO, 100, 80.0, "bomber");
+    let (mut b0, mut b0d) = (SdfBatch::default(), SdfBatch::default());
+    let (mut b1, mut b1d) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(
+        &bomber, &mut b0, &mut b0d, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 192, 48], false, false, false, false,
+    );
+    draw_enemy_model_posed(
+        &bomber, &mut b1, &mut b1d, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.8, 0.0, 1.0, [255, 192, 48], false, false, false, false,
+    );
+    assert!(delta(&mesh_coords(&b0), &mesh_coords(&b1)) > 20.0, "bomber should spin continuously in normal motion");
+
+    let (mut br0, mut br0d) = (SdfBatch::default(), SdfBatch::default());
+    let (mut br1, mut br1d) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(
+        &bomber, &mut br0, &mut br0d, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [255, 192, 48], true, false, false, false,
+    );
+    draw_enemy_model_posed(
+        &bomber, &mut br1, &mut br1d, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.8, 0.0, 1.0, [255, 192, 48], true, false, false, false,
+    );
+    assert_eq!(mesh_coords(&br0), mesh_coords(&br1), "bomber spin must freeze under reduced motion");
+
+    let eng = Enemy::new(9301, Vec2::ZERO, 100, 70.0, "engineer");
+    let (mut e0, mut e0d) = (SdfBatch::default(), SdfBatch::default());
+    let (mut e1, mut e1d) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(
+        &eng, &mut e0, &mut e0d, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [91, 255, 191], false, false, false, false,
+    );
+    draw_enemy_model_posed(
+        &eng, &mut e1, &mut e1d, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.8, 0.0, 1.0, [91, 255, 191], false, false, false, false,
+    );
+    assert!(delta(&mesh_coords(&e0), &mesh_coords(&e1)) > 20.0, "engineer orbiting beacon should move even when stationary");
+
+    let (mut er0, mut er0d) = (SdfBatch::default(), SdfBatch::default());
+    let (mut er1, mut er1d) = (SdfBatch::default(), SdfBatch::default());
+    draw_enemy_model_posed(
+        &eng, &mut er0, &mut er0d, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.0, 0.0, 1.0, [91, 255, 191], true, false, false, false,
+    );
+    draw_enemy_model_posed(
+        &eng, &mut er1, &mut er1d, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.8, 0.0, 1.0, [91, 255, 191], true, false, false, false,
+    );
+    assert_eq!(mesh_coords(&er0), mesh_coords(&er1), "engineer beacon orbit must freeze under reduced motion");
 }

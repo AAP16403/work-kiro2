@@ -2,6 +2,10 @@
 
 All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.3] — 2026-12-23 (Simulation rules 27)
+
+- **Fixed the ship vanishing in a crowd:** below about 32 FPS, a few quick hits made the ship's recoil animation grow without limit and throw its picture off screen. The recoil is now stable at any frame rate.
+
 ## [0.3.2] — 2026-12-23 (Simulation rules 27)
 
 Every combat effect redrawn. Combat rules are unchanged.

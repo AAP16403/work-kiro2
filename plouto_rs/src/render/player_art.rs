@@ -46,10 +46,14 @@ impl Spring2D {
         if dt <= 0.0 {
             return self.pos;
         }
-        let damping = 2.0 * stiffness.sqrt(); // critical damping
-        let accel = (target - self.pos) * stiffness - self.vel * damping;
-        self.vel += accel * dt;
-        self.pos += self.vel * dt;
+        // Exact critically damped motion. Adding up small steps instead overshoots further each
+        // frame below about 32 FPS, which threw the ship off screen after a few quick hits.
+        let rate = stiffness.sqrt();
+        let offset = self.pos - target;
+        let drift = (self.vel + offset * rate) * dt;
+        let decay = (-rate * dt).exp();
+        self.pos = target + (offset + drift) * decay;
+        self.vel = (self.vel - drift * rate) * decay;
         self.pos
     }
 
@@ -916,4 +920,44 @@ pub fn draw_character_preview(
         locked,
         &preview_palette,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Leftmost, rightmost, lowest and highest corner of the hull's mesh triangles.
+    fn hull_bounds(art: &mut PlayerVisualState, frame: usize, fps: f32, flash: f32) -> [f32; 4] {
+        let (mut alpha, mut add) = (SdfBatch::default(), SdfBatch::default());
+        let t = frame as f32 / fps;
+        let pal = crate::sim::state::SimState::new(Default::default()).run_skin.palette;
+        art.draw(
+            &mut alpha, &mut add, 640.0, 360.0, t, t, Vec2::new(200.0, 0.0), Vec2::new(1.0, 0.0), 0.8,
+            true, 0, false, Vec2::ZERO, false, false, flash, flash, true, true, false, &pal, &pal,
+        );
+        let mut b = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
+        for i in alpha.instances.iter().filter(|i| i.kind == 4) {
+            for p in [i.p0, i.p1, [i.params[0], i.params[1]]] {
+                assert!(p[0].is_finite() && p[1].is_finite(), "ship corner is not a number at {fps} FPS");
+                b = [b[0].min(p[0]), b[1].max(p[0]), b[2].min(p[1]), b[3].max(p[1])];
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn ship_stays_in_place_when_hit_repeatedly_at_any_frame_rate() {
+        for fps in [10.0, 20.0, 25.0, 30.0, 60.0, 144.0] {
+            let mut art = PlayerVisualState::new();
+            for frame in 1..(fps * 6.0) as usize {
+                // Several enemies in contact: a fresh hit every quarter second.
+                let flash = if (frame as f32 / fps * 4.0).fract() < 0.5 { 0.1 } else { 0.0 };
+                let [x0, x1, y0, y1] = hull_bounds(&mut art, frame, fps, flash);
+                assert!(
+                    x0 > 540.0 && x1 < 740.0 && y0 > 260.0 && y1 < 460.0,
+                    "ship left its spot at {fps} FPS, frame {frame}: x {x0}..{x1}, y {y0}..{y1}"
+                );
+            }
+        }
+    }
 }

@@ -191,7 +191,7 @@ pub const PERM_REWARD_POOL: &[PermRewardDef] = &[
     PermRewardDef {
         key: "perm_damage",
         title: "Core Damage",
-        desc: "+1 base damage this run (about +10%)",
+        desc: "+2 base damage this run (about +20%)",
     },
     PermRewardDef {
         key: "perm_speed",
@@ -455,7 +455,7 @@ pub fn apply_perm_reward(
     let k = key.trim().to_ascii_lowercase();
     let applied = match k.as_str() {
         "perm_damage" => {
-            player.damage += 1;
+            player.damage += 2;
             true
         }
         "perm_speed" => {

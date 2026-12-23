@@ -54,7 +54,8 @@ fn opening_rotation_alternates_and_uses_a_separate_projectile_counter() {
     }
     assert_eq!(moves, ["cage", "tripwire", "cage", "tripwire"]);
     assert_eq!(orientations, [0, 1]);
-    assert_eq!(boss(&state).ai.gun_idx, 4);
+    // Thunderclap and storm front sit between the two pairs.
+    assert_eq!(boss(&state).ai.gun_idx, 6);
     assert_eq!(boss(&state).ai.thunder_projectile_cycle, 1);
 }
 

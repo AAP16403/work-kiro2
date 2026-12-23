@@ -912,7 +912,8 @@ fn bomber_ring_renders_immediately_and_bomb_flies_over_player_to_target() {
         }
     }
     assert_eq!(
-        hit_state.player.hp, 82,
+        hit_state.player.hp,
+        100 - (18.0 * plouto_rs::sim::power::wave_threat_mult(hit_state.wave)).round() as i32,
         "bomb detonation must damage player within 72u"
     );
 }

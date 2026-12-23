@@ -35,12 +35,12 @@ fn base_state(map_type: &str, archetype: &str, mutators: Vec<&str>) -> SimState 
 
 #[test]
 fn rules_version_bumped_for_replayability_overhaul() {
-    assert_eq!(SIMULATION_RULES_VERSION, 27);
+    assert_eq!(SIMULATION_RULES_VERSION, 28);
 }
 
 #[test]
 fn xp_leveling_triggers_mutation_draft_fast_and_stacks_with_synergies() {
-    assert_eq!(MUTATIONS.len(), 12);
+    assert_eq!(MUTATIONS.len(), 18);
     assert_eq!(xp_threshold_for_level(1), 60);
     assert!(enemy_xp_value("chaser", false, false) * 5 >= xp_threshold_for_level(1));
 
@@ -95,7 +95,7 @@ fn xp_leveling_triggers_mutation_draft_fast_and_stacks_with_synergies() {
         other => panic!("expected MutationPicked, got {other:?}"),
     };
     apply_mutation_choice(&mut state, picked);
-    assert_eq!(state.mutations.stacks_of(picked), 1);
+    assert_eq!(state.mutations.stacks_of(picked), offer.rarities[0].levels());
     assert!(state.pending_mutation_offer.is_none());
 
     // Synergy bonus activates at 2 distinct mutations sharing a tag.
@@ -225,7 +225,7 @@ fn objectives_and_arena_shape_mechanics_work_deterministically() {
     shot.pos = Vec2::new(state.room_radius * 0.95, 0.0);
     state.projectiles.push(shot);
     let mut bounced = false;
-    for _ in 0..20 {
+    for _ in 0..40 {
         let _ = step(&mut state, &SimInput::default(), 1.0 / 60.0);
         if state
             .projectiles

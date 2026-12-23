@@ -20,12 +20,19 @@ use crate::sim::config::{
     ELITE_VOLATILE_BLAST_RADIUS, ELITE_WARD_DAMAGE_MULT, ELITE_WARD_RADIUS, GAME_OVER_REVEAL_S,
 };
 use crate::sim::daily::{daily_seed, DailyResult, DAILY_DIFFICULTY, DAILY_MAP_TYPE};
-use crate::sim::mutations::mutation_def;
+use crate::sim::mutations::{
+    level_effect, max_stacks, mutation_def, Rarity, CORES, EVOLUTIONS, MUTATIONS,
+};
 use crate::sim::mutators::{
     combined_score_multiplier, format_score_mult, mutator_by_id, mutator_names, toggle_selection,
     MUTATORS,
 };
+use crate::sim::power::{
+    StatSheet, AEGIS_SECONDS, BOSS_HIT_CAP, CORE_MAX_RANK, DATACORE_LEVEL_FRAC, LEVEL_DAMAGE,
+    LEVEL_HULL, MASTERY_DAMAGE, SURGE_DAMAGE, SURGE_FIRE, SURGE_SECONDS, SURGE_SPEED,
+};
 use crate::sim::skins::{get_skin, SkinDef, SKINS};
+use crate::sim::state::SimState;
 pub use crate::ui::boss_reward::{
     BossRewardAction, BossRewardScreen, BossRewardStep, RewardCardEntry,
 };
@@ -2009,8 +2016,7 @@ impl SettingsScreen {
         let step = direction as f32;
         match sid {
             SliderId::ArenaMargin => {
-                self.settings.arena_margin = (self.settings.arena_margin + step * 0.01)
-                    .clamp(ARENA_MARGIN_MIN, ARENA_MARGIN_MAX);
+                self.settings.arena_margin = snap_arena(self.settings.arena_margin + step * 0.05);
             }
             SliderId::MusicVolume => {
                 self.settings.music_volume =
@@ -2078,9 +2084,8 @@ impl SettingsScreen {
         let t = ((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
         match sid {
             SliderId::ArenaMargin => {
-                self.settings.arena_margin = (ARENA_MARGIN_MIN
-                    + t * (ARENA_MARGIN_MAX - ARENA_MARGIN_MIN))
-                    .clamp(ARENA_MARGIN_MIN, ARENA_MARGIN_MAX);
+                self.settings.arena_margin =
+                    snap_arena(ARENA_MARGIN_MIN + t * (ARENA_MARGIN_MAX - ARENA_MARGIN_MIN));
             }
             SliderId::MusicVolume => {
                 self.settings.music_volume = t;
@@ -2712,10 +2717,11 @@ impl SettingsScreen {
                     1.0,
                 );
                 let arena_pct = (self.settings.arena_margin * 100.0).round() as i32;
-                draw_sec(ui_text, 3, &format!("Arena Scale: {arena_pct}%"));
+                draw_sec(ui_text, 3, &format!("Arena Size: {arena_pct}%"));
                 let arena_frac = ((self.settings.arena_margin - ARENA_MARGIN_MIN)
                     / (ARENA_MARGIN_MAX - ARENA_MARGIN_MIN))
                     .clamp(0.0, 1.0);
+                draw_arena_mark(ui_alpha, ui_text, p.arena_slider, s);
                 draw_slider(
                     ui_alpha,
                     p.arena_slider,
@@ -3359,9 +3365,10 @@ impl SettingsScreen {
             ui_text,
             l.right_x,
             l.top_y - 6.0 * s,
-            &format!("Arena Scale: {arena_pct}%"),
+            &format!("Arena Size: {arena_pct}%"),
             "",
         );
+        draw_arena_mark(ui_alpha, ui_text, l.arena_slider, s);
         draw_slider(
             ui_alpha,
             l.arena_slider,
@@ -3566,6 +3573,37 @@ impl SettingsScreen {
 }
 
 #[inline]
+/// Arena sizes move in 5% steps.
+fn snap_arena(value: f32) -> f32 {
+    ((value * 20.0).round() / 20.0).clamp(ARENA_MARGIN_MIN, ARENA_MARGIN_MAX)
+}
+
+/// A tick on the arena slider at 100%, the standard size.
+fn draw_arena_mark(sdf: &mut SdfBatch, text: &mut TextBatch, track: UiRect, scale: f32) {
+    let x = track.x
+        + track.w * (1.0 - ARENA_MARGIN_MIN) / (ARENA_MARGIN_MAX - ARENA_MARGIN_MIN);
+    sdf.line(
+        x,
+        track.y - 5.0 * scale,
+        x,
+        track.y + track.h + 5.0 * scale,
+        2.0 * scale,
+        linear_rgba(GOLD, 235, 1.0),
+    );
+    text.draw(
+        "100%",
+        FontId::Bold,
+        pt_px(8.0, scale, 7.0),
+        x,
+        track.y - 13.0 * scale,
+        AlignX::Center,
+        AlignY::Center,
+        GOLD,
+        235,
+        false,
+    );
+}
+
 fn hs_fallback(s: f32) -> f32 {
     s
 }
@@ -3662,6 +3700,29 @@ pub struct GuideEntry {
     pub deal: String,
     pub lore: String,
     pub accent: [u8; 3],
+}
+
+/// Guide text for pickups whose rules differ from the art catalog: name, effect, tip, note.
+fn newer_powerup_text(key: &str) -> Option<(&'static str, String, &'static str, &'static str)> {
+    let surge = |table: &[f32; 4]| {
+        format!(
+            "+{:.0}% / {:.0}% / {:.0}% at tier I / II / III.",
+            table[1] * 100.0,
+            table[2] * 100.0,
+            table[3] * 100.0
+        )
+    };
+    let more = "Grab again for the next tier.";
+    Some(match key {
+        "damage" => ("Damage Surge (DMG)", format!("Damage {}", surge(&SURGE_DAMAGE)), more, "Red pickup. Up to 24 s."),
+        "firerate" => ("Fire Surge", format!("Fire rate {}", surge(&SURGE_FIRE)), more, "Yellow pickup. Up to 24 s."),
+        "speed" => ("Speed Surge", format!("Speed {}", surge(&SURGE_SPEED)), more, "Blue pickup. Up to 24 s."),
+        "nova" => ("Nova Bomb", "Clears enemy shots and blasts nearby enemies.".to_string(), "Grab it when surrounded.", "Rare pickup."),
+        "aegis" => ("Phase Ward", format!("Nothing can hurt you for {AEGIS_SECONDS} s."), "Fly through danger.", "Rare pickup."),
+        "datacore" => ("Data Core", format!("Gives {:.0}% of a level.", DATACORE_LEVEL_FRAC * 100.0), "Grab it any time.", "Rare pickup."),
+        "apex" => ("Apex Core", "All three surges at tier III.".to_string(), "Attack while it lasts.", "Rare pickup."),
+        _ => return None,
+    })
 }
 
 const GUIDE_REGULAR_MODEL_KEYS: [&str; 11] = [
@@ -4258,24 +4319,63 @@ impl GuideScreen {
     }
 
     fn powerup_entries() -> Vec<GuideEntry> {
-        crate::render::powerup_art::POWERUP_CATALOG
+        let catalog = crate::render::powerup_art::POWERUP_CATALOG;
+        let timing = |key: &str, deal: &str| {
+            crate::sim::powerup::powerup_timing_description(key)
+                .map(|timing| format!("{deal} {timing}"))
+                .unwrap_or_else(|| deal.to_string())
+        };
+        let mut out: Vec<GuideEntry> = catalog
             .iter()
-            .map(|m| GuideEntry {
-                key: m.key,
-                name: format!("{} ({})", m.name, m.short_code),
-                icon: m.short_code,
-                what: format!(
-                    "[{}] {}",
-                    crate::render::powerup_art::tier_label(m.tier),
-                    m.what
-                ),
-                deal: crate::sim::powerup::powerup_timing_description(m.key)
-                    .map(|timing| format!("{} {}", m.deal, timing))
-                    .unwrap_or_else(|| m.deal.to_string()),
-                lore: m.lore.to_string(),
-                accent: powerup_color(m.key),
+            .map(|m| {
+                let mut entry = GuideEntry {
+                    key: m.key,
+                    name: format!("{} ({})", m.name, m.short_code),
+                    icon: m.short_code,
+                    what: format!(
+                        "[{}] {}",
+                        crate::render::powerup_art::tier_label(m.tier),
+                        m.what
+                    ),
+                    deal: timing(m.key, m.deal),
+                    lore: m.lore.to_string(),
+                    accent: powerup_color(m.key),
+                };
+                if let Some((name, what, deal, note)) = newer_powerup_text(m.key) {
+                    entry.name = name.to_string();
+                    entry.what = what;
+                    // The Ward's text already states its exact time.
+                    entry.deal = if m.key == "aegis" {
+                        deal.to_string()
+                    } else {
+                        timing(m.key, deal)
+                    };
+                    entry.lore = note.to_string();
+                }
+                entry
             })
-            .collect()
+            .collect();
+        for key in ["nova", "aegis", "datacore", "apex"] {
+            if catalog.iter().any(|m| m.key == key) {
+                continue;
+            }
+            if let Some((name, what, deal, note)) = newer_powerup_text(key) {
+                out.push(GuideEntry {
+                    key,
+                    name: name.to_string(),
+                    icon: "PW",
+                    what,
+                    deal: if key == "aegis" {
+                        deal.to_string()
+                    } else {
+                        timing(key, deal)
+                    },
+                    lore: note.to_string(),
+                    accent: powerup_color(key),
+                });
+            }
+        }
+        out
     }
 
     fn basics_entries() -> Vec<GuideEntry> {
@@ -4317,6 +4417,15 @@ impl GuideScreen {
                 accent: [235, 245, 160],
             },
             GuideEntry {
+                key: "squads",
+                name: "Enemy Squads".to_string(),
+                icon: "SQ",
+                what: "Enemies hold different sides of you and take turns to press. One squad cuts off the way you are heading.".to_string(),
+                deal: "There is always a gap: change direction and break out through it.".to_string(),
+                lore: "Standing still for 3 seconds tightens the ring.".to_string(),
+                accent: [255, 170, 130],
+            },
+            GuideEntry {
                 key: "break_gauge",
                 name: "Boss Break Gauge".to_string(),
                 icon: "BG",
@@ -4325,11 +4434,92 @@ impl GuideScreen {
                 lore: "The gauge drains after 2.5 s without damage, so keep hitting.".to_string(),
                 accent: [255, 150, 105],
             },
+            GuideEntry {
+                key: "boss_armor",
+                name: "Boss Armour".to_string(),
+                icon: "BA",
+                what: format!(
+                    "One hit takes at most {:.0}% of a boss. Fast bursts are softened.",
+                    BOSS_HIT_CAP * 100.0
+                ),
+                deal: "ARMOURED on the boss bar: keep firing.".to_string(),
+                lore: "It wears off within seconds when the pressure drops.".to_string(),
+                accent: [190, 210, 235],
+            },
         ]
     }
 
     fn systems_entries() -> Vec<GuideEntry> {
+        let entry = |key: &'static str,
+                     name: &str,
+                     icon: &'static str,
+                     what: String,
+                     deal: &str,
+                     lore: &str,
+                     accent: [u8; 3]| GuideEntry {
+            key,
+            name: name.to_string(),
+            icon,
+            what,
+            deal: deal.to_string(),
+            lore: lore.to_string(),
+            accent,
+        };
         let mut out = vec![
+            entry(
+                "levels",
+                "Levels & Milestones",
+                "LV",
+                format!(
+                    "Each level: +{:.0}% damage, +{} hull, 1 of 3 cards.",
+                    LEVEL_DAMAGE * 100.0,
+                    LEVEL_HULL
+                ),
+                "Every 5th level: Rare or better.",
+                "The pause screen shows where your damage comes from.",
+                SUCCESS,
+            ),
+            entry(
+                "rarity",
+                "Card Rarity",
+                "RA",
+                "Common +1 level, Rare +2, Epic +3.".to_string(),
+                "Read the NOW > NEXT line.",
+                "Epic cards grow more common as you level.",
+                Rarity::Epic.color(),
+            ),
+            entry(
+                "cores",
+                "Cores",
+                "CO",
+                format!("Plain stat upgrades with {CORE_MAX_RANK} levels."),
+                "One is in almost every draft.",
+                "Power, Cadence, Precision, Hull, Thruster and Barrier.",
+                [255, 214, 140],
+            ),
+            entry(
+                "surges",
+                "Surges & Stacking Time",
+                "SU",
+                format!(
+                    "Damage, fire and speed pickups: {SURGE_SECONDS:.0} s, tiers I to III."
+                ),
+                "Grab again for a higher tier and more time.",
+                "Other timed pickups stack up to double their time.",
+                GOLD,
+            ),
+            entry(
+                "weapon_marks",
+                "Weapon Marks",
+                "MK",
+                format!(
+                    "Collect a weapon again for MK II to V, +{:.0}% damage each.",
+                    MASTERY_DAMAGE * 100.0
+                ),
+                "Marks last for the run.",
+                "The mark shows next to the weapon name.",
+                [255, 168, 118],
+            ),
             GuideEntry {
                 key: "hangar",
                 name: format!("Hangar ({} Skins, {} Achievements)", SKINS.len(), ACHIEVEMENTS.len()),
@@ -4388,7 +4578,7 @@ impl GuideScreen {
                 key: "rerolls",
                 name: "Draft Rerolls".to_string(),
                 icon: "RR",
-                what: "A boss clear offers a mutation draft that can be rerolled. Each run starts with one reroll.".to_string(),
+                what: "A level-up draft can be rerolled. Each run starts with one reroll.".to_string(),
                 deal: "Mutation Splicer adds one reroll per level, up to 3 more.".to_string(),
                 lore: "Rerolls reset each run.".to_string(),
                 accent: [255, 140, 205],
@@ -4444,6 +4634,24 @@ impl GuideScreen {
                 icon: "EX",
                 what: "Recipe: a maxed Phase Missiles plus any level of Tractor Core.".to_string(),
                 deal: "Both mutations must be owned to forge it.".to_string(),
+                lore: "Recipes are fixed.".to_string(),
+                accent: [194, 132, 255],
+            },
+            GuideEntry {
+                key: "evo_zero",
+                name: "Evolution: Absolute Zero".to_string(),
+                icon: "EX",
+                what: "Recipe: a maxed Cryo Rounds plus any level of Aegis Weave.".to_string(),
+                deal: "Freezes nearby enemies.".to_string(),
+                lore: "Recipes are fixed.".to_string(),
+                accent: [194, 132, 255],
+            },
+            GuideEntry {
+                key: "evo_reaper",
+                name: "Evolution: Reaper Protocol".to_string(),
+                icon: "EX",
+                what: "Recipe: a maxed Executioner plus any level of Slipstream.".to_string(),
+                deal: "Kills stack damage.".to_string(),
                 lore: "Recipes are fixed.".to_string(),
                 accent: [194, 132, 255],
             },
@@ -4910,9 +5118,122 @@ pub enum PauseAction {
     QuitToMenu,
 }
 
+/// One owned mutation, evolution or core on the status panel.
+struct BuildRow {
+    name: &'static str,
+    level: String,
+    effect: String,
+    accent: [u8; 3],
+}
+
+/// Snapshot of the ship taken when the game pauses.
+struct ShipStatus {
+    sheet: StatSheet,
+    xp: i32,
+    xp_next: i32,
+    hull: i32,
+    shield: i32,
+    build: Vec<BuildRow>,
+}
+
+impl ShipStatus {
+    fn from_sim(sim: &SimState) -> Self {
+        let owned = &sim.mutations;
+        let mut build = Vec::new();
+        for evo in EVOLUTIONS.iter().filter(|e| owned.stacks_of(e.def.key) > 0) {
+            build.push(BuildRow {
+                name: evo.def.title,
+                level: "EVO".to_string(),
+                effect: evolution_effect(evo.def.key, evo.def.desc).to_string(),
+                accent: GOLD,
+            });
+        }
+        for def in MUTATIONS.iter().chain(CORES) {
+            let level = owned.stacks_of(def.key);
+            if level > 0 {
+                build.push(BuildRow {
+                    name: def.title,
+                    level: format!("{level}/{}", max_stacks(def.key)),
+                    effect: level_effect(def.key, level),
+                    accent: def.accent,
+                });
+            }
+        }
+        Self {
+            sheet: sim.stat_sheet(),
+            xp: sim.xp,
+            xp_next: sim.xp_next.max(1),
+            hull: sim.player.hp.max(0),
+            shield: sim.player.shield.max(0),
+            build,
+        }
+    }
+
+    fn stat_rows(&self) -> [(&'static str, String); 9] {
+        let s = &self.sheet;
+        let weapon = if s.weapon_mark > 1 {
+            format!("{} MK {}", s.weapon, roman(s.weapon_mark))
+        } else {
+            s.weapon.clone()
+        };
+        [
+            ("Weapon", weapon),
+            (
+                "Damage per hit",
+                format!("{:.0} x {}", s.hit_damage, s.projectiles),
+            ),
+            ("Shots per second", format!("{:.1}", s.shots_per_second)),
+            (
+                "Critical hits",
+                format!("{:.0}%  for x{:.2}", s.crit_chance * 100.0, s.crit_mult),
+            ),
+            ("Average DPS", format!("{:.0}", s.gun_dps)),
+            ("Hull", format!("{} / {}", self.hull, s.max_hull)),
+            ("Shield", format!("{}", self.shield)),
+            ("Speed", format!("{:.0}", s.speed)),
+            ("Dash recharge", format!("{:.2} s", s.dash_seconds)),
+        ]
+    }
+}
+
+/// Evolutions have one level, so the panel states their effect in a few words.
+fn evolution_effect(key: &str, desc: &'static str) -> &'static str {
+    match key {
+        "evo_storm_lattice" => "Hits 5 foes every 2.2 s",
+        "evo_bullet_tempest" => "14-way ring every 12 shots",
+        "evo_solar_halo" => "Solar pulse every 1.5 s",
+        "evo_singularity_lance" => "Huge bolt every 7 shots",
+        "evo_swarm_carrier" => "5 missiles every 3 s",
+        "evo_phantom_drive" => "Dash echoes explode",
+        "evo_absolute_zero" => "Freezes foes every 5 s",
+        "evo_reaper_protocol" => "+3% per kill, up to +45%",
+        _ => desc,
+    }
+}
+
+fn roman(n: u8) -> &'static str {
+    ["", "I", "II", "III", "IV", "V"][n.min(5) as usize]
+}
+
+struct PauseLayout {
+    s: f32,
+    compact: bool,
+    /// Panel with the title and the buttons.
+    menu: UiRect,
+    status: Option<UiRect>,
+    resume: UiRect,
+    quit: UiRect,
+    page: Option<UiRect>,
+}
+
 pub struct PauseScreen {
     btn_resume: ButtonStyle,
     btn_quit: ButtonStyle,
+    btn_page: ButtonStyle,
+    status: Option<ShipStatus>,
+    /// On small screens the status panel has two pages.
+    build_page: bool,
+    compact: bool,
     focus: usize,
     hovered_pos: [f32; 2],
     has_pointer: bool,
@@ -4929,6 +5250,10 @@ impl PauseScreen {
         Self {
             btn_resume: ButtonStyle::new("Resume", [60, 145, 195], ACCENT),
             btn_quit: ButtonStyle::new("Main Menu", [145, 70, 88], [215, 100, 120]),
+            btn_page: ButtonStyle::new("Show Build", PANEL, ACCENT),
+            status: None,
+            build_page: false,
+            compact: false,
             focus: 0,
             hovered_pos: [0.0, 0.0],
             has_pointer: false,
@@ -4937,23 +5262,42 @@ impl PauseScreen {
 
     pub fn open(&mut self) {
         self.focus = 0;
+        self.build_page = false;
+    }
+
+    /// Takes the numbers shown on the SHIP STATUS panel. `None` hides the panel.
+    pub fn set_sim(&mut self, sim: Option<&SimState>) {
+        self.status = sim.map(ShipStatus::from_sim);
+    }
+
+    fn toggle_page(&mut self) {
+        self.build_page = !self.build_page;
+        self.btn_page.label = if self.build_page {
+            "Show Stats"
+        } else {
+            "Show Build"
+        }
+        .to_string();
     }
 
     pub fn update(&mut self, dt: f32, view_w: u32, view_h: u32, reduce_motion: bool) {
-        let (r_res, r_quit, _) = Self::rects(view_w, view_h);
+        if !self.build_page {
+            self.btn_page.label = "Show Build".to_string();
+        }
+        let l = self.layout(view_w, view_h);
+        self.compact = l.page.is_some();
+        if !self.compact && self.focus > 1 {
+            self.focus = 0;
+        }
         let [mx, my] = self.hovered_pos;
+        let over = |r: UiRect| self.has_pointer && r.contains(mx, my);
+        let (on_res, on_quit, on_page) = (over(l.resume), over(l.quit), l.page.is_some_and(over));
         self.btn_resume.focused = self.focus == 0;
         self.btn_quit.focused = self.focus == 1;
-        self.btn_resume.update_hover(
-            self.has_pointer && r_res.contains(mx, my),
-            dt,
-            reduce_motion,
-        );
-        self.btn_quit.update_hover(
-            self.has_pointer && r_quit.contains(mx, my),
-            dt,
-            reduce_motion,
-        );
+        self.btn_page.focused = self.focus == 2;
+        self.btn_resume.update_hover(on_res, dt, reduce_motion);
+        self.btn_quit.update_hover(on_quit, dt, reduce_motion);
+        self.btn_page.update_hover(on_page, dt, reduce_motion);
     }
 
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
@@ -4962,12 +5306,15 @@ impl PauseScreen {
     }
 
     pub fn on_mouse_press(&mut self, x: f32, y: f32, view_w: u32, view_h: u32) -> PauseAction {
-        let (r_res, r_quit, _) = Self::rects(view_w, view_h);
-        if r_res.contains(x, y) {
+        let l = self.layout(view_w, view_h);
+        if l.resume.contains(x, y) {
             return PauseAction::Resume;
         }
-        if r_quit.contains(x, y) {
+        if l.quit.contains(x, y) {
             return PauseAction::QuitToMenu;
+        }
+        if l.page.is_some_and(|r| r.contains(x, y)) {
+            self.toggle_page();
         }
         PauseAction::None
     }
@@ -4977,28 +5324,91 @@ impl PauseScreen {
             return PauseAction::Resume;
         }
         if move_vert != 0 {
-            self.focus = if self.focus == 0 { 1 } else { 0 };
+            let count = if self.compact { 3 } else { 2 };
+            self.focus = (self.focus as isize + move_vert).rem_euclid(count) as usize;
         }
         if activate {
-            return if self.focus == 0 {
-                PauseAction::Resume
-            } else {
-                PauseAction::QuitToMenu
-            };
+            match self.focus {
+                0 => return PauseAction::Resume,
+                1 => return PauseAction::QuitToMenu,
+                _ => self.toggle_page(),
+            }
         }
         PauseAction::None
     }
 
-    fn rects(view_w: u32, view_h: u32) -> (UiRect, UiRect, f32) {
+    fn layout(&self, view_w: u32, view_h: u32) -> PauseLayout {
         let safe = ui_safe_rect(view_w, view_h);
-        let s = ui_scale(view_w, view_h).min(safe.h / 280.0);
-        let cx = safe.x + safe.w * 0.5;
-        let cy = safe.y + safe.h * 0.5;
-        let bw = (226.0 * s).min(safe.w * 0.72);
-        let bh = 46.0 * s;
-        let r_res = UiRect::new(cx - bw * 0.5, cy + 6.0 * s, bw, bh);
-        let r_quit = UiRect::new(cx - bw * 0.5, cy - 48.0 * s, bw, bh);
-        (r_res, r_quit, s)
+        let (cx, cy) = safe.center();
+        let d = ui_density();
+        if self.status.is_none() {
+            let s = ui_scale(view_w, view_h).min(safe.h / 280.0);
+            let bw = (226.0 * s).min(safe.w * 0.72);
+            let bh = 46.0 * s;
+            let resume = UiRect::new(cx - bw * 0.5, cy + 6.0 * s, bw, bh);
+            let quit = UiRect::new(cx - bw * 0.5, cy - 48.0 * s, bw, bh);
+            let pw = (410.0 * s).min(safe.w - 20.0 * s);
+            let bottom = quit.y - 74.0 * s;
+            let menu = UiRect::new(cx - pw * 0.5, bottom, pw, resume.y + bh + 76.0 * s - bottom);
+            return PauseLayout {
+                s,
+                compact: false,
+                menu,
+                status: None,
+                resume,
+                quit,
+                page: None,
+            };
+        }
+        let wide = safe.w > safe.h * 1.15;
+        let compact = !wide || safe.h / d < 560.0;
+        // Design sizes: menu column, status panel and the space between them.
+        let (mw, sw, sh, gap) = match (wide, compact) {
+            (true, false) => (260.0, 700.0, 540.0, 14.0),
+            (true, true) => (180.0, 520.0, 320.0, 10.0),
+            _ => (520.0, 520.0, 320.0, 10.0),
+        };
+        let (tw, th) = if wide {
+            (mw + gap + sw, sh)
+        } else {
+            (sw, sh + gap + 190.0)
+        };
+        let s = (safe.w / (tw + 16.0))
+            .min(safe.h / (th + if compact { 12.0 } else { 40.0 }))
+            .min(if compact { 2.0 * d } else { 1.6 * d });
+        let left = cx - tw * s * 0.5;
+        let bottom = cy - th * s * 0.5;
+        let (menu, status) = if wide {
+            (
+                UiRect::new(left, bottom, mw * s, sh * s),
+                UiRect::new(left + (mw + gap) * s, bottom, sw * s, sh * s),
+            )
+        } else {
+            (
+                UiRect::new(left, bottom, mw * s, 190.0 * s),
+                UiRect::new(left, bottom + (190.0 + gap) * s, sw * s, sh * s),
+            )
+        };
+        let bw = (menu.w - 28.0 * s).min(232.0 * s);
+        let bh = 42.0 * s;
+        let bx = menu.x + (menu.w - bw) * 0.5;
+        let first = menu.y + menu.h - (if compact { 66.0 } else { 150.0 }) * s - bh;
+        let step = bh + 10.0 * s;
+        let resume = UiRect::new(bx, first, bw, bh);
+        let quit = UiRect::new(bx, first - step, bw, bh);
+        let page = compact.then(|| {
+            let y = if wide { menu.y + 16.0 * s } else { first - 2.0 * step };
+            UiRect::new(bx, y, bw, bh)
+        });
+        PauseLayout {
+            s,
+            compact,
+            menu,
+            status: Some(status),
+            resume,
+            quit,
+            page,
+        }
     }
 
     pub fn draw(
@@ -5006,22 +5416,22 @@ impl PauseScreen {
         ui_alpha: &mut SdfBatch,
         ui_add: &mut SdfBatch,
         ui_text: &mut TextBatch,
+        fonts: &FontPack,
         view_w: u32,
         view_h: u32,
         reduce_motion: bool,
     ) {
-        let (r_res, r_quit, s) = Self::rects(view_w, view_h);
+        let l = self.layout(view_w, view_h);
+        let s = l.s;
         let w = view_w as f32;
         let h = view_h as f32;
-        let cx = w * 0.5;
-        ui_alpha.panel(0.0, 0.0, w, h, 0.0, linear_rgba([4, 8, 16], 170, 1.0));
+        let dim = if l.status.is_some() { 215 } else { 170 };
+        ui_alpha.panel(0.0, 0.0, w, h, 0.0, linear_rgba([4, 8, 16], dim, 1.0));
 
-        // Translucent panel framing the title, the two choices and the key hints.
-        let panel_w = (410.0 * s).min(w - 20.0 * s);
-        let panel_top = r_res.y + r_res.h + 76.0 * s;
-        let panel_bottom = r_quit.y - 74.0 * s;
-        let p = UiRect::new(cx - panel_w * 0.5, panel_bottom, panel_w, panel_top - panel_bottom);
-        draw_panel(ui_alpha, p, 14.0 * s, 1.6 * s, [10, 20, 34], 205, ACCENT, 110, 8.0 * s);
+        // Panel framing the title, the choices and the key hints.
+        let p = l.menu;
+        let cx = p.x + p.w * 0.5;
+        draw_panel(ui_alpha, p, 14.0 * s, 1.6 * s, [10, 20, 34], 215, ACCENT, 110, 8.0 * s);
         ui_add.line(
             p.x + 18.0 * s,
             p.y + p.h - 1.0,
@@ -5032,10 +5442,10 @@ impl PauseScreen {
         );
 
         // Title row: icon, PAUSED, and a thin rule underneath.
-        let title_y = p.y + p.h - 40.0 * s;
+        let title_y = p.y + p.h - if l.compact { 30.0 } else { 40.0 } * s;
         draw_icon(
             IconId::HudPause,
-            cx - 86.0 * s,
+            cx - 70.0 * s,
             title_y,
             10.0 * s,
             ACCENT,
@@ -5048,8 +5458,8 @@ impl PauseScreen {
         ui_text.draw_hdr(
             "PAUSED",
             FontId::Head,
-            pt_px(26.0, s, 18.0),
-            cx + 8.0 * s,
+            pt_px(if l.status.is_some() && l.compact { 19.0 } else { 26.0 }, s, 14.0),
+            cx + 10.0 * s,
             title_y,
             AlignX::Center,
             AlignY::Center,
@@ -5057,48 +5467,53 @@ impl PauseScreen {
             1.05,
             true,
         );
+        let rule = (p.w * 0.5 - 16.0 * s).min(120.0 * s);
         ui_add.line(
-            cx - 120.0 * s,
+            cx - rule,
             title_y - 24.0 * s,
-            cx + 120.0 * s,
+            cx + rule,
             title_y - 24.0 * s,
             1.0,
             linear_rgba(ACCENT, 90, 1.0),
         );
 
         let bpx = pt_px(15.5, s, 11.0);
-        draw_button(ui_alpha, ui_text, r_res, &self.btn_resume, bpx, s);
-        draw_button(ui_alpha, ui_text, r_quit, &self.btn_quit, bpx, s);
-        draw_icon(
-            IconId::NavResume,
-            r_res.x + 22.0 * s,
-            r_res.y + r_res.h * 0.5,
-            8.5 * s,
-            [100, 220, 255],
-            1.0,
-            0.0,
-            reduce_motion,
-            ui_alpha,
-            ui_add,
-        );
-        draw_icon(
-            IconId::NavQuit,
-            r_quit.x + 22.0 * s,
-            r_quit.y + r_quit.h * 0.5,
-            8.5 * s,
-            [200, 70, 90],
-            1.0,
-            0.0,
-            reduce_motion,
-            ui_alpha,
-            ui_add,
-        );
+        let mut buttons = vec![
+            (l.resume, &self.btn_resume, Some((IconId::NavResume, [100, 220, 255]))),
+            (l.quit, &self.btn_quit, Some((IconId::NavQuit, [200, 70, 90]))),
+        ];
+        if let Some(r) = l.page {
+            buttons.push((r, &self.btn_page, None));
+        }
+        for (rect, style, icon) in buttons {
+            draw_button(ui_alpha, ui_text, rect, style, bpx, s);
+            if let Some((icon, color)) = icon {
+                draw_icon(
+                    icon,
+                    rect.x + 22.0 * s,
+                    rect.y + rect.h * 0.5,
+                    8.5 * s,
+                    color,
+                    1.0,
+                    0.0,
+                    reduce_motion,
+                    ui_alpha,
+                    ui_add,
+                );
+            }
+        }
 
-        // Key hints as keycaps with their action, centred on one row.
+        if let (Some(rect), Some(status)) = (l.status, self.status.as_ref()) {
+            self.draw_status(status, rect, s, l.compact, ui_alpha, ui_text, fonts);
+        }
+
+        // Key hints as keycaps with their action. Small screens are touch screens: no hints.
+        if l.compact {
+            return;
+        }
         let hint_px = pt_px(10.5, s, 9.0);
         let hints = [("ESC", "Back"), ("UP DOWN", "Move"), ("ENTER", "Select")];
         let cap_h = 18.0 * s;
-        let row_y = p.y + 30.0 * s;
         let items: Vec<(f32, f32, &str, &str)> = hints
             .iter()
             .map(|(key, label)| {
@@ -5110,8 +5525,18 @@ impl PauseScreen {
         let gap = 16.0 * s;
         let total: f32 = items.iter().map(|(kw, lw, _, _)| kw + 6.0 * s + lw).sum::<f32>()
             + gap * (items.len() as f32 - 1.0);
+        // One centred row, or a column when the menu panel is narrow.
+        let column = total > p.w - 16.0 * s;
         let mut x = cx - total * 0.5;
-        for (key_w, label_w, key, label) in items {
+        for (index, (key_w, label_w, key, label)) in items.into_iter().enumerate() {
+            let row_y = if column {
+                p.y + (78.0 - 26.0 * index as f32) * s
+            } else {
+                p.y + 30.0 * s
+            };
+            if column {
+                x = cx - 62.0 * s;
+            }
             ui_alpha.panel(x, row_y - cap_h * 0.5, key_w, cap_h, 4.0 * s, linear_rgba([36, 58, 86], 235, 1.0));
             ui_alpha.panel_outline(
                 x,
@@ -5137,6 +5562,167 @@ impl PauseScreen {
             );
             x += key_w + 6.0 * s + label_w + gap;
         }
+    }
+
+    fn draw_status(
+        &self,
+        status: &ShipStatus,
+        r: UiRect,
+        s: f32,
+        compact: bool,
+        ui_alpha: &mut SdfBatch,
+        ui_text: &mut TextBatch,
+        fonts: &FontPack,
+    ) {
+        draw_panel(ui_alpha, r, 14.0 * s, 1.6 * s, [10, 20, 34], 235, ACCENT, 110, 8.0 * s);
+        let top = r.y + r.h;
+        // x and y are design units from the panel's top left corner.
+        let put = |text: &mut TextBatch,
+                   value: &str,
+                   font: FontId,
+                   px: f32,
+                   x: f32,
+                   y: f32,
+                   align: AlignX,
+                   color: [u8; 3],
+                   max_w: f32| {
+            // Shrink a little before cutting words off.
+            let want = fonts.measure(font, px * s, value).0;
+            let px = px * (max_w * s / want.max(1.0)).clamp(0.85, 1.0);
+            text.draw(
+                fonts.fit_text(font, px * s, value, max_w * s),
+                font,
+                px * s,
+                r.x + x * s,
+                top - y * s,
+                align,
+                AlignY::Center,
+                color,
+                250,
+                false,
+            );
+        };
+        let width = r.w / s;
+        let sheet = &status.sheet;
+        put(ui_text, "SHIP STATUS", FontId::Head, 19.0, 18.0, 22.0, AlignX::Left, TEXT, 200.0);
+        let mint = [110, 242, 212];
+        put(
+            ui_text,
+            &format!(
+                "LEVEL {}   ·   XP {} / {}",
+                sheet.level, status.xp, status.xp_next
+            ),
+            FontId::Bold,
+            13.5,
+            width - 18.0,
+            22.0,
+            AlignX::Right,
+            mint,
+            300.0,
+        );
+        let frac = (status.xp as f32 / status.xp_next as f32).clamp(0.0, 1.0);
+        let bar_w = r.w - 36.0 * s;
+        ui_alpha.panel(r.x + 18.0 * s, top - 42.0 * s, bar_w, 6.0 * s, 3.0 * s, linear_rgba([28, 40, 62], 255, 1.0));
+        if frac > 0.0 {
+            ui_alpha.panel(
+                r.x + 18.0 * s,
+                top - 42.0 * s,
+                (bar_w * frac).max(6.0 * s),
+                6.0 * s,
+                3.0 * s,
+                linear_rgba(mint, 240, 1.0),
+            );
+        }
+
+        if compact && self.build_page {
+            put(ui_text, "BUILD", FontId::Bold, 13.0, 18.0, 58.0, AlignX::Left, GOLD, 200.0);
+            let rows = status.build.len().div_ceil(2).max(1);
+            let row_h = (232.0 / rows as f32).min(22.0);
+            let col_w = (width - 36.0 - 12.0) * 0.5;
+            for (i, row) in status.build.iter().enumerate() {
+                let x = 18.0 + (i / rows) as f32 * (col_w + 12.0);
+                let y = 80.0 + (i % rows) as f32 * row_h;
+                Self::build_row(&put, ui_text, row, x, y, row_h, col_w);
+            }
+        } else {
+            let (lx, lw, mut y, step) = if compact {
+                (18.0, 232.0, 60.0, 24.0)
+            } else {
+                (18.0, 272.0, 96.0, 22.0)
+            };
+            if !compact {
+                put(ui_text, "SHIP", FontId::Bold, 13.0, lx, 68.0, AlignX::Left, GOLD, lw);
+            }
+            for (label, value) in status.stat_rows() {
+                put(ui_text, label, FontId::Regular, 13.0, lx, y, AlignX::Left, MUTED, 120.0);
+                put(ui_text, &value, FontId::Bold, 13.5, lx + lw, y, AlignX::Right, TEXT, lw - 118.0);
+                y += step;
+            }
+            // Damage multipliers: beside the stats on small screens, under them otherwise.
+            let (x, w, mut y) = if compact {
+                (274.0, width - 274.0 - 18.0, 60.0)
+            } else {
+                (lx, lw, y + 14.0)
+            };
+            put(ui_text, "WHERE YOUR DAMAGE COMES FROM", FontId::Bold, 13.0, x, y, AlignX::Left, GOLD, w);
+            y += 24.0;
+            if sheet.damage_sources.is_empty() {
+                put(ui_text, "Base damage only, so far.", FontId::Regular, 13.0, x, y, AlignX::Left, MUTED, w);
+            }
+            let best = sheet
+                .damage_sources
+                .iter()
+                .fold(1.5f32, |m, (_, v)| m.max(*v));
+            for (name, mult) in &sheet.damage_sources {
+                put(ui_text, name, FontId::Regular, 13.0, x, y, AlignX::Left, TEXT, 112.0);
+                let bar_x = r.x + (x + 116.0) * s;
+                let room = (w - 116.0 - 56.0) * s;
+                let share = ((mult - 1.0).abs() / (best - 1.0)).clamp(0.04, 1.0);
+                ui_alpha.panel(
+                    bar_x,
+                    top - (y + 3.0) * s,
+                    room * share,
+                    6.0 * s,
+                    2.0 * s,
+                    linear_rgba(if *mult >= 1.0 { ACCENT } else { [215, 100, 120] }, 220, 1.0),
+                );
+                put(ui_text, &format!("x{mult:.2}"), FontId::Bold, 13.5, x + w, y, AlignX::Right, TEXT, 52.0);
+                y += if compact { 24.0 } else { 20.0 };
+            }
+            if !compact {
+                let x = 312.0;
+                let w = width - x - 18.0;
+                put(ui_text, "BUILD", FontId::Bold, 13.0, x, 68.0, AlignX::Left, GOLD, w);
+                let row_h = (432.0 / status.build.len().max(1) as f32).min(22.0);
+                for (i, row) in status.build.iter().enumerate() {
+                    let y = 94.0 + i as f32 * row_h;
+                    Self::build_row(&put, ui_text, row, x, y, row_h, w);
+                }
+            }
+        }
+        if status.build.is_empty() && (!compact || self.build_page) {
+            let (x, y) = if compact { (18.0, 82.0) } else { (312.0, 94.0) };
+            put(ui_text, "No mutations yet.", FontId::Regular, 13.0, x, y, AlignX::Left, MUTED, 260.0);
+        }
+    }
+
+    /// Name, level and effect on one line, `w` design units wide.
+    #[allow(clippy::type_complexity)]
+    fn build_row(
+        put: &dyn Fn(&mut TextBatch, &str, FontId, f32, f32, f32, AlignX, [u8; 3], f32),
+        text: &mut TextBatch,
+        row: &BuildRow,
+        x: f32,
+        y: f32,
+        row_h: f32,
+        w: f32,
+    ) {
+        let px = (row_h * 0.82).clamp(10.0, 13.0);
+        let name_w = (w * 0.36).min(128.0);
+        put(text, row.name, FontId::Bold, px, x, y, AlignX::Left, row.accent, name_w);
+        put(text, &row.level, FontId::Bold, px, x + name_w + 44.0, y, AlignX::Right, TEXT, 44.0);
+        let ex = name_w + 52.0;
+        put(text, &row.effect, FontId::Regular, px, x + ex, y, AlignX::Left, MUTED, w - ex);
     }
 }
 

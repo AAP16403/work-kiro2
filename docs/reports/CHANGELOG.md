@@ -2,6 +2,53 @@
 
 All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0] — 2026-12-23 (Simulation rules 28)
+
+Levelling, power-ups, scaling, bosses and arena reworked after a survey of 36 games and groups of games (`docs/research/GAME_SURVEY.md`). Replays from 0.3.x cannot be loaded.
+
+### Levelling
+
+- Every level gives +4% damage and +3 hull on top of the card. A 40-wave run reaches about level 32 instead of 15.
+- Cards have a rarity: Common, Rare and Epic give 1, 2 and 3 levels. Every fifth level is a milestone with Rare cards or better.
+- Six repeatable cores (Power, Cadence, Precision, Hull, Thruster, Barrier), ten ranks each. One is in almost every draft.
+- Six new mutations (Executioner, Slipstream, Cryo Rounds, Stormcaller, Aegis Weave, Scavenger) and two new evolutions (Absolute Zero, Reaper Protocol).
+- Every boss kill raises the mark of the ship's own gun.
+
+### Power-ups
+
+- Damage, fire rate and speed pickups are 12-second surges with three tiers. They used to be permanent, so one lucky run could deal several times the damage of an unlucky one.
+- Timed pickups add time, up to twice their duration, instead of restarting.
+- Collecting a weapon again raises its mark, up to MK 5, for +12% damage each.
+- New pickups: Nova Bomb, Phase Ward, Data Core and Apex Core.
+- A pickup always drops within nine kills. Repairs are more likely when the hull is low.
+
+### Scaling
+
+- The pause screen shows the ship's full stats and where its damage comes from. Cards show the current and next value.
+- Fire-rate bonuses keep working for longer before they reach their limit.
+- Small damage upgrades are no longer lost to rounding.
+- Enemy health, late wave sizes and enemy damage rise with the stronger player.
+
+### Bosses
+
+- Two new attacks each for Storm Sovereign, Prisma Overlord, Forge Warden, Brood Matriarch, Origin Nexus and Eclipse Archon, with less idle time between attacks.
+- Health follows the player's power: 1,756 at wave 5 and 50,730 at wave 40 on Normal (was 1,378 and 18,386).
+- Boss armour: one hit takes at most 5% of a boss's health, and very fast damage is softened. Ultra ignores it.
+- Each new boss phase drops a pickup.
+- Fixed: Eclipse Archon almost never used its signature attack, and one Forge Warden barricade never appeared.
+
+### Enemy movement and squads
+
+- Enemies travel on smooth curves to a post around the player instead of straight at them. In the movement test, 12–35% of travel is now straight at the player; it was 74–96%.
+- Every enemy has a duty: Vanguard, Striker, Skirmisher, Gunner, Marksman, Controller or Horde. It sets where the enemy stands and what it does.
+- Waves split into one to four mixed squads that enter from different sides, hold different sides, cut off the player's path and leave a gap to escape through.
+- Squads take turns to press. Standing still tightens the ring.
+- Adding an enemy now takes one card for spawning, squads and positioning. See `docs/design/ADDING_ENEMIES.md`.
+
+### Arena
+
+- The standard arena is about 17% wider. Settings has an Arena Size slider from 75% to 140%.
+
 ## [0.3.3] — 2026-12-23 (Simulation rules 27)
 
 - **Fixed the ship vanishing in a crowd:** below about 32 FPS, a few quick hits made the ship's recoil animation grow without limit and throw its picture off screen. The recoil is now stable at any frame rate.

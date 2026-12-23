@@ -7,11 +7,12 @@ use crate::sim::config::{
     ULTRA_WAVE_SPAWN_PER_WAVE,
 };
 use crate::sim::drone::DRONE_DROP_SHARE;
-use crate::sim::enemy::{boss_title, Enemy};
+use crate::sim::enemy::{boss_title, Enemy, EnemyRole};
 use crate::sim::math::{clamp_entity_to_map, random_spawn_map_edge, Vec2};
 use crate::sim::mutators::RunRules;
 use crate::sim::powerup::PowerUp;
 use crate::sim::rng::SimRng;
+use crate::sim::squads::{muster, wrap_pi, EnemyCard, ENEMY_CARDS};
 use crate::sim::weapons::{
     get_upgrade_key_for_wave, milestone_weapon_key, weapon_drop_key, Weapon,
 };
@@ -161,7 +162,7 @@ fn profile_for(behavior: &str) -> EnemyStatProfile {
         "boss_swarmqueen" => EnemyStatProfile {
             speed_mult: 0.98,
             attack_mult: 1.7,
-            boss_hp_mult: Some(0.98),
+            boss_hp_mult: Some(0.92),
             ..DEFAULT_PROFILE
         },
         "boss_brute" => EnemyStatProfile {
@@ -196,18 +197,17 @@ pub fn enemy_stats(behavior: &str, wave: i32, difficulty: &str) -> (i32, f32, f3
     let mods = difficulty_mods(difficulty);
     let w = wave.max(1) as f32;
     let prof = profile_for(behavior);
-    let base_hp = 22.0 + w * 5.0;
+    let base_hp = 22.0 + w * 5.0 + w * w * 0.12;
     let base_speed = 55.0 + w * 2.0;
     let is_boss = behavior.starts_with("boss_");
 
     let mut hp = if is_boss {
-        let w_quad = w.min(45.0);
-        let w_endless = (w - 45.0).max(0.0);
-        // Drafts, evolutions and boss breaks raise player damage over a run, so boss health climbs
-        // with them: 1.12x at wave 5 up to 1.4x from wave 25.
-        let build_scale = 1.05 + 0.35 * (w / 25.0).min(1.0);
+        // Player damage multiplies over a run, so boss health climbs with the cube of the wave.
+        // `examples/profile_progression.rs` measures the result. Past wave 45 it grows in a line.
+        let c = w.min(45.0);
+        let endless = (w - 45.0).max(0.0);
         let curve =
-            (720.0 + 78.0 * w_quad + 4.8 * w_quad * w_quad + 460.0 * w_endless) * build_scale;
+            900.0 + 130.0 * c + 6.0 * c * c + 0.45 * c * c * c + 3400.0 * endless;
         curve * prof.boss_hp_mult.unwrap_or(1.0)
     } else if behavior == "swarm" {
         (base_hp * prof.hp_mult + prof.hp_offset).max(8.0)
@@ -287,63 +287,28 @@ pub fn get_boss_for_wave(wave: i32, rng: &mut SimRng) -> &'static str {
     LATE[(idx - INTRO.len()) % LATE.len()]
 }
 
+/// A group of enemies that is unlocked and rolled together. Members and their shares come from
+/// `squads::ENEMY_CARDS`.
 #[derive(Debug, Clone, Copy)]
-struct EnemyClass {
-    key: &'static str,
-    members: &'static [(&'static str, f32)],
-    unlock_wave: i32,
-    weight: f32,
+pub struct EnemyClass {
+    pub key: &'static str,
+    pub unlock_wave: i32,
+    pub weight: f32,
 }
 
-const ENEMY_CLASSES: &[EnemyClass] = &[
-    EnemyClass {
-        key: "frontline",
-        members: &[("chaser", 1.0), ("charger", 0.9)],
-        unlock_wave: 1,
-        weight: 3.0,
-    },
-    EnemyClass {
-        key: "gunline",
-        members: &[("ranged", 1.0)],
-        unlock_wave: 2,
-        weight: 2.2,
-    },
-    EnemyClass {
-        key: "explosive",
-        members: &[("bomber", 1.0)],
-        unlock_wave: 3,
-        weight: 1.6,
-    },
-    EnemyClass {
-        key: "swarmers",
-        members: &[("swarm", 1.0)],
-        unlock_wave: 4,
-        weight: 1.7,
-    },
-    EnemyClass {
-        key: "control",
-        members: &[("engineer", 1.0)],
-        unlock_wave: 6,
-        weight: 1.2,
-    },
-    EnemyClass {
-        key: "bruisers",
-        members: &[("tank", 1.0)],
-        unlock_wave: 7,
-        weight: 1.0,
-    },
-    EnemyClass {
-        key: "pressure",
-        members: &[("spitter", 1.0), ("flyer", 0.8)],
-        unlock_wave: 9,
-        weight: 1.3,
-    },
-    EnemyClass {
-        key: "marksmen",
-        members: &[("sniper", 1.0)],
-        unlock_wave: 8,
-        weight: 0.9,
-    },
+const fn class(key: &'static str, unlock_wave: i32, weight: f32) -> EnemyClass {
+    EnemyClass { key, unlock_wave, weight }
+}
+
+pub const ENEMY_CLASSES: &[EnemyClass] = &[
+    class("frontline", 1, 3.0),
+    class("gunline", 2, 2.2),
+    class("explosive", 3, 1.6),
+    class("swarmers", 4, 1.7),
+    class("control", 6, 1.2),
+    class("bruisers", 7, 1.0),
+    class("pressure", 9, 1.3),
+    class("marksmen", 8, 0.9),
 ];
 
 // Authored class combinations give the first twenty waves an intentional cadence.
@@ -374,11 +339,10 @@ const EARLY_WAVE_TEMPLATES: [&[&str]; 20] = [
 ];
 
 pub fn threat_value(behavior: &str) -> i32 {
+    if let Some(card) = ENEMY_CARDS.iter().find(|c| c.key == behavior) {
+        return card.threat;
+    }
     match behavior {
-        "chaser" | "swarm" => 1,
-        "ranged" | "charger" | "bomber" => 2,
-        "engineer" | "spitter" | "flyer" => 3,
-        "tank" | "sniper" => 4,
         "boss_thunder" | "boss_laser" => 20,
         "boss_trapmaster" | "boss_swarmqueen" => 22,
         "boss_brute" => 24,
@@ -390,8 +354,9 @@ pub fn threat_value(behavior: &str) -> i32 {
 }
 
 pub fn wave_cap(wave: i32, base_cap: usize) -> usize {
-    let steps = ((wave - 5).max(0) / 3) as usize;
-    base_cap + steps.min(8)
+    // The larger arena has room for bigger waves later in a run.
+    let steps = ((wave - 5).max(0) * 2 / 5) as usize;
+    base_cap + steps.min(12)
 }
 
 #[derive(Debug, Clone)]
@@ -423,6 +388,7 @@ fn spaced_wave_spawn(
     player_pos: Vec2,
     room_radius: f32,
     map_type: &str,
+    entry: Option<f32>,
     rng: &mut SimRng,
 ) -> Vec2 {
     let spawn_radius = room_radius * 0.94;
@@ -433,14 +399,20 @@ fn spaced_wave_spawn(
     let mut best = Vec2::ZERO;
     let mut best_quality = f32::NEG_INFINITY;
 
-    for _ in 0..36 {
+    for _ in 0..80 {
         let candidate = random_spawn_map_edge(Vec2::ZERO, spawn_radius, map_type, rng);
         let clearance = spawned
             .iter()
             .map(|enemy| (candidate - enemy.pos).length() - (new_radius + enemy.radius + 10.0))
             .fold(f32::INFINITY, f32::min);
         let player_clearance = (candidate - player_pos).length() - min_player_gap;
-        let quality = clearance.min(player_clearance);
+        // Squad members come in together, within about 20 degrees of their side.
+        let stray = entry.map_or(0.0, |side| {
+            (wrap_pi(candidate.y.atan2(candidate.x) - side).abs() - 0.35).max(0.0) * room_radius
+        });
+        // Room to appear matters more than arriving on the right side.
+        let room = clearance.min(player_clearance).min(0.0);
+        let quality = if room < 0.0 { room - 10_000.0 } else { -stray };
         if quality >= 0.0 {
             return candidate;
         }
@@ -577,10 +549,11 @@ pub fn plan_wave(
 
     let mut behavior_counts: BTreeMap<String, usize> = BTreeMap::new();
     for (cls, count) in selected.iter().zip(counts_by_idx) {
-        let weights: Vec<f32> = cls.members.iter().map(|m| m.1.max(0.05)).collect();
+        let members: Vec<&EnemyCard> = ENEMY_CARDS.iter().filter(|m| m.class == cls.key).collect();
+        let weights: Vec<f32> = members.iter().map(|m| m.share.max(0.05)).collect();
         for _ in 0..count {
             let m_idx = rng.weighted_index(&weights);
-            let name = cls.members[m_idx].0.to_string();
+            let name = members[m_idx].key.to_string();
             *behavior_counts.entry(name).or_insert(0) += 1;
         }
     }
@@ -644,6 +617,12 @@ pub fn choose_elite_affix(rng: &mut SimRng) -> &'static str {
 pub struct UltraPityTracker {
     pub last_ultra_wave: i32,
     pub kills_since_ultra: i32,
+    /// Kills since the last power-up dropped.
+    pub dry_kills: i32,
+    /// Scavenger bonus on the drop chance.
+    pub drop_mult: f32,
+    /// Player hull share, so repairs drop when they are needed.
+    pub hull_frac: f32,
 }
 
 impl Default for UltraPityTracker {
@@ -651,6 +630,9 @@ impl Default for UltraPityTracker {
         Self {
             last_ultra_wave: 0,
             kills_since_ultra: 0,
+            dry_kills: 0,
+            drop_mult: 1.0,
+            hull_frac: 1.0,
         }
     }
 }
@@ -669,7 +651,13 @@ pub const POWERUP_POOL_WEIGHTS: &[(&str, f32)] = &[
     ("time_slow", 0.2),
     ("magnet", 0.5),
     ("chain", 0.3),
+    ("datacore", 0.35),
+    ("nova", 0.3),
+    ("aegis", 0.25),
+    ("apex", 0.12),
 ];
+/// A power-up always drops after this many kills without one.
+pub const DROP_PITY_KILLS: i32 = 9;
 
 fn pick_powerup_kind_for_wave(
     wave: i32,
@@ -677,7 +665,14 @@ fn pick_powerup_kind_for_wave(
     pity: &mut UltraPityTracker,
     rng: &mut SimRng,
 ) -> String {
-    let weights: Vec<f32> = POWERUP_POOL_WEIGHTS.iter().map(|w| w.1).collect();
+    let weights: Vec<f32> = POWERUP_POOL_WEIGHTS
+        .iter()
+        .map(|&(kind, weight)| match kind {
+            "heal" if pity.hull_frac < 0.45 => weight * 3.0,
+            "heal" if pity.hull_frac > 0.95 => weight * 0.3,
+            _ => weight,
+        })
+        .collect();
     let idx = rng.weighted_index(&weights);
     let mut kind = POWERUP_POOL_WEIGHTS[idx].0.to_string();
 
@@ -826,7 +821,7 @@ pub fn spawn_loot_on_enemy_death(
         }
 
         if rng.f32() < 0.35 {
-            let mut kind2 = ["damage", "speed", "firerate"][rng.index(3)];
+            let mut kind2 = ["damage", "apex", "datacore"][rng.index(3)];
             let r = rng.f32();
             if r < 0.08 {
                 kind2 = "vortex";
@@ -842,8 +837,11 @@ pub fn spawn_loot_on_enemy_death(
     pity.kills_since_ultra += 1;
     let force_ultra =
         wave >= ULTRA_SPAWN_MIN_WAVE && pity.kills_since_ultra >= ULTRA_KILL_PITY_THRESHOLD.max(8);
-    let chance = 0.15 * difficulty_mods(difficulty).powerup;
-    if force_ultra || rng.f32() < chance {
+    let chance = 0.15 * difficulty_mods(difficulty).powerup * pity.drop_mult;
+    pity.dry_kills += 1;
+    let overdue = pity.dry_kills >= DROP_PITY_KILLS;
+    if force_ultra || overdue || rng.f32() < chance {
+        pity.dry_kills = 0;
         let kind = if force_ultra {
             "ultra".to_string()
         } else {
@@ -856,6 +854,29 @@ pub fn spawn_loot_on_enemy_death(
             pity.kills_since_ultra = 0;
         }
     }
+}
+
+/// Every new boss phase drops one pickup, so pushing through a phase is its own reward.
+pub fn drop_phase_reward(state: &mut crate::sim::state::SimState, boss_pos: Vec2) {
+    if !state.rules.pickups_enabled {
+        return;
+    }
+    let hurt = state.player.hp * 2 < state.player.max_hp;
+    let kind = if hurt {
+        "heal"
+    } else {
+        ["damage", "firerate", "shield"][state.rng.index(3)]
+    };
+    // Between the boss and the player, so it is reachable without touching the boss.
+    let toward = (state.player.pos - boss_pos).normalized();
+    let pos = clamp_entity_to_map(
+        boss_pos + toward * 110.0,
+        state.room_radius,
+        18.0,
+        &state.map_type,
+    );
+    let drop = make_powerup(pos, kind, state.wave, &state.rules, &mut state.rng);
+    state.powerups.push(drop);
 }
 
 pub struct WaveSpawnResult {
@@ -889,6 +910,7 @@ pub fn spawn_wave_enemies(
             player_pos,
             room_radius,
             map_type,
+            None,
             rng,
         );
         let id = *next_id;
@@ -909,8 +931,23 @@ pub fn spawn_wave_enemies(
     let w_cap = wave_cap(wave, max_enemies);
     let plan = plan_wave(wave, difficulty, w_cap, rules.spawn_size_mult, rng);
 
-    for (behavior_name, count) in &plan.behavior_counts {
-        for _ in 0..*count {
+    // Squads are settled before anyone spawns, so each one can arrive from its own side.
+    let roster: Vec<&String> = plan
+        .behavior_counts
+        .iter()
+        .flat_map(|(name, &count)| std::iter::repeat_n(name, count))
+        .collect();
+    let roles: Vec<EnemyRole> = roster
+        .iter()
+        .map(|name| EnemyRole::from_key(name).unwrap_or(EnemyRole::Chaser))
+        .collect();
+    let squads = muster(&roles);
+    let sides = squads.iter().flatten().max().map_or(1, |&last| last as usize + 1);
+    let first_side = rng.range_f32(0.0, std::f32::consts::TAU);
+
+    {
+        for (behavior_name, squad) in roster.into_iter().zip(squads) {
+            let entry = squad.map(|s| first_side + std::f32::consts::TAU * s as f32 / sides as f32);
             let (mut hp, mut speed, attack_mult) = enemy_stats(behavior_name, wave, difficulty);
             speed *= rules.enemy_speed_mult;
             let pos = spaced_wave_spawn(
@@ -919,6 +956,7 @@ pub fn spawn_wave_enemies(
                 player_pos,
                 room_radius,
                 map_type,
+                entry,
                 rng,
             );
 
@@ -956,6 +994,7 @@ pub fn spawn_wave_enemies(
             e.elite_affix = affix.to_string();
             e.shield = shield_val;
             e.ai.shield_max = shield_val;
+            e.ai.squad = squad;
             if affix == "mender" {
                 e.ai.mender_cd = 1.2 + ((id.wrapping_mul(37) % 120) as f32 / 100.0);
             } else if affix == "warden" {

@@ -9,6 +9,7 @@ use crate::sim::config::{ULTRA_BEAM_COLOR, ULTRA_HOLD_SECONDS};
 use crate::sim::daily::is_daily_run;
 use crate::sim::enemy::{boss_title, BossPersona, EnemyRole, EnemySubState};
 use crate::sim::mutators::{combined_score_multiplier, format_score_mult, mutator_names};
+use crate::sim::power::boss_armor_mult;
 use crate::sim::powerup::{powerup_duration_seconds, timed_active, timed_powerup_states};
 use crate::sim::rpg::{format_perm_hud, has_relic, relic_rewards};
 use crate::sim::score::{combo_window_fraction, COMBO_DECAY_DELAY};
@@ -1230,13 +1231,15 @@ impl HudState {
             ));
         }
 
-        let badge_w = 56.0 * s;
+        let badge_w = 68.0 * s;
         let badge_h = 24.0 * s;
         let gap = 6.0 * s;
-        let rows = (items.len() + 3) / 4;
+        // Phones stack badges downwards, so they use wider rows to stay clear of the sticks.
+        let per_row = if cfg!(target_os = "android") { 6 } else { 5 };
+        let rows = items.len().div_ceil(per_row);
         for (idx, (kind, label, progress, urgent)) in items.into_iter().enumerate() {
-            let col_idx = idx % 4;
-            let row_idx = idx / 4;
+            let col_idx = idx % per_row;
+            let row_idx = idx / per_row;
             let bx = start_x + col_idx as f32 * (badge_w + gap);
             let row_offset = row_idx as f32 * (badge_h + gap);
             let by = if cfg!(target_os = "android") {
@@ -1315,11 +1318,34 @@ impl HudState {
                     linear_rgba(col, 95, 1.35),
                 );
             }
+            // Surges carry their tier, so a repeat pickup is visibly stronger.
+            let surge = match kind {
+                "damage" => Some(state.player.surge_damage),
+                "firerate" => Some(state.player.surge_fire),
+                "speed" => Some(state.player.surge_speed),
+                _ => None,
+            };
+            let mut label_x = bx + 25.0 * s;
+            if let Some(tier) = surge.map(|surge| surge.tier_at(state.time)) {
+                text.draw(
+                    ["", "I", "II", "III"][tier],
+                    FontId::Head,
+                    pt_px(9.5, s, 8.0),
+                    bx + 32.0 * s,
+                    by + badge_h * 0.5,
+                    AlignX::Center,
+                    AlignY::Center,
+                    GOLD,
+                    255,
+                    true,
+                );
+                label_x = bx + 41.0 * s;
+            }
             text.draw(
                 label,
                 FontId::Bold,
                 pt_px(10.0, s, 8.5),
-                bx + 25.0 * s,
+                label_x,
                 by + badge_h * 0.5,
                 AlignX::Left,
                 AlignY::Center,
@@ -1411,23 +1437,56 @@ impl HudState {
         s: f32,
         sdf: &mut SdfBatch,
         add: &mut SdfBatch,
+        text: &mut TextBatch,
     ) -> usize {
         const PER_ROW: usize = 9;
         const MAX_ROWS: usize = 2;
         let rm = state.runtime.reduce_motion;
-        let owned: Vec<(&str, u8)> = state
+        let mut owned: Vec<(&str, u8)> = state
             .mutations
             .stacks
             .iter()
             .filter(|(_, stacks)| **stacks > 0)
             .map(|(key, stacks)| (key.as_str(), *stacks))
-            .take(PER_ROW * MAX_ROWS)
             .collect();
         if owned.is_empty() {
             return 0;
         }
+        // Evolutions first, then mutations, then cores; what does not fit becomes "+N".
+        owned.sort_by_key(|(key, _)| {
+            if crate::sim::mutations::evolution_def(key).is_some() {
+                0
+            } else if crate::sim::mutations::CORES.iter().any(|c| c.key == *key) {
+                2
+            } else {
+                1
+            }
+        });
+        let total = owned.len();
+        if total > PER_ROW * MAX_ROWS {
+            owned.truncate(PER_ROW * MAX_ROWS - 1);
+        }
         let chip = 22.0 * s;
         let gap = 4.0 * s;
+        let hidden = total - owned.len();
+        if hidden > 0 {
+            let idx = owned.len();
+            let bx = start_x + (idx % PER_ROW) as f32 * (chip + gap);
+            let by = start_y + (idx / PER_ROW) as f32 * (chip + gap);
+            draw_panel(sdf, UiRect::new(bx, by, chip, chip), 5.0 * s, 1.0, [12, 20, 34], 190, ACCENT, 150, 0.0);
+            text.draw(
+                format!("+{hidden}"),
+                FontId::Bold,
+                pt_px(9.0, s, 8.0),
+                bx + chip * 0.5,
+                by + chip * 0.5,
+                AlignX::Center,
+                AlignY::Center,
+                TEXT,
+                250,
+                false,
+            );
+        }
         for (idx, (key, stacks)) in owned.iter().enumerate() {
             let (col_idx, row_idx) = (idx % PER_ROW, idx / PER_ROW);
             let bx = start_x + col_idx as f32 * (chip + gap);
@@ -1473,6 +1532,22 @@ impl HudState {
                 add,
             );
             // Level pips along the bottom edge: one per stack (evolutions show one gold pip).
+            // Cores go to ten, so past three they show the number instead.
+            if evo.is_none() && *stacks > 3 {
+                text.draw(
+                    stacks.to_string(),
+                    FontId::Bold,
+                    pt_px(7.5, s, 7.0),
+                    bx + chip - 2.0 * s,
+                    by + 4.5 * s,
+                    AlignX::Right,
+                    AlignY::Center,
+                    TEXT,
+                    255,
+                    true,
+                );
+                continue;
+            }
             let pips = if evo.is_some() { 1 } else { *stacks as usize };
             let pip_col = if evo.is_some() { GOLD } else { accent };
             for pip in 0..pips {
@@ -1486,7 +1561,7 @@ impl HudState {
                 );
             }
         }
-        owned.len().div_ceil(PER_ROW)
+        total.min(PER_ROW * MAX_ROWS).div_ceil(PER_ROW)
     }
 
     fn draw_run_relic_badges(
@@ -2059,7 +2134,7 @@ impl HudState {
             false,
         );
 
-        let weapon = state.player.current_weapon.name.to_ascii_uppercase();
+        let weapon = weapon_title(state);
         let weapon_color = get_weapon_color(&state.player.current_weapon.projectile_type);
         let weapon_x = auto_rect.x + auto_rect.w + 9.0 * hs;
         let weapon_room = (w - safe_right - weapon_x - pause.w - 16.0 * hs)
@@ -2568,7 +2643,7 @@ impl HudState {
         let xp_h = 10.0 * s;
         let xp_rect = UiRect::new(panel.x, panel.y + panel.h + 3.0 * s, panel.w, xp_h);
         let mut_y = xp_rect.y + xp_h + 6.0 * s;
-        let mut_rows = self.draw_mutation_chips(state, panel.x, mut_y, s, sdf, add_batch);
+        let mut_rows = self.draw_mutation_chips(state, panel.x, mut_y, s, sdf, add_batch, text);
         let badge_y = if mut_rows > 0 {
             mut_y + mut_rows as f32 * 26.0 * s + 4.0 * s
         } else {
@@ -2721,7 +2796,7 @@ impl HudState {
             );
         }
         // Weapon & Skin chips on bottom of health panel
-        let wpn_name = state.player.current_weapon.name.to_ascii_uppercase();
+        let wpn_name = weapon_title(state);
         let wpn_col = get_weapon_color(&state.player.current_weapon.projectile_type);
         let mut wpn_label = wpn_name;
         if timed_active(state.player.weapon_until, state.time) {
@@ -2736,7 +2811,7 @@ impl HudState {
         }
         let chip_y = panel.y + 8.0 * s;
         let chip_h = 22.0 * s;
-        let wpn_chip = UiRect::new(panel.x + 9.0 * s, chip_y, 142.0 * s, chip_h);
+        let wpn_chip = UiRect::new(panel.x + 9.0 * s, chip_y, panel.w - 18.0 * s, chip_h);
         draw_panel(
             sdf,
             wpn_chip,
@@ -3833,6 +3908,23 @@ impl HudState {
                 linear_rgba([236, 228, 240], 200, 1.0),
             );
         }
+        // While a burst is being shrugged off, say so on the bar itself.
+        if boss_armor_mult(boss) < ARMOURED_BELOW {
+            let chip = UiRect::new(bx + bw - 84.0 * s, by + 1.0 * s, 82.0 * s, bh - 2.0 * s);
+            draw_panel(sdf, chip, 4.0 * s, 1.2 * s, [24, 30, 44], 240, [190, 210, 235], 230, 0.0);
+            text.draw(
+                "ARMOURED",
+                FontId::Bold,
+                pt_px(7.8, s, 6.5),
+                chip.x + chip.w * 0.5,
+                chip.y + chip.h * 0.5,
+                AlignX::Center,
+                AlignY::Center,
+                [225, 236, 252],
+                255,
+                false,
+            );
+        }
         let phase_flash = if rm { 0.0 } else { self.boss_phase_flash };
         if phase_flash > 0.01 {
             let pulse = 0.55 + 0.45 * (self.pulse_t * 8.0).sin().abs();
@@ -3855,6 +3947,18 @@ impl HudState {
                 linear_rgba([255, 182, 125], (phase_flash * 34.0) as u8, 1.25),
             );
         }
+    }
+}
+
+/// Boss damage factor under which the bar says ARMOURED.
+const ARMOURED_BELOW: f32 = 0.75;
+
+/// Weapon name for the HUD, with its mark once upgraded ("PLASMA MK III").
+fn weapon_title(state: &SimState) -> String {
+    let name = state.player.current_weapon.name.to_ascii_uppercase();
+    match state.weapon_mark() {
+        0 | 1 => name,
+        mark => format!("{name} MK {}", ["II", "III", "IV", "V"][(mark.min(5) - 2) as usize]),
     }
 }
 
@@ -4525,6 +4629,10 @@ fn boss_action_label(boss: &crate::sim::enemy::Enemy) -> Option<&'static str> {
         ("boss_thunder", EnemySubState::ThunderTeleportIn) => Some("STORM ARRIVAL"),
         ("boss_thunder", EnemySubState::ThunderWindup) => Some("RING CHARGE"),
         ("boss_thunder", EnemySubState::ThunderAttack) => Some("LIGHTNING STRIKE"),
+        ("boss_thunder", EnemySubState::ThunderClapWindup) => Some("THUNDERCLAP"),
+        ("boss_thunder", EnemySubState::ThunderStormFront) => Some("STORM FRONT"),
+        ("boss_laser", EnemySubState::LaserPrismWindup) => Some("PRISM WALL"),
+        ("boss_laser", EnemySubState::LaserLensWindup) => Some("LENS FOCUS"),
         ("boss_laser", EnemySubState::LaserCharge) => Some("BEAM LOCK"),
         ("boss_laser", EnemySubState::LaserAttack) => Some("BEAM SWEEP"),
         ("boss_brute", EnemySubState::BruteTelegraph) => Some("CHARGE WINDUP"),
@@ -4533,10 +4641,19 @@ fn boss_action_label(boss: &crate::sim::enemy::Enemy) -> Option<&'static str> {
         ("boss_eclipse_archon", EnemySubState::EclipseCharge) => Some("ORBIT CHARGE"),
         ("boss_eclipse_archon", EnemySubState::EclipseBurst) => Some("NOVA BURST"),
         ("boss_eclipse_archon", EnemySubState::EclipseEscape) => Some("PHASE SHIFT"),
+        ("boss_womb_core", EnemySubState::NexusArteryWindup) => Some("ARTERY BURST"),
+        ("boss_womb_core", EnemySubState::NexusSystole) => Some("SYSTOLE"),
+        ("boss_womb_core", EnemySubState::NexusDiastole) => Some("DIASTOLE"),
+        ("boss_swarmqueen", EnemySubState::QueenSilkWindup) => Some("SILK SNARE"),
+        ("boss_swarmqueen", EnemySubState::QueenShriekWindup) => Some("BROOD SHRIEK"),
         ("boss_swarmqueen", EnemySubState::QueenBroodTelegraph) => Some("BROOD PODS"),
         ("boss_swarmqueen", EnemySubState::QueenSwarmTelegraph) => Some("SWARM BURST"),
         ("boss_swarmqueen", EnemySubState::QueenVolleyTelegraph) => Some("PLASMA FAN"),
         ("boss_trapmaster", EnemySubState::TrapmasterTelegraph) => Some("SPIKE ARRAY"),
+        ("boss_trapmaster", EnemySubState::TrapmasterLane) => Some("SLAG LANE"),
+        ("boss_trapmaster", EnemySubState::TrapmasterAnvilWindup) => Some("ANVIL RING"),
+        ("boss_eclipse_archon", EnemySubState::EclipseNightfall) => Some("NIGHTFALL"),
+        ("boss_eclipse_archon", EnemySubState::EclipseCorona) => Some("CORONA"),
         ("boss_abyss_gaze", EnemySubState::AbyssTelegraph) => Some("VOID SALVO"),
         _ if boss.attack_cd > 0.0 && boss.attack_cd <= 0.5 => match boss.behavior.as_str() {
             "boss_trapmaster" => Some("TRAP ARRAY"),

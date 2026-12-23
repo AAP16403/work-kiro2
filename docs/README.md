@@ -15,6 +15,7 @@ Working rule from the current plans: do not launch the game window. Headless `ca
 | If you are working on | Read |
 | --- | --- |
 | Enemy movement, attacks, or formation | `design\ENEMY_BEHAVIOR_SHEETS.md`, then `plans\ENEMY_AI_PLAN.md` |
+| A new enemy type, squads or positioning | `design\ADDING_ENEMIES.md` |
 | Combat overhaul, boss attacks, or Ultra Overdrive | `reports\ENEMY_AND_BOSS_OVERHAUL_REPORT.md`, then `design\ENEMY_BEHAVIOR_SHEETS.md` |
 | Timers, cooldowns, or Time Slow | `design\SIMULATION_CLOCKS.md` |
 | Weapon damage or fire rate | `design\WEAPON_OUTPUT_LEDGER.md` |

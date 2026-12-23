@@ -55,6 +55,295 @@ pub const MAX_SHOCK_RINGS: usize = 6;
 pub const TRAPMASTER_SPIKE_RADIUS: f32 = 26.0;
 const TRAPMASTER_SPIKE_PADDING: f32 = 32.0;
 pub const ECLIPSE_GAP_HALF_WIDTH: f32 = 0.42;
+/// Brood Matriarch and Origin Nexus: idle time between attacks per phase.
+const PACE_GAP: [f32; 3] = [1.3, 1.0, 0.7];
+/// The opening to punish after their biggest attack.
+const PACE_PUNISH: [f32; 3] = [1.3, 1.15, 1.0];
+const SILK_WARN: [f32; 3] = [0.8, 0.75, 0.6];
+const SILK_TTL: f32 = 2.2;
+const SILK_WIDTH: f32 = 30.0;
+const SILK_FAN_DEG: f32 = 30.0;
+const SHRIEK_WINDUP: [f32; 3] = [0.7, 0.65, 0.5];
+/// Longer than the dash cooldown, so each ring can be dashed.
+const SHRIEK_ECHO_DELAY: f32 = 1.6;
+const SHRIEK_REACH: f32 = 560.0;
+const ARTERY_WARN: [f32; 3] = [0.8, 0.7, 0.6];
+/// Second, rotated set of artery spokes, this long after the first.
+const ARTERY_ECHO: [f32; 3] = [0.0, 0.7, 0.55];
+const ARTERY_SPOKES: i32 = 8;
+const ARTERY_WIDTH: f32 = 22.0;
+/// Systole: two meteor rings round the nexus; safe inside about 140 or beyond 400.
+const SYSTOLE_RINGS: [f32; 2] = [215.0, 325.0];
+const SYSTOLE_METEOR_RADIUS: f32 = 70.0;
+const SYSTOLE_SPACING: f32 = 90.0;
+const SYSTOLE_WARN: [f32; 3] = [1.2, 1.15, 1.05];
+/// Diastole (phase II on): the safe heart of the systole erupts next.
+const DIASTOLE_RADIUS: f32 = 170.0;
+const DIASTOLE_WARN: [f32; 3] = [0.0, 0.75, 0.6];
+
+// Storm Sovereign. Arrays are per phase.
+const THUNDER_STALK: [f32; 3] = [1.35, 1.05, 0.80];
+pub const THUNDERCLAP_WINDUP: [f32; 3] = [0.90, 0.75, 0.65];
+const THUNDERCLAP_SPEED: f32 = 230.0;
+const THUNDERCLAP_REACH: f32 = 480.0;
+/// Longer than the dash cooldown, so one dash is ready for each ring.
+const THUNDERCLAP_RING_GAP: f32 = 1.6;
+const THUNDERCLAP_STRIKE_WARN: f32 = 1.2;
+const THUNDERCLAP_STRIKE_RADIUS: f32 = 66.0;
+/// First row warning, then one more row every `STORM_FRONT_ROW_DELAY`.
+pub const STORM_FRONT_WARN: [f32; 3] = [0.95, 0.80, 0.65];
+const STORM_FRONT_ROW_DELAY: f32 = 0.35;
+/// Row offsets along the player's path. The first row sits where the player is heading.
+const STORM_FRONT_ROWS: [f32; 4] = [0.0, 140.0, -140.0, 280.0];
+pub const STORM_FRONT_RADIUS: f32 = 55.0;
+pub const STORM_FRONT_SPACING: f32 = 100.0;
+const STORM_FRONT_PUNISH: f32 = 0.85;
+
+// Prisma Overlord. Arrays are per phase.
+/// Pause on arrival at an anchor, and the longest flight to it.
+const LASER_PAUSE: [f32; 3] = [0.40, 0.25, 0.15];
+const LASER_FLIGHT: [f32; 3] = [0.80, 0.60, 0.45];
+const LASER_PUNISH: f32 = 0.80;
+pub const PRISM_WALL_WARN: [f32; 3] = [0.85, 0.75, 0.65];
+const PRISM_WALL_TTL: [f32; 3] = [1.20, 1.40, 1.60];
+pub const LENS_WARN: f32 = 0.85;
+/// Extra warning for each later lens mark.
+const LENS_STEP: f32 = 0.50;
+pub const LENS_RADIUS: f32 = 56.0;
+/// Keeps marks apart, so a player who stands still is under one of them only.
+const LENS_SPACING: f32 = 125.0;
+
+/// Forge Warden rest between attacks, by phase.
+const TRAPMASTER_GAP: [f32; 3] = [1.1, 0.8, 0.6];
+/// Punish window after a chained Slag Lane (phases II and III).
+const TRAPMASTER_PUNISH: f32 = 1.15;
+/// SLAG LANE: meteors laid along the player's orbit, ahead of their movement.
+pub const SLAG_LANE_RADIUS: f32 = 50.0;
+const SLAG_LANE_SPACING: f32 = 75.0;
+pub const SLAG_LANE_WARN: f32 = 0.9;
+/// The follow-up lanes sit this far inside / outside the first and land this much later.
+const SLAG_LANE_OFFSET: f32 = 110.0;
+const SLAG_LANE_STAGGER: f32 = 0.65;
+/// ANVIL RING: a forge shockwave to dash through.
+const ANVIL_WINDUP: f32 = 0.7;
+const ANVIL_RING_SPEED: f32 = 240.0;
+const ANVIL_RING_REACH: f32 = 560.0;
+
+/// Eclipse Archon rest and reposition time between attacks, by phase.
+const ECLIPSE_GAP: [f32; 3] = [0.8, 0.55, 0.4];
+const ECLIPSE_ESCAPE: [f32; 3] = [0.55, 0.45, 0.35];
+/// Punish window after the NIGHTFALL chain.
+const ECLIPSE_PUNISH: f32 = 1.2;
+/// NIGHTFALL: the ground the player is heading into falls dark.
+pub const NIGHT_RADIUS: f32 = 72.0;
+const NIGHT_SPACING: f32 = 100.0;
+/// The dark starts this far behind the player, so they must turn back to leave it.
+const NIGHT_EDGE: f32 = 40.0;
+const NIGHT_WARN: [f32; 3] = [1.2, 1.05, 0.95];
+/// Sunfall steps: meteors dropped where the player is about to be.
+pub const SUNFALL_RADIUS: f32 = 60.0;
+const SUNFALL_WARN: [f32; 3] = [0.8, 0.75, 0.7];
+const CORONA_RING_SPEED: f32 = 250.0;
+const CORONA_RING_REACH: f32 = 640.0;
+
+/// One beat of an Eclipse Archon chain.
+#[derive(Debug, Clone, Copy)]
+enum EclipsePart {
+    Night,
+    Ring,
+    Step,
+    Fan,
+}
+
+const CHAIN_NIGHTFALL: i32 = 0;
+const CHAIN_CORONA: i32 = 1;
+const CHAIN_SUNFALL: i32 = 2;
+
+/// (seconds into the chain, part) for each chain and phase.
+fn eclipse_chain(chain: i32, phase: i32) -> &'static [(f32, EclipsePart)] {
+    use EclipsePart::{Fan, Night, Ring, Step};
+    match (chain, phase) {
+        (CHAIN_NIGHTFALL, 0) => &[(0.0, Night)],
+        (CHAIN_NIGHTFALL, 1) => &[(0.0, Night), (1.25, Night), (2.3, Fan)],
+        (CHAIN_NIGHTFALL, _) => &[
+            (0.0, Night),
+            (1.1, Night),
+            (2.15, Ring),
+            (2.75, Step),
+            (3.1, Step),
+            (3.7, Fan),
+        ],
+        (CHAIN_CORONA, 0) => &[(0.0, Ring)],
+        (CHAIN_CORONA, 1) => &[(0.0, Ring), (0.55, Step), (0.95, Step), (1.5, Fan)],
+        (CHAIN_CORONA, _) => &[
+            (0.0, Ring),
+            (0.45, Step),
+            (0.8, Step),
+            (1.45, Night),
+            (2.3, Fan),
+            (2.7, Step),
+            (3.05, Step),
+            (3.6, Night),
+        ],
+        (_, 1) => &[(0.0, Step), (0.4, Step)],
+        _ => &[(0.0, Step), (0.35, Step), (0.9, Fan)],
+    }
+}
+
+fn push_meteor(
+    enemy: &Enemy,
+    ctx: &mut BehaviorContext<'_>,
+    pos: Vec2,
+    radius: f32,
+    damage: i32,
+    warn: f32,
+    color: [u8; 3],
+) {
+    if !arena_inside(pos, ctx.room_radius, ctx.map_type) {
+        return;
+    }
+    ctx.boss_meteors.push(BossMeteor {
+        owner_id: enemy.id,
+        source: enemy.behavior.clone(),
+        pos,
+        radius,
+        damage,
+        warn_total: warn,
+        warn_left: warn,
+        color,
+    });
+}
+
+/// Lays the SLAG LANE and returns how long until its last meteor lands.
+fn lay_slag_lane(
+    enemy: &Enemy,
+    ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    difficulty: &str,
+) -> f32 {
+    let phase = enemy.ai.phase;
+    let rel = perception.player_pos - enemy.pos;
+    let dist = rel.length().max(120.0);
+    let bearing = rel.y.atan2(rel.x);
+    let heading = if rel.x * perception.smoothed_vel.y - rel.y * perception.smoothed_vel.x < 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let dmg = boss_damage(difficulty, ctx.wave, 12.0, 0.2, 24);
+    let inner = if dist > 200.0 {
+        -SLAG_LANE_OFFSET
+    } else {
+        SLAG_LANE_OFFSET
+    };
+    let offsets: &[f32] = match phase {
+        0 => &[0.0],
+        1 => &[0.0, inner],
+        _ => &[0.0, -SLAG_LANE_OFFSET, SLAG_LANE_OFFSET],
+    };
+    let mut last = SLAG_LANE_WARN;
+    for &offset in offsets {
+        let r = dist + offset;
+        if r < 60.0 {
+            continue;
+        }
+        let warn = if offset == 0.0 {
+            SLAG_LANE_WARN
+        } else {
+            SLAG_LANE_WARN + SLAG_LANE_STAGGER
+        };
+        last = last.max(warn);
+        for i in -2..(5 + phase) {
+            let a = bearing + heading * i as f32 * (SLAG_LANE_SPACING / r);
+            let pos = enemy.pos + Vec2::new(a.cos(), a.sin()) * r;
+            push_meteor(enemy, ctx, pos, SLAG_LANE_RADIUS, dmg, warn, BRUTE_MOLTEN);
+        }
+    }
+    last
+}
+
+fn eclipse_part(
+    enemy: &mut Enemy,
+    ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    skill: &AiSkill,
+    difficulty: &str,
+    part: EclipsePart,
+) {
+    let phase = enemy.ai.phase.clamp(0, 2);
+    let tier = phase as usize;
+    let away = safe_dir(perception.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
+    match part {
+        EclipsePart::Night => {
+            let mut n = if perception.smoothed_vel.length() > 40.0 {
+                perception.smoothed_vel.normalized()
+            } else {
+                away
+            };
+            // Never put the only way out through the arena wall.
+            let exit = perception.player_pos - n * (NIGHT_EDGE + NIGHT_RADIUS + 40.0);
+            if !arena_inside(exit, ctx.room_radius, ctx.map_type) {
+                n = -n;
+            }
+            let side = perp(n);
+            let dmg = boss_damage(difficulty, ctx.wave, 12.0, 0.18, 25);
+            for row in 0..3 {
+                let along = row as f32 * NIGHT_SPACING - NIGHT_EDGE;
+                for col in 0..6 {
+                    let across = (col as f32 - 2.5) * NIGHT_SPACING;
+                    let pos = perception.player_pos + n * along + side * across;
+                    let warn = NIGHT_WARN[tier];
+                    push_meteor(enemy, ctx, pos, NIGHT_RADIUS, dmg, warn, [120, 90, 220]);
+                }
+            }
+        }
+        EclipsePart::Ring => {
+            let dmg = boss_damage(difficulty, ctx.wave, 12.0, 0.18, 25);
+            let ring = ShockRing::new(enemy.id, &enemy.behavior, enemy.pos, CORONA_RING_REACH, dmg)
+                .with_speed(CORONA_RING_SPEED)
+                .with_color([110, 235, 220]);
+            push_shock_ring(ctx.shock_rings, ring);
+        }
+        EclipsePart::Step => {
+            let warn = SUNFALL_WARN[tier];
+            let pos = clamp_entity_to_map(
+                perception.player_pos + perception.smoothed_vel * warn,
+                ctx.room_radius,
+                16.0,
+                ctx.map_type,
+            );
+            let dmg = boss_damage(difficulty, ctx.wave, 10.0, 0.16, 22);
+            push_meteor(enemy, ctx, pos, SUNFALL_RADIUS, dmg, warn, [255, 214, 110]);
+        }
+        EclipsePart::Fan => {
+            let pred = boss_predict_target(enemy, 245.0, 0.9, 0.15, perception, skill, ctx);
+            fire_fan(
+                ctx.projectiles,
+                enemy.pos,
+                safe_dir(pred - enemy.pos, away),
+                rage_volley(enemy, 5 + phase),
+                52.0,
+                245.0,
+                boss_damage(difficulty, ctx.wave, 6.0, 0.12, 16),
+                2.6,
+                "plasma",
+                &enemy.behavior,
+            );
+        }
+    }
+}
+
+fn start_eclipse_chain(enemy: &mut Enemy, chain: i32, lead_in: f32) {
+    enemy.ai.sub_state = if chain == CHAIN_NIGHTFALL {
+        EnemySubState::EclipseNightfall
+    } else {
+        EnemySubState::EclipseCorona
+    };
+    enemy.ai.volley_mode = chain;
+    enemy.ai.burst_left = 0;
+    // Negative while winding up; counts up through the beats.
+    enemy.ai.sub_timer = -lead_in;
+}
 
 /// Signed per-volley rotation (radians) applied to Eclipse Archon's safe opening in later phases.
 pub fn eclipse_safe_step_rad(enemy: &Enemy) -> f32 {
@@ -456,6 +745,50 @@ pub(crate) fn boss_predict_target(
     clamp_entity_to_map(clamped_lead, ctx.room_radius, 14.0, ctx.map_type)
 }
 
+/// Where a player who keeps circling the boss will be after `t` seconds.
+fn orbit_lead(boss: Vec2, player: Vec2, vel: Vec2, t: f32, ctx: &BehaviorContext<'_>) -> Vec2 {
+    let rel = player - boss;
+    let dist = rel.length();
+    if dist < 1.0 || vel.length_squared() < 30.0_f32.powi(2) {
+        return player;
+    }
+    let out = rel / dist;
+    let turn = (out.x * vel.y - out.y * vel.x) / dist * t;
+    let reach = (dist + vel.dot(out) * t).max(60.0);
+    let lead = boss + out.rotated_deg(turn.to_degrees()) * reach;
+    clamp_entity_to_map(lead, ctx.room_radius, 14.0, ctx.map_type)
+}
+
+fn strike_zone(
+    enemy: &Enemy,
+    pos: Vec2,
+    radius: f32,
+    damage: i32,
+    warn: f32,
+    color: [u8; 3],
+) -> BossMeteor {
+    BossMeteor {
+        owner_id: enemy.id,
+        source: enemy.behavior.clone(),
+        pos,
+        radius,
+        damage,
+        warn_total: warn,
+        warn_left: warn,
+        color,
+    }
+}
+
+fn phase_value(table: [f32; 3], phase: i32) -> f32 {
+    table[phase.clamp(0, 2) as usize]
+}
+
+/// Idle time before the next Matriarch or Nexus attack.
+fn pace_gap(enemy: &Enemy, difficulty: &str) -> f32 {
+    let base = phase_value(PACE_GAP, enemy.ai.phase);
+    rage_cooldown(enemy, boss_cd(difficulty, base, 0, 0.45, enemy.ai.persona))
+}
+
 /// Cancel unlaunched phase-bound boss hazards on phase shift while preserving
 /// already-committed projectiles and warning-paired ground pulses.
 pub fn cancel_boss_hazards_on_interrupt(enemy: &Enemy, ctx: &mut BehaviorContext<'_>) {
@@ -541,10 +874,13 @@ pub fn update_boss_enemy(
             max_enemies,
             non_boss_count,
             egg_sac_count,
+            thunders,
         ),
         "boss_brute" => update_boss_brute(enemy, ctx, perception, skill, difficulty),
         "boss_abyss_gaze" => update_boss_abyss_gaze(enemy, ctx, perception, skill, difficulty),
-        "boss_womb_core" => update_boss_womb_core(enemy, ctx, perception, skill, difficulty),
+        "boss_womb_core" => {
+            update_boss_womb_core(enemy, ctx, perception, skill, difficulty, thunders)
+        }
         "boss_eclipse_archon" => {
             update_boss_eclipse_archon(enemy, ctx, perception, skill, difficulty)
         }
@@ -678,6 +1014,11 @@ fn update_boss_thunder(
         enemy.ai.sub_state = EnemySubState::ThunderStalk;
         enemy.ai.sub_timer = if phase == 0 { 0.8 } else { 0.48 };
     }
+    let phase_idx = phase.clamp(0, 2) as usize;
+    let stalk = rage_cooldown(
+        enemy,
+        boss_cd(difficulty, THUNDER_STALK[phase_idx], phase, 0.6, persona),
+    );
     enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
     let timer = enemy.ai.sub_timer;
 
@@ -689,8 +1030,14 @@ fn update_boss_thunder(
             boss_move_toward(enemy, orbit_pt, 0.65, ctx);
             if timer <= 0.0 {
                 enemy.vel = Vec2::ZERO;
-                let cycle_len = if phase >= 2 { 3 } else { 2 };
-                let move_roll = enemy.ai.gun_idx % cycle_len;
+                // 0 cage, 1 tripwire, 2 spiral (phase III), 3 thunderclap, 4 storm front
+                let cycle: &[usize] = if phase >= 2 {
+                    &[0, 1, 2, 3, 4]
+                } else {
+                    &[0, 1, 3, 4]
+                };
+                let cycle_len = cycle.len();
+                let move_roll = cycle[enemy.ai.gun_idx % cycle_len];
                 let rotation = (enemy.ai.gun_idx / cycle_len) % 2;
                 enemy.ai.gun_idx += 1;
                 if move_roll == 1 {
@@ -712,6 +1059,13 @@ fn update_boss_thunder(
                     enemy.ai.volley_mode = rotation as i32;
                     enemy.ai.sub_state = EnemySubState::ThunderCageWindup;
                     enemy.ai.sub_timer = THUNDER_CAGE_WINDUP;
+                } else if move_roll == 3 {
+                    enemy.ai.sub_state = EnemySubState::ThunderClapWindup;
+                    enemy.ai.sub_timer = THUNDERCLAP_WINDUP[phase_idx];
+                } else if move_roll == 4 {
+                    let last_warn = storm_front(enemy, ctx, perception, difficulty);
+                    enemy.ai.sub_state = EnemySubState::ThunderStormFront;
+                    enemy.ai.sub_timer = last_warn + STORM_FRONT_PUNISH;
                 } else {
                     // Move 3 (P3): Spiral Storm Surge
                     enemy.ai.burst_left = 1;
@@ -851,9 +1205,7 @@ fn update_boss_thunder(
 
             enemy.ai.summon_target_count = 0;
             enemy.ai.sub_state = EnemySubState::ThunderStalk;
-            let cd_base = 1.95 - (ctx.wave as f32) * 0.025 - (phase as f32) * 0.16;
-            enemy.ai.sub_timer =
-                rage_cooldown(enemy, boss_cd(difficulty, cd_base, phase, 0.95, persona));
+            enemy.ai.sub_timer = stalk;
         }
         EnemySubState::ThunderCageWindup => {
             enemy.vel = Vec2::ZERO;
@@ -896,9 +1248,23 @@ fn update_boss_thunder(
                     &enemy.behavior,
                 );
                 enemy.ai.sub_state = EnemySubState::ThunderStalk;
-                let cd_base = 1.85 - (phase as f32) * 0.18;
-                enemy.ai.sub_timer =
-                    rage_cooldown(enemy, boss_cd(difficulty, cd_base, phase, 0.90, persona));
+                enemy.ai.sub_timer = stalk;
+            }
+        }
+        EnemySubState::ThunderClapWindup => {
+            enemy.vel = Vec2::ZERO;
+            if timer <= 0.0 {
+                thunderclap(enemy, ctx, perception, difficulty);
+                enemy.ai.sub_state = EnemySubState::ThunderStalk;
+                enemy.ai.sub_timer = stalk;
+            }
+        }
+        EnemySubState::ThunderStormFront => {
+            // The boss stands spent while the front rolls through: the punish window.
+            enemy.vel = Vec2::ZERO;
+            if timer <= 0.0 {
+                enemy.ai.sub_state = EnemySubState::ThunderStalk;
+                enemy.ai.sub_timer = 0.25;
             }
         }
         EnemySubState::ThunderSpiralAttack => {
@@ -929,11 +1295,98 @@ fn update_boss_thunder(
             }
             if timer <= 0.0 {
                 enemy.ai.sub_state = EnemySubState::ThunderStalk;
-                enemy.ai.sub_timer = rage_cooldown(enemy, 1.25);
+                // Punish window after the longest barrage.
+                enemy.ai.sub_timer = rage_cooldown(enemy, 1.0);
             }
         }
         _ => {}
     }
+}
+
+/// THUNDERCLAP: shockwave rings to dash through. Phase II adds a strike where the player is
+/// heading, phase III a second ring.
+fn thunderclap(
+    enemy: &Enemy,
+    ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    difficulty: &str,
+) {
+    let phase = enemy.ai.phase;
+    let dmg = boss_damage(difficulty, ctx.wave, 11.0, 0.2, 24);
+    let ring = ShockRing::new(
+        enemy.id,
+        &enemy.behavior,
+        enemy.pos,
+        THUNDERCLAP_REACH,
+        dmg,
+    )
+    .with_speed(THUNDERCLAP_SPEED)
+    .with_color([255, 235, 110]);
+    push_shock_ring(ctx.shock_rings, ring.clone());
+    if phase >= 2 {
+        push_shock_ring(ctx.shock_rings, ring.with_delay(THUNDERCLAP_RING_GAP));
+    } else if phase == 1 {
+        let pos = orbit_lead(
+            enemy.pos,
+            perception.player_pos,
+            perception.smoothed_vel,
+            THUNDERCLAP_STRIKE_WARN,
+            ctx,
+        );
+        ctx.boss_meteors.push(strike_zone(
+            enemy,
+            pos,
+            THUNDERCLAP_STRIKE_RADIUS,
+            dmg,
+            THUNDERCLAP_STRIKE_WARN,
+            [165, 225, 255],
+        ));
+    }
+}
+
+/// STORM FRONT: rows of strikes across the player's path, each with one gap to thread.
+/// Returns the warning time of the last row.
+fn storm_front(
+    enemy: &Enemy,
+    ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    difficulty: &str,
+) -> f32 {
+    let phase = enemy.ai.phase.clamp(0, 2) as usize;
+    let first_warn = STORM_FRONT_WARN[phase];
+    let dmg = boss_damage(difficulty, ctx.wave, 11.0, 0.2, 24);
+    let vel = perception.smoothed_vel;
+    let player = perception.player_pos;
+    let center = orbit_lead(enemy.pos, player, vel, first_warn, ctx);
+    let ahead = if vel.length_squared() < 30.0_f32.powi(2) {
+        safe_dir(player - enemy.pos, Vec2::new(1.0, 0.0))
+    } else {
+        // The direction of travel on arrival at `center`.
+        let next = orbit_lead(enemy.pos, player, vel, first_warn + 0.1, ctx);
+        safe_dir(next - center, safe_dir(vel, Vec2::new(1.0, 0.0)))
+    };
+    let side = ahead.perp();
+    let first_gap: i32 = if ctx.rng.range_f32(0.0, 1.0) < 0.5 { 1 } else { -1 };
+    let mut warn = first_warn;
+    for (row, &offset) in STORM_FRONT_ROWS.iter().take(phase + 2).enumerate() {
+        warn = first_warn + row as f32 * STORM_FRONT_ROW_DELAY;
+        let gap = if row % 2 == 0 { first_gap } else { -first_gap };
+        for k in -4..=4 {
+            let pos = center + ahead * offset + side * (k as f32 * STORM_FRONT_SPACING);
+            if k == gap || !arena_inside(pos, ctx.room_radius, ctx.map_type) {
+                continue;
+            }
+            ctx.boss_meteors.push(strike_zone(
+                enemy,
+                pos,
+                STORM_FRONT_RADIUS,
+                dmg,
+                warn,
+                [255, 235, 110],
+            ));
+        }
+    }
+    warn
 }
 
 // ============================================================================
@@ -990,6 +1443,8 @@ fn update_boss_laser(
     }
     enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
     let timer = enemy.ai.sub_timer;
+    let phase_idx = phase.clamp(0, 2) as usize;
+    let pause = rage_cooldown(enemy, LASER_PAUSE[phase_idx]);
 
     match enemy.ai.sub_state {
         EnemySubState::LaserReposition => {
@@ -997,7 +1452,7 @@ fn update_boss_laser(
             if timer <= 0.0 {
                 enemy.ai.move_target = pick_smart_laser_anchor(enemy, perception.player_pos, ctx);
                 enemy.ai.sub_state = EnemySubState::LaserMoving;
-                enemy.ai.sub_timer = 2.6;
+                enemy.ai.sub_timer = LASER_FLIGHT[phase_idx];
             }
         }
         EnemySubState::LaserMoving => {
@@ -1006,7 +1461,8 @@ fn update_boss_laser(
                 enemy.vel = Vec2::ZERO;
                 let pred = boss_predict_target(enemy, 420.0, 0.35, 0.15, perception, skill, ctx);
                 enemy.ai.charge_dir = safe_dir(pred - enemy.pos, Vec2::new(1.0, 0.0));
-                let mode = enemy.ai.gun_idx % 2;
+                // 0 sweep, 1 crystal nodes, 2 prism wall, 3 lens focus
+                let mode = enemy.ai.gun_idx % 4;
                 enemy.ai.gun_idx += 1;
                 if mode == 1 {
                     // Move 2: Deploy 2 (P1/P2) or 3 (P3) destructible Refraction Crystal Nodes!
@@ -1051,6 +1507,14 @@ fn update_boss_laser(
                     }
                     enemy.ai.sub_state = EnemySubState::LaserRefractDeploy;
                     enemy.ai.sub_timer = 1.45;
+                } else if mode == 2 {
+                    prism_wall(enemy, ctx, perception, difficulty);
+                    enemy.ai.sub_state = EnemySubState::LaserPrismWindup;
+                    enemy.ai.sub_timer = PRISM_WALL_WARN[phase_idx];
+                } else if mode == 3 {
+                    lens_focus(enemy, ctx, perception, difficulty);
+                    enemy.ai.sub_state = EnemySubState::LaserLensWindup;
+                    enemy.ai.sub_timer = LENS_WARN;
                 } else {
                     enemy.ai.sub_state = EnemySubState::LaserCharge;
                     enemy.ai.sub_timer = 0.75;
@@ -1064,8 +1528,25 @@ fn update_boss_laser(
             if timer <= 0.0 {
                 let pred = boss_predict_target(enemy, 195.0, 0.45, 0.2, perception, skill, ctx);
                 enemy.ai.charge_dir = safe_dir(pred - enemy.pos, enemy.ai.charge_dir);
+                enemy.ai.volley_mode = 0;
                 enemy.ai.sub_state = EnemySubState::LaserWingWindup;
                 enemy.ai.sub_timer = 0.46;
+            }
+        }
+        EnemySubState::LaserPrismWindup | EnemySubState::LaserLensWindup => {
+            enemy.vel = Vec2::ZERO;
+            if timer <= 0.0 {
+                // Phase III chains the wing volley into the lit walls or falling marks.
+                if phase >= 2 {
+                    let pred = boss_predict_target(enemy, 195.0, 0.45, 0.2, perception, skill, ctx);
+                    enemy.ai.charge_dir = safe_dir(pred - enemy.pos, enemy.ai.charge_dir);
+                    enemy.ai.volley_mode = 0;
+                    enemy.ai.sub_state = EnemySubState::LaserWingWindup;
+                    enemy.ai.sub_timer = 0.46;
+                } else {
+                    enemy.ai.sub_state = EnemySubState::LaserReposition;
+                    enemy.ai.sub_timer = pause;
+                }
             }
         }
         EnemySubState::LaserCharge => {
@@ -1079,16 +1560,20 @@ fn update_boss_laser(
         EnemySubState::LaserAttack => {
             enemy.vel = Vec2::ZERO;
             if timer <= 0.0 {
-                ctx.lasers
-                    .retain(|beam| !(beam.owner == "enemy" && beam.source == enemy.behavior));
+                // Sweep beams have no warning; lit walls and crystal beams keep theirs.
+                ctx.lasers.retain(|beam| {
+                    !(beam.owner == "enemy" && beam.source == enemy.behavior && beam.warn <= 0.0)
+                });
                 if phase >= 1 {
                     let pred = boss_predict_target(enemy, 195.0, 0.45, 0.2, perception, skill, ctx);
                     enemy.ai.charge_dir = safe_dir(pred - enemy.pos, enemy.ai.charge_dir);
+                    // Marks the wing that closes a sweep: the punish window follows it.
+                    enemy.ai.volley_mode = 1;
                     enemy.ai.sub_state = EnemySubState::LaserWingWindup;
                     enemy.ai.sub_timer = 0.46;
                 } else {
                     enemy.ai.sub_state = EnemySubState::LaserReposition;
-                    enemy.ai.sub_timer = rage_cooldown(enemy, 0.65);
+                    enemy.ai.sub_timer = LASER_PUNISH;
                 }
                 return;
             }
@@ -1159,7 +1644,11 @@ fn update_boss_laser(
 
             let mut slot = 0usize;
             for beam in ctx.lasers.iter_mut() {
-                if beam.owner == "enemy" && beam.source == enemy.behavior && slot < beams {
+                if beam.owner == "enemy"
+                    && beam.source == enemy.behavior
+                    && beam.warn <= 0.0
+                    && slot < beams
+                {
                     let rad = (base_angle + offsets[slot]).to_radians();
                     let bdir = Vec2::new(rad.cos(), rad.sin());
                     beam.start = enemy.pos;
@@ -1204,10 +1693,98 @@ fn update_boss_laser(
                     &enemy.behavior,
                 );
                 enemy.ai.sub_state = EnemySubState::LaserReposition;
-                enemy.ai.sub_timer = rage_cooldown(enemy, 0.65);
+                enemy.ai.sub_timer = if enemy.ai.volley_mode == 1 {
+                    LASER_PUNISH
+                } else {
+                    pause
+                };
+                enemy.ai.volley_mode = 0;
             }
         }
         _ => {}
+    }
+}
+
+/// PRISM WALL: a long beam from the boss's side through the spot the player is heading for,
+/// which stays lit. Phases II and III cross it with a second one.
+fn prism_wall(enemy: &Enemy, ctx: &mut BehaviorContext<'_>, perception: &Perception, difficulty: &str) {
+    let phase = enemy.ai.phase.clamp(0, 2) as usize;
+    let warn = PRISM_WALL_WARN[phase];
+    let center = orbit_lead(
+        enemy.pos,
+        perception.player_pos,
+        perception.smoothed_vel,
+        warn,
+        ctx,
+    );
+    let dir = safe_dir(center - enemy.pos, Vec2::new(1.0, 0.0));
+    let span = ctx.room_radius * 2.4;
+    let dmg = boss_damage(difficulty, ctx.wave, 10.0, 0.2, 22);
+    let walls = [dir, dir.perp()];
+    for &axis in walls.iter().take(if phase == 0 { 1 } else { 2 }) {
+        ctx.lasers.push(
+            LaserBeam::new(
+                center - axis * span,
+                center + axis * span,
+                dmg,
+                14.0,
+                PRISM_WALL_TTL[phase],
+                warn,
+                [255, 100, 255],
+                "enemy",
+            )
+            .with_source(&enemy.behavior),
+        );
+    }
+}
+
+/// LENS FOCUS: burn marks that land one after another. One under the player, one ahead of them,
+/// from phase II one behind (punishes turning back), and in phase III one further ahead.
+fn lens_focus(enemy: &Enemy, ctx: &mut BehaviorContext<'_>, perception: &Perception, difficulty: &str) {
+    let player = perception.player_pos;
+    let vel = perception.smoothed_vel;
+    let dmg = boss_damage(difficulty, ctx.wave, 11.0, 0.2, 22);
+    let rel = safe_dir(player - enemy.pos, Vec2::new(1.0, 0.0));
+    let forward = if vel.length_squared() < 30.0_f32.powi(2) {
+        if enemy.seed > PI {
+            rel.perp()
+        } else {
+            rel.perp() * -1.0
+        }
+    } else {
+        safe_dir(vel, rel.perp())
+    };
+    // A spot `t` seconds along the player's circle (`way` -1 is back the way they came),
+    // at least `gap` from where they are now.
+    let spot = |t: f32, way: f32, gap: f32, ctx: &BehaviorContext<'_>| {
+        let lead = orbit_lead(enemy.pos, player, vel * way, t, ctx);
+        if (lead - player).length() >= gap {
+            return lead;
+        }
+        let pos = player + forward * (way * gap);
+        clamp_entity_to_map(pos, ctx.room_radius, 14.0, ctx.map_type)
+    };
+    let ahead_warn = LENS_WARN + LENS_STEP;
+    let mut marks = vec![
+        (player, LENS_WARN),
+        (spot(ahead_warn, 1.0, LENS_SPACING, ctx), ahead_warn),
+    ];
+    if enemy.ai.phase >= 1 {
+        marks.push((spot(ahead_warn, -1.0, LENS_SPACING, ctx), ahead_warn));
+    }
+    if enemy.ai.phase >= 2 {
+        let far_warn = ahead_warn + LENS_STEP;
+        marks.push((spot(far_warn, 1.0, 2.0 * LENS_SPACING, ctx), far_warn));
+    }
+    for (pos, warn) in marks {
+        ctx.boss_meteors.push(strike_zone(
+            enemy,
+            pos,
+            LENS_RADIUS,
+            dmg,
+            warn,
+            [215, 130, 255],
+        ));
     }
 }
 
@@ -1305,6 +1882,8 @@ fn update_boss_trapmaster(
         EnemySubState::TrapmasterTelegraph
             | EnemySubState::TrapmasterSlagWindup
             | EnemySubState::TrapmasterSummonTelegraph
+            | EnemySubState::TrapmasterLane
+            | EnemySubState::TrapmasterAnvilWindup
     );
     let move_scale = if winding { 0.40 } else { 1.0 };
     let move_target = if d > 320.0 {
@@ -1324,8 +1903,9 @@ fn update_boss_trapmaster(
         let adds_cap = boss_adds_cap(max_enemies, 2);
         let can_summon = phase >= 1
             && total_live_enemies + ctx.queued_spawns.len() < adds_cap
-            && enemy.ai.gun_idx % 3 == 2;
-        let mode = enemy.ai.gun_idx % 2;
+            && enemy.ai.gun_idx % 6 == 5;
+        // Cycle: spikes, slag bombs, slag lane, anvil ring.
+        let mode = enemy.ai.gun_idx % 4;
         enemy.ai.gun_idx += 1;
 
         if can_summon {
@@ -1339,9 +1919,22 @@ fn update_boss_trapmaster(
             return;
         }
 
+        if mode == 2 {
+            // Move 4: Slag Lane. The meteors are their own warning.
+            enemy.ai.sub_timer = lay_slag_lane(enemy, ctx, perception, difficulty);
+            enemy.ai.sub_state = EnemySubState::TrapmasterLane;
+            return;
+        }
+        if mode == 3 {
+            // Move 5: Anvil Ring.
+            enemy.ai.sub_state = EnemySubState::TrapmasterAnvilWindup;
+            enemy.ai.sub_timer = ANVIL_WINDUP;
+            return;
+        }
+
         if mode == 1 {
             // Move 2: Molten Slag Bombs (3/4/5 parabolic shells -> 2.5s molten pools)
-            let pred = boss_predict_target(enemy, 240.0, 0.55, 0.25, perception, skill, ctx);
+            let pred = boss_predict_target(enemy, 240.0, 1.2, 0.25, perception, skill, ctx);
             let lateral = perp(dir_to);
             let count = (3 + phase).min(5) as u8;
             enemy.ai.move_target = pred;
@@ -1367,7 +1960,7 @@ fn update_boss_trapmaster(
             })
             .count();
         let deployable_cap = MAX_ACTIVE_CONSTRUCTIONS.saturating_sub(non_prunable);
-        enemy.ai.volley_mode = (enemy.ai.gun_idx as i32 / 2) % 2;
+        enemy.ai.volley_mode = (enemy.ai.gun_idx as i32 / 4) % 2;
         enemy.ai.sub_state = EnemySubState::TrapmasterTelegraph;
         enemy.ai.sub_timer = TRAPMASTER_TELEGRAPH;
         enemy.ai.summon_target_count = (if phase == 0 { 4 } else { 5 }).min(deployable_cap) as u8;
@@ -1498,16 +2091,44 @@ fn update_boss_trapmaster(
                 ));
             }
         }
+        EnemySubState::TrapmasterAnvilWindup => {
+            let dmg = boss_damage(difficulty, ctx.wave, 12.0, 0.2, 25);
+            let ring = ShockRing::new(enemy.id, &enemy.behavior, enemy.pos, ANVIL_RING_REACH, dmg)
+                .with_speed(ANVIL_RING_SPEED);
+            push_shock_ring(ctx.shock_rings, ring);
+            if phase == 1 {
+                fire_fan(
+                    ctx.projectiles,
+                    enemy.pos,
+                    dir_to,
+                    rage_volley(enemy, 5),
+                    60.0,
+                    230.0,
+                    boss_damage(difficulty, ctx.wave, 5.5, 0.14, 17),
+                    2.55,
+                    "spread",
+                    &enemy.behavior,
+                );
+            } else if phase >= 2 {
+                // Phase III: the lane lands while the ring is still on its way.
+                enemy.ai.sub_timer = lay_slag_lane(enemy, ctx, perception, difficulty);
+                enemy.ai.sub_state = EnemySubState::TrapmasterLane;
+                return;
+            }
+        }
         _ => {}
     }
 
-    let base_cd = 2.15 - (ctx.wave as f32) * 0.01;
+    let tier = phase.clamp(0, 2) as usize;
+    let rest = if enemy.ai.sub_state == EnemySubState::TrapmasterLane && phase >= 1 {
+        TRAPMASTER_PUNISH
+    } else {
+        rage_cooldown(enemy, boss_cd(difficulty, TRAPMASTER_GAP[tier], 0, 0.4, persona))
+    };
     enemy.ai.summon_target_count = 0;
     enemy.ai.sub_state = EnemySubState::None;
     enemy.ai.sub_timer = 0.0;
-    enemy.attack_cd = (rage_cooldown(enemy, boss_cd(difficulty, base_cd, phase, 0.95, persona))
-        - TRAPMASTER_TELEGRAPH)
-        .max(0.18);
+    enemy.attack_cd = rest;
 }
 
 // ============================================================================
@@ -1524,9 +2145,9 @@ fn update_boss_swarmqueen(
     max_enemies: usize,
     non_boss_count: usize,
     egg_sac_count: usize,
+    thunders: &mut Vec<ThunderLine>,
 ) {
     let phase = enemy.ai.phase;
-    let persona = enemy.ai.persona;
     let dvec = perception.player_pos - enemy.pos;
     let dir_to = safe_dir(dvec, Vec2::new(1.0, 0.0));
 
@@ -1556,8 +2177,7 @@ fn update_boss_swarmqueen(
         {
             enemy.vel = Vec2::ZERO;
             enemy.ai.sub_state = EnemySubState::None;
-            let cycle = rage_cooldown(enemy, boss_cd(difficulty, 2.1, phase, 1.0, persona));
-            enemy.attack_cd = (cycle - 0.5).max(0.25);
+            enemy.attack_cd = pace_gap(enemy, difficulty);
         }
         return;
     }
@@ -1586,7 +2206,7 @@ fn update_boss_swarmqueen(
             .count();
         let sac_slots = max_sacs.saturating_sub(egg_sac_count.saturating_add(queued_sacs));
         let live_swarms = non_boss_count.saturating_sub(egg_sac_count);
-        let step_slot = enemy.ai.gun_idx % 3;
+        let step_slot = enemy.ai.gun_idx % 5;
         enemy.ai.gun_idx += 1;
 
         enemy.ai.summon_target_count = 0;
@@ -1629,6 +2249,17 @@ fn update_boss_swarmqueen(
             enemy.ai.charge_dir = safe_dir(dest - enemy.pos, dir_to);
             enemy.ai.sub_state = EnemySubState::QueenSwoopWindup;
             enemy.ai.sub_timer = 0.60;
+        } else if step_slot == 3 {
+            // Silk Snare: sticky strands stay live across the player's path.
+            let warn = phase_value(SILK_WARN, phase);
+            spin_silk(enemy, ctx, perception, difficulty, thunders, warn);
+            enemy.ai.sub_state = EnemySubState::QueenSilkWindup;
+            enemy.ai.sub_timer = warn;
+        } else if step_slot == 4 {
+            // Brood Shriek: rings to dash through.
+            enemy.ai.volley_mode = 0;
+            enemy.ai.sub_state = EnemySubState::QueenShriekWindup;
+            enemy.ai.sub_timer = phase_value(SHRIEK_WINDUP, phase);
         } else {
             let pred = boss_predict_target(enemy, 200.0, 0.45, 0.2, perception, skill, ctx);
             enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
@@ -1748,13 +2379,66 @@ fn update_boss_swarmqueen(
         EnemySubState::QueenVolleyTelegraph => {
             fire_swarmqueen_volley(enemy, ctx, difficulty, phase);
         }
+        EnemySubState::QueenSilkWindup => {
+            if phase >= 2 {
+                // Phase III chains a single shriek over the live strands.
+                enemy.ai.volley_mode = 1;
+                enemy.ai.sub_state = EnemySubState::QueenShriekWindup;
+                enemy.ai.sub_timer = phase_value(SHRIEK_WINDUP, phase);
+                return;
+            }
+        }
+        EnemySubState::QueenShriekWindup => {
+            let chained = enemy.ai.volley_mode == 1;
+            let dmg = boss_damage(difficulty, ctx.wave, 9.0, 0.2, 22);
+            let ring = ShockRing::new(enemy.id, &enemy.behavior, enemy.pos, SHRIEK_REACH, dmg)
+                .with_color([190, 240, 100]);
+            push_shock_ring(ctx.shock_rings, ring.clone());
+            if phase >= 1 && !chained {
+                push_shock_ring(ctx.shock_rings, ring.with_delay(SHRIEK_ECHO_DELAY));
+            }
+            if phase >= 2 && !chained {
+                enemy.ai.charge_dir = dir_to;
+                fire_swarmqueen_volley(enemy, ctx, difficulty, phase);
+            }
+            // Her biggest attack leaves her spent.
+            enemy.ai.sub_state = EnemySubState::None;
+            enemy.attack_cd = rage_cooldown(enemy, phase_value(PACE_PUNISH, phase));
+            return;
+        }
         _ => return,
     }
 
     enemy.ai.summon_target_count = 0;
     enemy.ai.sub_state = EnemySubState::None;
-    let cycle = rage_cooldown(enemy, boss_cd(difficulty, 2.25, phase, 1.05, persona));
-    enemy.attack_cd = (cycle - SWARMQUEEN_TELEGRAPH).max(0.18);
+    enemy.attack_cd = pace_gap(enemy, difficulty);
+}
+
+/// A silk strand from the queen through where the player is heading; phase II adds one each side.
+fn spin_silk(
+    enemy: &Enemy,
+    ctx: &BehaviorContext<'_>,
+    perception: &Perception,
+    difficulty: &str,
+    thunders: &mut Vec<ThunderLine>,
+    warn: f32,
+) {
+    let lead = perception.player_pos + perception.smoothed_vel * warn;
+    let aim = safe_dir(lead - enemy.pos, Vec2::new(1.0, 0.0));
+    let dmg = boss_damage(difficulty, ctx.wave, 10.0, 0.2, 22);
+    let angles: &[f32] = if enemy.ai.phase == 0 {
+        &[0.0]
+    } else {
+        &[0.0, -SILK_FAN_DEG, SILK_FAN_DEG]
+    };
+    for &deg in angles {
+        let end = enemy.pos + aim.rotated_deg(deg) * (ctx.room_radius * 1.6);
+        let color = [175, 240, 110];
+        thunders.push(
+            ThunderLine::new(enemy.pos, end, dmg, SILK_WIDTH, SILK_TTL, warn, color, "enemy")
+                .with_source(&enemy.behavior),
+        );
+    }
 }
 
 fn fire_swarmqueen_volley(
@@ -2674,12 +3358,83 @@ fn spawn_nexus_phalanx_arc(
     }
 }
 
+/// Spoke lanes out of the nexus, one through where the player is heading. From phase II a second
+/// set follows in the middle of the first set's gaps.
+fn burst_arteries(
+    enemy: &Enemy,
+    ctx: &BehaviorContext<'_>,
+    perception: &Perception,
+    difficulty: &str,
+    thunders: &mut Vec<ThunderLine>,
+    warn: f32,
+) {
+    let lead = perception.player_pos + perception.smoothed_vel * warn;
+    let aim = safe_dir(lead - enemy.pos, Vec2::new(1.0, 0.0));
+    let dmg = boss_damage(difficulty, ctx.wave, 9.0, 0.2, 22);
+    let step = 360.0 / ARTERY_SPOKES as f32;
+    let echo = phase_value(ARTERY_ECHO, enemy.ai.phase);
+    for set in 0..if echo > 0.0 { 2 } else { 1 } {
+        for i in 0..ARTERY_SPOKES {
+            let dir = aim.rotated_deg((i as f32 + set as f32 * 0.5) * step);
+            let end = enemy.pos + dir * (ctx.room_radius * 1.6);
+            let line = ThunderLine::new(
+                enemy.pos,
+                end,
+                dmg,
+                ARTERY_WIDTH,
+                0.4,
+                warn + set as f32 * echo,
+                [255, 90, 140],
+                "enemy",
+            )
+            .with_warning_start(set as f32 * warn)
+            .with_source(&enemy.behavior);
+            thunders.push(line);
+        }
+    }
+}
+
+fn push_nexus_meteor(
+    enemy: &Enemy,
+    ctx: &mut BehaviorContext<'_>,
+    pos: Vec2,
+    radius: f32,
+    damage: i32,
+    warn: f32,
+) {
+    ctx.boss_meteors.push(BossMeteor {
+        owner_id: enemy.id,
+        source: enemy.behavior.clone(),
+        pos,
+        radius,
+        damage,
+        warn_total: warn,
+        warn_left: warn,
+        color: [255, 105, 168],
+    });
+}
+
+fn contract_systole(enemy: &Enemy, ctx: &mut BehaviorContext<'_>, difficulty: &str, warn: f32) {
+    let dmg = boss_damage(difficulty, ctx.wave, 11.0, 0.2, 24);
+    for ring in SYSTOLE_RINGS {
+        let count = (TAU * ring / SYSTOLE_SPACING).ceil() as i32;
+        for i in 0..count {
+            let a = i as f32 / count as f32 * TAU;
+            let pos = enemy.pos + Vec2::new(a.cos(), a.sin()) * ring;
+            if arena_inside(pos, ctx.room_radius, ctx.map_type) {
+                push_nexus_meteor(enemy, ctx, pos, SYSTOLE_METEOR_RADIUS, dmg, warn);
+            }
+        }
+    }
+}
+
 fn update_boss_womb_core(
     enemy: &mut Enemy,
     ctx: &mut BehaviorContext<'_>,
     perception: &Perception,
     skill: &AiSkill,
     difficulty: &str,
+    thunders: &mut Vec<ThunderLine>,
 ) {
     let phase = enemy.ai.phase;
     let persona = enemy.ai.persona;
@@ -2699,10 +3454,11 @@ fn update_boss_womb_core(
     } else {
         enemy.pos + perp(dir_to) * 150.0
     };
-    let move_mult = if enemy.ai.sub_state == EnemySubState::NexusPhalanxWindup {
-        0.35
-    } else {
-        0.86
+    let move_mult = match enemy.ai.sub_state {
+        // Rooted while its own heartbeat rings are on the floor.
+        EnemySubState::NexusSystole | EnemySubState::NexusDiastole => 0.0,
+        EnemySubState::NexusPhalanxWindup => 0.35,
+        _ => 0.86,
     };
     boss_move_toward(enemy, orbit_pt, move_mult, ctx);
 
@@ -2711,10 +3467,22 @@ fn update_boss_womb_core(
         if enemy.attack_cd > 0.0 {
             return;
         }
-        let step_slot = enemy.ai.gun_idx % 3;
+        let step_slot = enemy.ai.gun_idx % 5;
         enemy.ai.gun_idx += 1;
 
-        if step_slot == 0 {
+        if step_slot == 3 {
+            // Move 4: Artery Burst (spoke lanes; thread the gaps)
+            let warn = phase_value(ARTERY_WARN, phase);
+            burst_arteries(enemy, ctx, perception, difficulty, thunders, warn);
+            enemy.ai.sub_state = EnemySubState::NexusArteryWindup;
+            enemy.ai.sub_timer = warn + phase_value(ARTERY_ECHO, phase);
+        } else if step_slot == 4 {
+            // Move 5: Systole (get in close or far out before the rings contract)
+            let warn = phase_value(SYSTOLE_WARN, phase);
+            contract_systole(enemy, ctx, difficulty, warn);
+            enemy.ai.sub_state = EnemySubState::NexusSystole;
+            enemy.ai.sub_timer = warn;
+        } else if step_slot == 0 {
             // Move 1: Gimbal Spear Phalanx (Elden Ring-style floating crescent spear cascade!)
             enemy.ai.charge_dir = dir_to;
             enemy.ai.sub_state = EnemySubState::NexusPhalanxWindup;
@@ -2816,8 +3584,7 @@ fn update_boss_womb_core(
                 .any(|s| s.owner_id == enemy.id && !s.launched);
             if enemy.ai.sub_timer <= 0.0 && !still_staged {
                 enemy.ai.sub_state = EnemySubState::None;
-                enemy.attack_cd =
-                    rage_cooldown(enemy, boss_cd(difficulty, 1.35, phase, 0.85, persona));
+                enemy.attack_cd = pace_gap(enemy, difficulty);
             }
         }
         EnemySubState::NexusStakesWindup => {
@@ -2857,8 +3624,7 @@ fn update_boss_womb_core(
                     });
                 }
                 enemy.ai.sub_state = EnemySubState::None;
-                enemy.attack_cd =
-                    rage_cooldown(enemy, boss_cd(difficulty, 1.55, phase, 0.90, persona));
+                enemy.attack_cd = pace_gap(enemy, difficulty);
             }
         }
         EnemySubState::WombPulseTelegraph => {
@@ -2898,9 +3664,41 @@ fn update_boss_womb_core(
                 );
                 enemy.ai.sub_state = EnemySubState::None;
                 enemy.ai.sub_timer = 0.0;
-                // Brief rib-cage open punish window after Heartbeat Nova!
-                enemy.attack_cd =
-                    rage_cooldown(enemy, boss_cd(difficulty, 1.65, phase, 1.0, persona));
+                enemy.attack_cd = pace_gap(enemy, difficulty);
+            }
+        }
+        EnemySubState::NexusArteryWindup => {
+            if enemy.ai.sub_timer <= 0.0 {
+                if phase >= 2 {
+                    // Phase III chains a heartbeat ring behind the spokes.
+                    let dmg = boss_damage(difficulty, ctx.wave, 8.0, 0.2, 22);
+                    let ring = ShockRing::new(enemy.id, &enemy.behavior, enemy.pos, 560.0, dmg)
+                        .with_color([255, 90, 140]);
+                    push_shock_ring(ctx.shock_rings, ring);
+                }
+                enemy.ai.sub_state = EnemySubState::None;
+                enemy.attack_cd = pace_gap(enemy, difficulty);
+            }
+        }
+        EnemySubState::NexusSystole => {
+            if enemy.ai.sub_timer <= 0.0 {
+                let punish = rage_cooldown(enemy, phase_value(PACE_PUNISH, phase));
+                if phase >= 1 {
+                    let warn = phase_value(DIASTOLE_WARN, phase);
+                    let dmg = boss_damage(difficulty, ctx.wave, 11.0, 0.2, 24);
+                    push_nexus_meteor(enemy, ctx, enemy.pos, DIASTOLE_RADIUS, dmg, warn);
+                    enemy.ai.sub_state = EnemySubState::NexusDiastole;
+                    enemy.ai.sub_timer = warn;
+                } else {
+                    enemy.ai.sub_state = EnemySubState::None;
+                    enemy.attack_cd = punish;
+                }
+            }
+        }
+        EnemySubState::NexusDiastole => {
+            if enemy.ai.sub_timer <= 0.0 {
+                enemy.ai.sub_state = EnemySubState::None;
+                enemy.attack_cd = rage_cooldown(enemy, phase_value(PACE_PUNISH, phase));
             }
         }
         _ => {
@@ -2961,7 +3759,8 @@ fn update_boss_eclipse_archon(
             enemy.attack_cd -= ctx.dt;
             if enemy.attack_cd <= 0.0 {
                 enemy.vel = Vec2::ZERO;
-                let move_slot = enemy.ai.gun_idx % 3;
+                // Cycle: lances, totality, nightfall, safe-wedge volleys, corona ring.
+                let move_slot = enemy.ai.gun_idx % 5;
                 enemy.ai.gun_idx += 1;
 
                 if move_slot == 0 {
@@ -2974,6 +3773,10 @@ fn update_boss_eclipse_archon(
                     enemy.ai.charge_dir = toward;
                     enemy.ai.sub_state = EnemySubState::EclipseTotalityWindup;
                     enemy.ai.sub_timer = 0.72;
+                } else if move_slot == 2 {
+                    start_eclipse_chain(enemy, CHAIN_NIGHTFALL, 0.2);
+                } else if move_slot == 4 {
+                    start_eclipse_chain(enemy, CHAIN_CORONA, 0.65);
                 } else {
                     // Move 3: Shifting / Reversing Safe-Wedge Eclipse Volleys
                     enemy.ai.sub_state = EnemySubState::EclipseCharge;
@@ -3043,7 +3846,11 @@ fn update_boss_eclipse_archon(
                 );
                 enemy.ai.move_target = drift_pt;
                 enemy.ai.sub_state = EnemySubState::EclipseEscape;
-                enemy.ai.sub_timer = 0.95;
+                enemy.ai.sub_timer = ECLIPSE_ESCAPE[phase.clamp(0, 2) as usize];
+                // Later phases hunt the player while the lances are still out.
+                if phase >= 1 {
+                    start_eclipse_chain(enemy, CHAIN_SUNFALL, 0.3);
+                }
             }
         }
         EnemySubState::EclipseTotalityWindup => {
@@ -3197,7 +4004,7 @@ fn update_boss_eclipse_archon(
                 enemy.ai.move_target =
                     clamp_entity_to_map(escape, ctx.room_radius, 36.0, ctx.map_type);
                 enemy.ai.sub_state = EnemySubState::EclipseEscape;
-                enemy.ai.sub_timer = 0.58;
+                enemy.ai.sub_timer = ECLIPSE_ESCAPE[phase.clamp(0, 2) as usize];
             }
         }
         EnemySubState::EclipseEscape => {
@@ -3206,13 +4013,34 @@ fn update_boss_eclipse_archon(
             if (enemy.ai.move_target - enemy.pos).length() < 24.0 || enemy.ai.sub_timer <= 0.0 {
                 enemy.vel = Vec2::ZERO;
                 enemy.ai.sub_state = EnemySubState::EclipseOrbit;
-                let base_cd = match phase {
-                    0 => 2.15,
-                    1 => 1.85,
-                    _ => 1.55,
-                };
+                let gap = ECLIPSE_GAP[phase.clamp(0, 2) as usize];
                 enemy.attack_cd =
-                    rage_cooldown(enemy, boss_cd(difficulty, base_cd, phase, 1.05, persona));
+                    rage_cooldown(enemy, boss_cd(difficulty, gap, 0, 0.3, persona));
+            }
+        }
+        EnemySubState::EclipseNightfall | EnemySubState::EclipseCorona => {
+            enemy.vel = Vec2::ZERO;
+            enemy.ai.sub_timer += ctx.dt;
+            let chain = enemy.ai.volley_mode;
+            let parts = eclipse_chain(chain, phase);
+            while let Some(&(at, part)) = parts.get(enemy.ai.burst_left as usize) {
+                if enemy.ai.sub_timer < at {
+                    break;
+                }
+                eclipse_part(enemy, ctx, perception, skill, difficulty, part);
+                enemy.ai.burst_left += 1;
+            }
+            let end = parts.last().map_or(0.0, |p| p.0) + 0.6;
+            if enemy.ai.sub_timer >= end {
+                enemy.ai.sub_state = EnemySubState::EclipseOrbit;
+                enemy.ai.burst_left = 0;
+                enemy.ai.sub_timer = 0.0;
+                let gap = ECLIPSE_GAP[phase.clamp(0, 2) as usize];
+                enemy.attack_cd = if chain == CHAIN_NIGHTFALL {
+                    ECLIPSE_PUNISH
+                } else {
+                    rage_cooldown(enemy, boss_cd(difficulty, gap, 0, 0.3, persona))
+                };
             }
         }
         _ => {}

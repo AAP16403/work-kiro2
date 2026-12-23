@@ -542,13 +542,13 @@ fn arena_camera_roundtrip_and_expanded_bounds() {
 }
 
 #[test]
-fn all_17_powerups_catalog_and_emblems_consistent() {
+fn all_21_powerups_catalog_and_emblems_consistent() {
     use plouto_rs::render::powerup_art::{draw_powerup_emblem, powerup_meta, POWERUP_CATALOG};
     use plouto_rs::render::sdf::SdfBatch;
     use plouto_rs::sim::config::powerup_color;
     use std::collections::HashSet;
 
-    assert_eq!(POWERUP_CATALOG.len(), 17);
+    assert_eq!(POWERUP_CATALOG.len(), 21);
     let mut keys = HashSet::new();
     let mut codes = HashSet::new();
     for m in POWERUP_CATALOG {

@@ -39,7 +39,7 @@ use crate::sim::rpg::{
 use crate::sim::score::ScoreTracker;
 use crate::sim::skins::{get_skin, RunSkin, DEFAULT_SKIN_ID};
 use crate::sim::specials::{AfterburnSystem, ChainSystem, EchoRing, RepulsorSystem, ShardPool};
-use crate::sim::steer::FormationState;
+use crate::sim::squads::SquadState;
 use crate::sim::tactics::SquadTacticState;
 use crate::sim::weapons::get_weapon_for_wave;
 
@@ -346,7 +346,7 @@ pub struct SimState {
     pub echo_rings: Vec<EchoRing>,
     pub swarm_brain: Option<SwarmBrain>,
     pub perception_mem: PerceptionMemory,
-    pub formation: FormationState,
+    pub squads: SquadState,
     pub director: AttackDirectorState,
     pub squad_tactics: SquadTacticState,
     pub arena_event: Option<ArenaEvent>,
@@ -504,7 +504,7 @@ impl SimState {
             echo_rings: Vec::with_capacity(8),
             swarm_brain: None,
             perception_mem: PerceptionMemory::new(max_hp, setup.view_w, setup.view_h),
-            formation: FormationState::new(spawn_pos),
+            squads: SquadState::new(spawn_pos),
             director: AttackDirectorState::default(),
             squad_tactics: SquadTacticState::default(),
             arena_event: None,
@@ -560,7 +560,8 @@ impl SimState {
         id
     }
 
-    pub fn effective_player_damage(&self) -> i32 {
+    /// Base damage after every multiplier except weapon mastery. 10 is a fresh ship.
+    pub fn player_power(&self) -> f32 {
         let cross_dmg = if player_in_cross_surge(
             &self.map_type,
             self.player.pos,
@@ -575,16 +576,25 @@ impl SimState {
             * self.temp_mods.damage
             * self.rules.player_damage_mult
             * cross_dmg;
-        (dmg + 0.5).floor().max(1.0) as i32
+        self.damage_sources()
+            .iter()
+            .fold(dmg, |total, (_, mult)| total * mult)
+            .max(1.0)
+    }
+
+    pub fn effective_player_damage(&self) -> i32 {
+        (self.player_power() + 0.5).floor() as i32
     }
 
     pub fn effective_player_speed(&self) -> f32 {
         let arena_spd = arena_speed_bonus(&self.map_type, self.player.pos, self.room_radius);
-        self.player.speed
+        (self.player.speed
+            * self.power_speed_mult()
             * self.temp_mods.speed
             * self.mutations.move_speed_mult()
             * self.score.overdrive_tier().speed_mult()
-            * arena_spd
+            * arena_spd)
+            .min(crate::sim::power::PLAYER_SPEED_CAP)
             * self.rules.overclock_mult
     }
 
@@ -604,18 +614,23 @@ impl SimState {
             * self.mutations.fire_interval_mult()
             * self.score.overdrive_tier().fire_interval_mult()
             * cross_fire
+            / self.cadence_mult()
             / self.rules.overclock_mult.max(0.1))
         .max(crate::sim::config::FIRE_RATE_MIN)
     }
 
     pub fn effective_crit_chance(&self) -> f32 {
         self.player.crit_chance_bonus
+            + self.core_crit_chance()
             + self.temp_mods.crit_chance
             + self.score.overdrive_tier().crit_chance_bonus()
     }
 
     pub fn effective_crit_mult(&self) -> f32 {
-        self.player.crit_mult_bonus + self.temp_mods.crit_mult + self.mutations.crit_mult_bonus()
+        self.player.crit_mult_bonus
+            + self.core_crit_mult()
+            + self.temp_mods.crit_mult
+            + self.mutations.crit_mult_bonus()
     }
 
     pub fn current_archetype(&self) -> &'static crate::sim::archetypes::ArchetypeDef {
@@ -623,7 +638,10 @@ impl SimState {
     }
 
     pub fn effective_dash_cd_mult(&self) -> f32 {
-        self.dash_cd_mult * self.temp_mods.dash_cd_mult * self.mutations.dash_cd_mult()
+        self.dash_cd_mult
+            * self.temp_mods.dash_cd_mult
+            * self.mutations.dash_cd_mult()
+            * self.core_dash_mult()
     }
 
     /// Weapon crit chance + player/reward bonuses (does not include base weapon crit twice).

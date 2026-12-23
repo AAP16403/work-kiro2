@@ -3,7 +3,7 @@
 use std::f32::consts::{PI, TAU};
 
 use super::canvas::{IconCanvas, BACK_SLATE, CORE_WHITE};
-use crate::render::sdf::SdfBatch;
+use crate::render::sdf::{mix_rgb, SdfBatch};
 
 /// Draws the emblem for a mutation or evolution `key`. Returns false for an unknown key.
 /// `alpha` and `add` are the same batches the card uses; `time` drives the slow spin of the
@@ -39,6 +39,20 @@ pub fn draw_mutation_icon(
         "evo_singularity_lance" => singularity_lance,
         "evo_swarm_carrier" => swarm_carrier,
         "evo_phantom_drive" => phantom_drive,
+        "executioner" => executioner,
+        "slipstream" => slipstream,
+        "cryo_rounds" => cryo_rounds,
+        "stormcaller" => stormcaller,
+        "aegis_weave" => aegis_weave,
+        "scavenger" => scavenger,
+        "evo_absolute_zero" => absolute_zero,
+        "evo_reaper_protocol" => reaper_protocol,
+        "core_power" => core_power,
+        "core_cadence" => core_cadence,
+        "core_precision" => core_precision,
+        "core_hull" => core_hull,
+        "core_thruster" => core_thruster,
+        "core_barrier" => core_barrier,
         _ => return false,
     };
     let mut c = IconCanvas {
@@ -390,4 +404,293 @@ fn phantom_drive(c: &mut IconCanvas<'_>, _t: f32) {
     c.poly_filled_stroked(&ship, Some((CORE_WHITE, 1.0)), Some((col, 0.06, 1.0)));
     c.line(-0.9, -0.55, -0.6, -0.35, 0.05, col, 0.6);
     glow(c, 0.0, 0.0, 0.6, col, 0.25);
+}
+
+// ---------------------------------------------------------------------------
+// Faceted pieces shared by the newer emblems: a dark seat, then one lit facet per edge.
+// ---------------------------------------------------------------------------
+
+/// Light comes from the upper left.
+fn shade(rgb: [u8; 3], nx: f32, ny: f32) -> [u8; 3] {
+    let lit = 0.5 + 0.5 * (ny.atan2(nx) - 2.2).cos();
+    mix_rgb(mix_rgb(rgb, BACK_SLATE, 0.5), mix_rgb(rgb, CORE_WHITE, 0.55), lit)
+}
+
+/// Faceted solid. `pts` must be visible from their average point.
+fn solid(c: &mut IconCanvas<'_>, pts: &[[f32; 2]], rgb: [u8; 3]) {
+    let n = pts.len() as f32;
+    let mid = pts
+        .iter()
+        .fold([0.0, 0.0], |m, p| [m[0] + p[0] / n, m[1] + p[1] / n]);
+    c.polyline(pts, 0.15, true, BACK_SLATE, 1.0);
+    let centre = c.pt(mid[0], mid[1]);
+    for i in 0..pts.len() {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        let tone = shade(
+            rgb,
+            (a[0] + b[0]) * 0.5 - mid[0],
+            (a[1] + b[1]) * 0.5 - mid[1],
+        );
+        let (pa, pb) = (c.pt(a[0], a[1]), c.pt(b[0], b[1]));
+        let col = c.rgba(tone, 1.0, 1.05);
+        c.alpha.triangle(centre, pa, pb, col);
+    }
+}
+
+/// Curved blade between two edges with the same number of points.
+fn blade(c: &mut IconCanvas<'_>, outer: &[[f32; 2]], inner: &[[f32; 2]], rgb: [u8; 3]) {
+    let rim: Vec<[f32; 2]> = outer.iter().chain(inner.iter().rev()).copied().collect();
+    c.polyline(&rim, 0.15, true, BACK_SLATE, 1.0);
+    for i in 0..outer.len() - 1 {
+        let k = i as f32 / (outer.len() - 1) as f32;
+        let tone = mix_rgb(mix_rgb(rgb, CORE_WHITE, 0.45), mix_rgb(rgb, BACK_SLATE, 0.3), k);
+        let q = [
+            c.pt(outer[i][0], outer[i][1]),
+            c.pt(outer[i + 1][0], outer[i + 1][1]),
+            c.pt(inner[i + 1][0], inner[i + 1][1]),
+            c.pt(inner[i][0], inner[i][1]),
+        ];
+        let col = c.rgba(tone, 1.0, 1.05);
+        c.alpha.quad(q[0], q[1], q[2], q[3], col);
+    }
+    // Honed edge.
+    for pair in outer.windows(2) {
+        c.line(pair[0][0], pair[0][1], pair[1][0], pair[1][1], 0.06, CORE_WHITE, 0.95);
+    }
+}
+
+fn hexagon(rad: f32) -> [[f32; 2]; 6] {
+    std::array::from_fn(|i| {
+        let a = PI * 0.5 + i as f32 * TAU / 6.0;
+        [a.cos() * rad, a.sin() * rad]
+    })
+}
+
+/// The socket every core sits in: bevelled hexagon around a dark window.
+fn core_socket(c: &mut IconCanvas<'_>) {
+    let col = tone(c);
+    solid(c, &hexagon(1.04), col);
+    let window: Vec<[f32; 2]> = hexagon(0.80).to_vec();
+    c.poly_filled_stroked(&window, Some((mix_rgb(BACK_SLATE, col, 0.14), 1.0)), None);
+    glow(c, 0.0, 0.0, 0.85, col, 0.35);
+}
+
+fn mirrored(half: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    half.iter()
+        .copied()
+        .chain(half.iter().rev().map(|p| [-p[0], p[1]]))
+        .collect()
+}
+
+fn core_power(c: &mut IconCanvas<'_>, _t: f32) {
+    core_socket(c);
+    let star = [
+        [0.0, 0.72],
+        [0.17, 0.17],
+        [0.60, 0.0],
+        [0.17, -0.17],
+        [0.0, -0.72],
+        [-0.17, -0.17],
+        [-0.60, 0.0],
+        [-0.17, 0.17],
+    ];
+    let rgb = c.core_tint(0.75);
+    solid(c, &star, rgb);
+    c.circle(0.0, 0.0, 0.13, CORE_WHITE, 1.0);
+}
+
+fn core_cadence(c: &mut IconCanvas<'_>, _t: f32) {
+    core_socket(c);
+    for x in [-0.46_f32, 0.08] {
+        c.polyline(&[[x, 0.44], [x + 0.40, 0.0], [x, -0.44]], 0.21, false, CORE_WHITE, 1.0);
+        c.circle(x + 0.40, 0.0, 0.105, CORE_WHITE, 1.0);
+    }
+}
+
+fn core_precision(c: &mut IconCanvas<'_>, _t: f32) {
+    core_socket(c);
+    c.ring(0.0, 0.0, 0.40, 0.13, CORE_WHITE, 1.0);
+    for (x, y) in [(1.0_f32, 0.0_f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        c.line(x * 0.34, y * 0.34, x * 0.68, y * 0.68, 0.15, CORE_WHITE, 1.0);
+    }
+    c.circle(0.0, 0.0, 0.11, CORE_WHITE, 1.0);
+}
+
+fn core_hull(c: &mut IconCanvas<'_>, _t: f32) {
+    core_socket(c);
+    c.rrect(0.0, 0.0, 0.34, 1.08, 0.06, CORE_WHITE, 1.0);
+    c.rrect(0.0, 0.0, 1.08, 0.34, 0.06, CORE_WHITE, 1.0);
+}
+
+fn core_thruster(c: &mut IconCanvas<'_>, _t: f32) {
+    core_socket(c);
+    let rgb = c.core_tint(0.8);
+    solid(
+        c,
+        &[[0.0, 0.68], [0.52, -0.08], [0.0, 0.10], [-0.52, -0.08]],
+        rgb,
+    );
+    c.line(0.0, -0.12, 0.0, -0.64, 0.19, CORE_WHITE, 1.0);
+    c.line(-0.29, -0.24, -0.29, -0.46, 0.13, CORE_WHITE, 0.9);
+    c.line(0.29, -0.24, 0.29, -0.46, 0.13, CORE_WHITE, 0.9);
+}
+
+fn core_barrier(c: &mut IconCanvas<'_>, _t: f32) {
+    core_socket(c);
+    let rgb = c.core_tint(0.7);
+    solid(c, &mirrored(&[[0.0, 0.64], [0.52, 0.46], [0.40, -0.22], [0.0, -0.66]]), rgb);
+    c.line(0.0, 0.36, 0.0, -0.34, 0.12, BACK_SLATE, 0.8);
+}
+
+fn executioner(c: &mut IconCanvas<'_>, _t: f32) {
+    let col = tone(c);
+    // A headsman's axe, leaning into the swing.
+    let lean = |p: [f32; 2]| xf(p, [-0.08, 0.0], 0.55, 1.0);
+    let (top, butt) = (lean([-0.12, 0.90]), lean([-0.12, -1.06]));
+    c.line(top[0], top[1], butt[0], butt[1], 0.30, BACK_SLATE, 1.0);
+    c.line(top[0], top[1], butt[0], butt[1], 0.17, [196, 164, 140], 1.0);
+    let spike = [[-0.18, 0.62], [-0.68, 0.36], [-0.18, 0.12]].map(lean);
+    solid(c, &spike, mix_rgb(col, BACK_SLATE, 0.25));
+    let head = [
+        [-0.20, 0.68],
+        [0.24, 0.66],
+        [0.62, 1.00],
+        [0.90, 0.56],
+        [0.94, 0.10],
+        [0.70, -0.46],
+        [0.30, 0.02],
+        [-0.20, 0.04],
+    ]
+    .map(lean);
+    solid(c, &head, col);
+    let edge = [[0.62, 0.98], [0.89, 0.55], [0.92, 0.10], [0.69, -0.43]].map(lean);
+    c.polyline(&edge, 0.09, false, CORE_WHITE, 1.0);
+    let grip = lean([-0.12, -0.78]);
+    solid(c, &hexagon(0.15).map(|p| [p[0] + grip[0], p[1] + grip[1]]), col);
+    glow(c, 0.45, 0.2, 0.65, col, 0.28);
+}
+
+fn slipstream(c: &mut IconCanvas<'_>, _t: f32) {
+    let col = tone(c);
+    for (y, tail, w) in [(0.52_f32, -0.72_f32, 0.12_f32), (0.0, -1.02, 0.15), (-0.52, -0.72, 0.12)] {
+        let head = 0.10 - y.abs() * 0.5;
+        let streak = [c.pt(tail, y), c.pt(head, y + w), c.pt(head, y - w)];
+        let paint = c.rgba(col, 0.95, 1.1);
+        c.alpha.triangle(streak[0], streak[1], streak[2], paint);
+        glow(c, head - 0.2, y, 0.3, col, 0.3);
+    }
+    let rgb = c.core_tint(0.45);
+    solid(c, &[[1.02, 0.0], [0.02, 0.78], [0.30, 0.0], [0.02, -0.78]], rgb);
+}
+
+fn cryo_rounds(c: &mut IconCanvas<'_>, _t: f32) {
+    let col = tone(c);
+    let tilt = |p: [f32; 2]| xf(p, [0.08, 0.08], -PI * 0.25, 1.0);
+    // Ice slug flying up and to the right, seated in a metal case.
+    let slug = [[0.0, 1.02], [0.33, 0.55], [0.33, -0.08], [-0.33, -0.08], [-0.33, 0.55]].map(tilt);
+    solid(c, &slug, col);
+    let tip = tilt([0.0, 1.0]);
+    let foot = tilt([-0.09, -0.02]);
+    c.line(tip[0], tip[1], foot[0], foot[1], 0.07, CORE_WHITE, 0.9);
+    let case = [[0.34, -0.14], [0.34, -0.72], [-0.34, -0.72], [-0.34, -0.14]].map(tilt);
+    solid(c, &case, mix_rgb(col, BACK_SLATE, 0.45));
+    let rim = [[0.42, -0.72], [0.42, -0.94], [-0.42, -0.94], [-0.42, -0.72]].map(tilt);
+    solid(c, &rim, mix_rgb(col, BACK_SLATE, 0.2));
+    for (at, ang, size) in [([-0.66_f32, 0.34], 0.55_f32, 0.34_f32), ([0.44, -0.66], -2.15, 0.30)] {
+        let shard = [[0.0, 1.0], [0.34, 0.0], [0.0, -0.45], [-0.34, 0.0]]
+            .map(|p| xf(p, at, ang, size));
+        solid(c, &shard, mix_rgb(col, CORE_WHITE, 0.4));
+    }
+    glow(c, 0.45, 0.45, 0.55, col, 0.4);
+}
+
+fn stormcaller(c: &mut IconCanvas<'_>, _t: f32) {
+    let col = tone(c);
+    let cloud = mix_rgb(col, BACK_SLATE, 0.22);
+    let puffs = [(-0.50_f32, 0.40_f32, 0.34_f32), (-0.02, 0.58, 0.44), (0.48, 0.42, 0.36)];
+    for (x, y, r) in puffs {
+        c.circle(x, y, r + 0.08, BACK_SLATE, 1.0);
+    }
+    for (x, y, r) in puffs {
+        c.circle(x, y, r, cloud, 1.0);
+        c.circle(x - r * 0.18, y + r * 0.22, r * 0.62, mix_rgb(col, CORE_WHITE, 0.3), 1.0);
+    }
+    c.rrect(0.0, 0.29, 1.34, 0.34, 0.16, cloud, 1.0);
+    // Bolt: two sharp slabs.
+    let hot = mix_rgb(col, CORE_WHITE, 0.75);
+    let top = [c.pt(0.02, 0.22), c.pt(0.42, 0.22), c.pt(-0.38, -0.38), c.pt(-0.02, -0.26)];
+    let low = [c.pt(-0.08, -0.22), c.pt(0.30, -0.22), c.pt(-0.30, -1.04), c.pt(-0.04, -0.34)];
+    c.polyline(&[[0.22, 0.20], [-0.22, -0.30], [0.10, -0.30], [-0.30, -1.02]], 0.30, false, BACK_SLATE, 0.9);
+    let paint = c.rgba(hot, 1.0, 1.2);
+    c.alpha.quad(top[0], top[1], top[3], top[2], paint);
+    c.alpha.triangle(top[2], top[1], low[1], paint);
+    c.alpha.triangle(low[0], low[1], low[2], paint);
+    glow(c, -0.1, -0.4, 0.6, col, 0.5);
+}
+
+fn aegis_weave(c: &mut IconCanvas<'_>, _t: f32) {
+    let col = tone(c);
+    let shield = mirrored(&[[0.0, 0.98], [0.86, 0.70], [0.70, -0.28], [0.0, -1.0]]);
+    solid(c, &shield, col);
+    let window: Vec<[f32; 2]> = shield.iter().map(|p| [p[0] * 0.70, p[1] * 0.70]).collect();
+    c.poly_filled_stroked(&window, Some((BACK_SLATE, 1.0)), None);
+    // Plaited bands: the ones drawn last pass over.
+    let pale = mix_rgb(col, CORE_WHITE, 0.6);
+    for off in [-0.22_f32, 0.22] {
+        c.line(-0.38 + off, -0.26, 0.20 + off, 0.42, 0.13, col, 1.0);
+    }
+    for off in [-0.22_f32, 0.22] {
+        c.line(0.38 + off, -0.26, -0.20 + off, 0.42, 0.20, BACK_SLATE, 1.0);
+        c.line(0.38 + off, -0.26, -0.20 + off, 0.42, 0.12, pale, 1.0);
+    }
+    glow(c, 0.0, 0.1, 0.6, col, 0.3);
+}
+
+fn scavenger(c: &mut IconCanvas<'_>, _t: f32) {
+    let col = tone(c);
+    c.line(0.0, 1.0, 0.0, 0.68, 0.15, col, 1.0);
+    for side in [-1.0_f32, 1.0] {
+        let jaw = [[0.16 * side, 0.60], [0.74 * side, 0.24], [0.74 * side, -0.26], [0.40 * side, -0.62]];
+        c.polyline(&jaw, 0.26, false, BACK_SLATE, 1.0);
+        for pair in jaw.windows(2) {
+            c.line(pair[0][0], pair[0][1], pair[1][0], pair[1][1], 0.17, mix_rgb(col, CORE_WHITE, 0.15), 1.0);
+        }
+        c.circle(0.74 * side, 0.24, 0.10, CORE_WHITE, 1.0);
+    }
+    solid(c, &hexagon(0.24).map(|p| [p[0], p[1] + 0.58]), col);
+    let loot = mix_rgb(col, CORE_WHITE, 0.55);
+    solid(c, &[[0.0, 0.10], [0.40, -0.34], [0.0, -0.96], [-0.40, -0.34]], loot);
+    glow(c, 0.0, -0.4, 0.55, col, 0.45);
+}
+
+fn absolute_zero(c: &mut IconCanvas<'_>, t: f32) {
+    let col = tone(c);
+    let turn = t * 0.25;
+    let pale = mix_rgb(col, CORE_WHITE, 0.55);
+    for k in 0..6 {
+        let a = PI * 0.5 + turn + k as f32 * TAU / 6.0;
+        let at = |p: [f32; 2]| xf(p, [0.0, 0.0], a, 1.0);
+        let arm = [[0.20, 0.10], [0.76, 0.08], [1.04, 0.0], [0.76, -0.08], [0.20, -0.10]].map(at);
+        solid(c, &arm, pale);
+        for side in [-1.0_f32, 1.0] {
+            let (from, to) = (at([0.52, 0.0]), at([0.76, 0.27 * side]));
+            c.line(from[0], from[1], to[0], to[1], 0.11, pale, 1.0);
+        }
+    }
+    solid(c, &hexagon(0.36), col);
+    c.circle(0.0, 0.0, 0.12, CORE_WHITE, 1.0);
+    glow(c, 0.0, 0.0, 0.95, col, 0.4);
+}
+
+fn reaper_protocol(c: &mut IconCanvas<'_>, _t: f32) {
+    let col = tone(c);
+    c.line(0.30, 0.74, 0.62, -0.98, 0.23, BACK_SLATE, 1.0);
+    c.line(0.30, 0.74, 0.62, -0.96, 0.12, [188, 176, 190], 1.0);
+    c.line(0.50, -0.14, 0.14, -0.30, 0.12, [188, 176, 190], 1.0);
+    let outer = [[0.40, 0.92], [0.02, 1.02], [-0.40, 0.86], [-0.74, 0.54], [-0.92, 0.10], [-0.94, -0.36]];
+    let inner = [[0.36, 0.52], [0.04, 0.58], [-0.28, 0.48], [-0.56, 0.24], [-0.76, -0.04], [-0.94, -0.36]];
+    blade(c, &outer, &inner, col);
+    solid(c, &hexagon(0.26).map(|p| [p[0] + 0.34, p[1] + 0.70]), col);
+    c.circle(0.34, 0.70, 0.10, CORE_WHITE, 1.0);
+    glow(c, 0.34, 0.70, 0.42, col, 0.8);
 }

@@ -143,7 +143,10 @@ pub fn update_signature(
             }
             // Never interrupt a committed attack; the signature waits for the next free frame.
             let due = enemy.ai.signature_cd <= 0.0
-                && enemy.ai.sub_state == EnemySubState::None
+                && matches!(
+                    enemy.ai.sub_state,
+                    EnemySubState::None | EnemySubState::EclipseOrbit
+                )
                 && beat_count(&enemy.behavior) > 0;
             if enemy.ai.phase < 1 || !due {
                 return false;

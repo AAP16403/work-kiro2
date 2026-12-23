@@ -6,11 +6,14 @@ use crate::sim::config::{
 use crate::sim::drone::DRONE_DURATION;
 use crate::sim::math::{round_countdown, Vec2};
 use crate::sim::player::Player;
+use crate::sim::power::{
+    stacked_until, AEGIS_SECONDS, DATACORE_LEVEL_FRAC, MASTERY_MAX, SURGE_MAX_TIER, SURGE_SECONDS,
+};
 use crate::sim::rng::SimRng;
 use crate::sim::specials::{ChainSystem, RepulsorSystem};
 use crate::sim::weapons::{
     get_weapon, try_get_weapon, weapon_drop_key, weapon_min_cooldown, weapon_pickup_seconds,
-    Weapon, PLAYER_FIRE_RATE_EFFECTIVE_FLOOR,
+    Weapon,
 };
 
 #[derive(Debug, Clone)]
@@ -56,7 +59,10 @@ pub enum PickupDuration {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickupStackPolicy {
     ImmediateOrConvert,
-    RefreshDuration,
+    /// Adds the full duration again, up to twice the base time.
+    ExtendDuration,
+    /// Like `ExtendDuration`, and raises the surge tier.
+    RaiseTier,
     ReplaceTemporary,
     AddCharge,
 }
@@ -89,26 +95,26 @@ pub const POWERUP_DEFINITIONS: &[PowerupDefinition] = &[
     PowerupDefinition {
         key: "damage",
         rare: false,
-        duration: PickupDuration::None,
-        stack_policy: PickupStackPolicy::ImmediateOrConvert,
+        duration: PickupDuration::Fixed(SURGE_SECONDS),
+        stack_policy: PickupStackPolicy::RaiseTier,
     },
     PowerupDefinition {
         key: "speed",
         rare: false,
-        duration: PickupDuration::None,
-        stack_policy: PickupStackPolicy::ImmediateOrConvert,
+        duration: PickupDuration::Fixed(SURGE_SECONDS),
+        stack_policy: PickupStackPolicy::RaiseTier,
     },
     PowerupDefinition {
         key: "firerate",
         rare: false,
-        duration: PickupDuration::None,
-        stack_policy: PickupStackPolicy::ImmediateOrConvert,
+        duration: PickupDuration::Fixed(SURGE_SECONDS),
+        stack_policy: PickupStackPolicy::RaiseTier,
     },
     PowerupDefinition {
         key: "boost",
         rare: false,
         duration: PickupDuration::Fixed(BOOST_OVERDRIVE_SECONDS),
-        stack_policy: PickupStackPolicy::RefreshDuration,
+        stack_policy: PickupStackPolicy::ExtendDuration,
     },
     PowerupDefinition {
         key: "weapon",
@@ -120,31 +126,31 @@ pub const POWERUP_DEFINITIONS: &[PowerupDefinition] = &[
         key: "drone",
         rare: true,
         duration: PickupDuration::Fixed(DRONE_DURATION),
-        stack_policy: PickupStackPolicy::RefreshDuration,
+        stack_policy: PickupStackPolicy::ExtendDuration,
     },
     PowerupDefinition {
         key: "magnet",
         rare: false,
         duration: PickupDuration::Fixed(MAGNET_DURATION),
-        stack_policy: PickupStackPolicy::RefreshDuration,
+        stack_policy: PickupStackPolicy::ExtendDuration,
     },
     PowerupDefinition {
         key: "ricochet",
         rare: false,
         duration: PickupDuration::Fixed(RICOCHET_DURATION),
-        stack_policy: PickupStackPolicy::RefreshDuration,
+        stack_policy: PickupStackPolicy::ExtendDuration,
     },
     PowerupDefinition {
         key: "homing",
         rare: true,
         duration: PickupDuration::Fixed(HOMING_DURATION),
-        stack_policy: PickupStackPolicy::RefreshDuration,
+        stack_policy: PickupStackPolicy::ExtendDuration,
     },
     PowerupDefinition {
         key: "chain",
         rare: true,
         duration: PickupDuration::Fixed(CHAIN_DURATION),
-        stack_policy: PickupStackPolicy::RefreshDuration,
+        stack_policy: PickupStackPolicy::ExtendDuration,
     },
     PowerupDefinition {
         key: "repulsor",
@@ -156,25 +162,49 @@ pub const POWERUP_DEFINITIONS: &[PowerupDefinition] = &[
         key: "laser",
         rare: true,
         duration: PickupDuration::Fixed(LASER_PICKUP_SECONDS),
-        stack_policy: PickupStackPolicy::RefreshDuration,
+        stack_policy: PickupStackPolicy::ExtendDuration,
     },
     PowerupDefinition {
         key: "vortex",
         rare: true,
         duration: PickupDuration::Fixed(VORTEX_PICKUP_SECONDS),
-        stack_policy: PickupStackPolicy::RefreshDuration,
+        stack_policy: PickupStackPolicy::ExtendDuration,
     },
     PowerupDefinition {
         key: "time_slow",
         rare: true,
         duration: PickupDuration::Fixed(TIME_SLOW_DURATION),
-        stack_policy: PickupStackPolicy::RefreshDuration,
+        stack_policy: PickupStackPolicy::ExtendDuration,
     },
     PowerupDefinition {
         key: "ultra",
         rare: true,
         duration: PickupDuration::None,
         stack_policy: PickupStackPolicy::AddCharge,
+    },
+    PowerupDefinition {
+        key: "nova",
+        rare: true,
+        duration: PickupDuration::None,
+        stack_policy: PickupStackPolicy::ImmediateOrConvert,
+    },
+    PowerupDefinition {
+        key: "aegis",
+        rare: true,
+        duration: PickupDuration::Fixed(AEGIS_SECONDS),
+        stack_policy: PickupStackPolicy::ExtendDuration,
+    },
+    PowerupDefinition {
+        key: "datacore",
+        rare: true,
+        duration: PickupDuration::None,
+        stack_policy: PickupStackPolicy::ImmediateOrConvert,
+    },
+    PowerupDefinition {
+        key: "apex",
+        rare: true,
+        duration: PickupDuration::Fixed(SURGE_SECONDS),
+        stack_policy: PickupStackPolicy::RaiseTier,
     },
 ];
 
@@ -200,7 +230,7 @@ pub struct TimedPowerupState {
 }
 
 pub fn timed_powerup_states(player: &Player) -> Vec<TimedPowerupState> {
-    let mut states = Vec::with_capacity(9);
+    let mut states = Vec::with_capacity(13);
     for (kind, until) in [
         ("laser", player.laser_until),
         ("vortex", player.vortex_until),
@@ -210,6 +240,10 @@ pub fn timed_powerup_states(player: &Player) -> Vec<TimedPowerupState> {
         ("time_slow", player.time_slow_until),
         ("magnet", player.magnet_until),
         ("boost", player.infinite_boost_until),
+        ("aegis", player.aegis_until),
+        ("damage", player.surge_damage.until),
+        ("firerate", player.surge_fire.until),
+        ("speed", player.surge_speed.until),
     ] {
         if let Some(duration) = powerup_duration_seconds(kind, None) {
             states.push(TimedPowerupState {
@@ -236,6 +270,10 @@ pub struct PickupOutcome {
     pub sound: PickupSound,
     pub extra_cue: Option<&'static str>,
     pub repulsor_fired: bool,
+    /// The step clears hostile shots and blasts nearby enemies.
+    pub nova_fired: bool,
+    /// Share of the next level granted as XP.
+    pub xp_level_frac: f32,
     pub popup_text: Option<String>,
 }
 
@@ -306,9 +344,13 @@ fn preserve_weapon_reload(player: &mut Player, weapon: &Weapon) {
 pub fn powerup_popup_name(kind: &str, weapon_name: Option<&str>) -> String {
     match kind {
         "heal" => "HEAL".to_string(),
-        "damage" => "DAMAGE UP".to_string(),
-        "speed" => "SPEED UP".to_string(),
-        "firerate" => "FIRE RATE UP".to_string(),
+        "damage" => "DAMAGE SURGE".to_string(),
+        "speed" => "SPEED SURGE".to_string(),
+        "firerate" => "FIRE SURGE".to_string(),
+        "nova" => "NOVA BOMB".to_string(),
+        "aegis" => "PHASE WARD".to_string(),
+        "datacore" => "DATA CORE".to_string(),
+        "apex" => "APEX CORE".to_string(),
         "shield" => "SHIELD".to_string(),
         "laser" => "LASER".to_string(),
         "vortex" => "VORTEX".to_string(),
@@ -326,6 +368,10 @@ pub fn powerup_popup_name(kind: &str, weapon_name: Option<&str>) -> String {
             .unwrap_or_else(|| "WEAPON".to_string()),
         other => other.to_ascii_uppercase(),
     }
+}
+
+fn surge_label(name: &str, tier: u8) -> String {
+    format!("{name} {}", ["I", "I", "II", "III"][tier.min(3) as usize])
 }
 
 pub fn apply_powerup(
@@ -347,34 +393,51 @@ pub fn apply_powerup(
     let mut weapon_label: Option<String> = None;
     let mut popup_override: Option<String> = None;
 
+    let mut nova_fired = false;
+    let mut xp_level_frac = 0.0;
+    let time_mult = player.powerup_time_mult.max(0.1);
+    let seconds = |kind: &str| powerup_duration_seconds(kind, None).unwrap_or(0.0) * time_mult;
+
     match pu.kind.as_str() {
         "heal" => {
-            let hp = (player.hp + 25).min(player.max_hp);
+            let hp = (player.hp + 25 + player.max_hp / 20).min(player.max_hp);
             if hp > player.hp {
                 player.hp = hp;
             } else if player.shield < SHIELD_MAX {
                 player.shield = (player.shield + 15).min(SHIELD_MAX);
                 popup_override = Some("SHIELD UP".to_string());
             } else {
-                player.damage += 1;
-                popup_override = Some("DAMAGE UP".to_string());
+                let tier = player.surge_damage.collect(time, seconds("damage"));
+                popup_override = Some(surge_label("DAMAGE SURGE", tier));
             }
         }
         "damage" => {
-            player.damage += 3;
+            let tier = player.surge_damage.collect(time, seconds("damage"));
+            popup_override = Some(surge_label("DAMAGE SURGE", tier));
         }
         "speed" => {
-            player.speed += 15.0;
+            let tier = player.surge_speed.collect(time, seconds("speed"));
+            popup_override = Some(surge_label("SPEED SURGE", tier));
         }
         "firerate" => {
-            let next_rate = (player.fire_rate - 0.04).max(PLAYER_FIRE_RATE_EFFECTIVE_FLOOR);
-            if next_rate < player.fire_rate {
-                player.fire_rate = next_rate;
-            } else {
-                player.damage += 1;
-                popup_override = Some("DAMAGE UP".to_string());
+            let tier = player.surge_fire.collect(time, seconds("firerate"));
+            popup_override = Some(surge_label("FIRE SURGE", tier));
+        }
+        "apex" => {
+            for surge in [
+                &mut player.surge_damage,
+                &mut player.surge_fire,
+                &mut player.surge_speed,
+            ] {
+                surge.collect(time, SURGE_SECONDS * time_mult);
+                surge.tier = SURGE_MAX_TIER;
             }
         }
+        "aegis" => {
+            player.aegis_until = stacked_until(player.aegis_until, time, seconds("aegis"));
+        }
+        "nova" => nova_fired = true,
+        "datacore" => xp_level_frac = DATACORE_LEVEL_FRAC,
         "shield" => {
             if player.shield < SHIELD_MAX {
                 player.shield = (player.shield + 35).min(SHIELD_MAX);
@@ -382,18 +445,18 @@ pub fn apply_powerup(
                 player.hp = (player.hp + 10).min(player.max_hp);
                 popup_override = Some("HULL RESTORED".to_string());
             } else {
-                player.damage += 1;
-                popup_override = Some("DAMAGE UP".to_string());
+                let tier = player.surge_damage.collect(time, seconds("damage"));
+                popup_override = Some(surge_label("DAMAGE SURGE", tier));
             }
         }
         "laser" => {
-            player.laser_until = time + powerup_duration_seconds("laser", None).unwrap_or(0.0);
+            player.laser_until = stacked_until(player.laser_until, time, seconds("laser"));
         }
         "vortex" => {
-            player.vortex_until = time + powerup_duration_seconds("vortex", None).unwrap_or(0.0);
+            player.vortex_until = stacked_until(player.vortex_until, time, seconds("vortex"));
         }
         "drone" => {
-            player.drone_until = time + powerup_duration_seconds("drone", None).unwrap_or(0.0);
+            player.drone_until = stacked_until(player.drone_until, time, seconds("drone"));
         }
         "ultra" => {
             if player.ultra_charges < player.ultra_max_charges {
@@ -402,34 +465,34 @@ pub fn apply_powerup(
                 player.shield = (player.shield + 25).min(SHIELD_MAX);
                 popup_override = Some("OVERCHARGE SHIELD".to_string());
             } else {
-                player.damage += 1;
-                popup_override = Some("DAMAGE UP".to_string());
+                let tier = player.surge_damage.collect(time, seconds("damage"));
+                popup_override = Some(surge_label("DAMAGE SURGE", tier));
             }
         }
         "boost" => {
             player.boost_energy = player.boost_max_energy;
             player.infinite_boost_until =
-                time + powerup_duration_seconds("boost", None).unwrap_or(0.0);
+                stacked_until(player.infinite_boost_until, time, seconds("boost"));
             player.shield = (player.shield + 20).min(SHIELD_MAX);
         }
         "ricochet" => {
-            player.ricochet_until =
-                time + powerup_duration_seconds("ricochet", None).unwrap_or(0.0);
+            player.ricochet_until = stacked_until(player.ricochet_until, time, seconds("ricochet"));
         }
         "homing" => {
-            player.homing_until = time + powerup_duration_seconds("homing", None).unwrap_or(0.0);
+            player.homing_until = stacked_until(player.homing_until, time, seconds("homing"));
         }
         "time_slow" => {
             player.time_slow_until =
-                time + powerup_duration_seconds("time_slow", None).unwrap_or(0.0);
+                stacked_until(player.time_slow_until, time, seconds("time_slow"));
             extra_cue = Some("time_slow_on");
         }
         "magnet" => {
-            player.magnet_until = time + powerup_duration_seconds("magnet", None).unwrap_or(0.0);
+            player.magnet_until = stacked_until(player.magnet_until, time, seconds("magnet"));
             extra_cue = Some("magnet");
         }
         "chain" => {
-            chain.activate(time, powerup_duration_seconds("chain", None).unwrap_or(0.0));
+            let until = stacked_until(chain.until, time, seconds("chain"));
+            chain.activate(time, until - time);
         }
         "repulsor" => {
             repulsor_fired = repulsor.on_pickup(time);
@@ -440,12 +503,24 @@ pub fn apply_powerup(
                 .as_deref()
                 .and_then(try_get_weapon)
                 .unwrap_or_else(|| get_weapon(weapon_drop_key(wave, rng)));
+            let same = player.weapon_base.is_some() && player.current_weapon.key == candidate.key;
             if player.weapon_base.is_none() {
                 player.weapon_base = Some(player.current_weapon.clone());
             }
             preserve_weapon_reload(player, &candidate);
-            weapon_label = Some(candidate.name.clone());
-            player.weapon_until = time + weapon_pickup_seconds(&candidate);
+            let mark = player
+                .weapon_mastery
+                .entry(candidate.key.clone())
+                .and_modify(|m| *m = (*m + 1).min(MASTERY_MAX))
+                .or_insert(1);
+            weapon_label = Some(if *mark > 1 {
+                format!("{} MK {mark}", candidate.name)
+            } else {
+                candidate.name.clone()
+            });
+            let base = weapon_pickup_seconds(&candidate) * time_mult;
+            let running = if same { player.weapon_until } else { 0.0 };
+            player.weapon_until = stacked_until(running, time, base);
             player.current_weapon = candidate;
         }
         _ => {}
@@ -455,6 +530,8 @@ pub fn apply_powerup(
         sound,
         extra_cue,
         repulsor_fired,
+        nova_fired,
+        xp_level_frac,
         popup_text: Some(
             popup_override.unwrap_or_else(|| powerup_popup_name(&pu.kind, weapon_label.as_deref())),
         ),
@@ -527,9 +604,6 @@ mod tests {
             let mut player = Player::default_at_origin();
             player.hp = 50;
             player.boost_energy = 0.0;
-            let old_damage = player.damage;
-            let old_speed = player.speed;
-            let old_fire_rate = player.fire_rate;
             let mut chain = ChainSystem::new();
             let mut repulsor = RepulsorSystem::new();
             let mut rng = SimRng::new(7);
@@ -551,9 +625,13 @@ mod tests {
 
             let changed = match kind {
                 "heal" => player.hp > 50,
-                "damage" => player.damage > old_damage,
-                "speed" => player.speed > old_speed,
-                "firerate" => player.fire_rate < old_fire_rate,
+                "damage" => player.surge_damage.tier_at(10.0) == 1,
+                "speed" => player.surge_speed.tier_at(10.0) == 1,
+                "firerate" => player.surge_fire.tier_at(10.0) == 1,
+                "nova" => outcome.nova_fired,
+                "aegis" => player.aegis_until > 10.0,
+                "datacore" => outcome.xp_level_frac > 0.0,
+                "apex" => player.surge_damage.tier_at(10.0) == 3 && player.surge_speed.tier_at(10.0) == 3,
                 "shield" => player.shield > 0,
                 "laser" => player.laser_until > 10.0,
                 "vortex" => player.vortex_until > 10.0,
@@ -584,7 +662,6 @@ mod tests {
     fn capped_pickups_convert_into_a_different_benefit() {
         let mut player = Player::default_at_origin();
         player.shield = SHIELD_MAX;
-        let old_damage = player.damage;
         let mut chain = ChainSystem::new();
         let mut repulsor = RepulsorSystem::new();
         let mut rng = SimRng::new(9);
@@ -599,21 +676,8 @@ mod tests {
             &mut repulsor,
             &mut rng,
         );
-        assert_eq!(player.damage, old_damage + 1);
-        assert_eq!(outcome.popup_text.as_deref(), Some("DAMAGE UP"));
-
-        player.fire_rate = 0.16;
-        let capped_rate = PowerUp::new(Vec2::ZERO, "firerate", None);
-        apply_powerup(
-            &mut player,
-            &capped_rate,
-            2.0,
-            1,
-            &mut chain,
-            &mut repulsor,
-            &mut rng,
-        );
-        assert_eq!(player.damage, old_damage + 2);
+        assert_eq!(player.surge_damage.tier_at(1.0), 1);
+        assert_eq!(outcome.popup_text.as_deref(), Some("DAMAGE SURGE I"));
 
         player.hp = player.max_hp - 10;
         let capped_shield = PowerUp::new(Vec2::ZERO, "shield", None);

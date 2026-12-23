@@ -1345,7 +1345,7 @@ fn repeatable_run_upgrades_track_their_stacks_and_temp_rewards_validate_keys() {
         "perm_damage",
         &mut dash_cd_mult,
     ));
-    assert_eq!(player.damage, base_damage + 2);
+    assert_eq!(player.damage, base_damage + 4);
     assert_eq!(
         run_rewards,
         vec!["perm_damage".to_string(), "perm_damage".to_string()]
@@ -1423,7 +1423,7 @@ fn every_temporary_and_permanent_boss_reward_changes_the_expected_run_state() {
             "{key} should apply"
         );
     }
-    assert_eq!(player.damage, base_damage + 1);
+    assert_eq!(player.damage, base_damage + 2);
     assert_near(player.speed, base_speed + 12.0, 1e-5);
     assert_eq!((player.max_hp, player.hp), (115, 105));
     assert_near(player.fire_rate, base_fire * 0.93, 1e-5);

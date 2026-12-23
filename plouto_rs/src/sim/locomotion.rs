@@ -6,6 +6,7 @@ use crate::sim::ai_skill::AiSkill;
 use crate::sim::config::{CROSS_ARM_RATIO, MAP_CROSS, MAP_DONUT, PARALLEL_MIN_ENEMIES};
 use crate::sim::enemy::{Enemy, EnemyRole, EnemySubState};
 use crate::sim::math::{clamp_entity_to_map, donut_pit_radius, perp, Vec2};
+use crate::sim::squads::{travel_velocity, Post};
 use crate::sim::steer::safe_dir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -412,6 +413,7 @@ struct EnemyLocomotionSnap {
     spawn_index: i64,
     role: EnemyRole,
     active: bool,
+    travel_side: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -421,6 +423,35 @@ struct IntegratedStep {
     vel: Vec2,
     accel_vec: Vec2,
     pos: Vec2,
+    travel_side: f32,
+}
+
+/// Eases the velocity towards `desired`. Heavy enemies take longer to change their mind.
+fn ease_towards(
+    s: &EnemyLocomotionSnap,
+    kin: &Kinematics,
+    desired: Vec2,
+    watch: Vec2,
+    travel_side: f32,
+    dt: f32,
+) -> IntegratedStep {
+    let ease = 1.0 - (-dt / (0.13 + 0.06 * kin.mass)).exp();
+    let mut change = (desired - s.vel) * ease;
+    let limit = kin.accel * dt;
+    if change.length() > limit {
+        change = change.normalized() * limit;
+    }
+    let vel = s.vel + change;
+    // Look where it is going; when it is nearly still, watch the player.
+    let look = if vel.length() > s.speed * 0.35 { vel } else { watch };
+    IntegratedStep {
+        idx: s.idx,
+        heading: rotate_dir_towards(s.heading, look, kin.turn_rate_rad_s * dt),
+        vel,
+        accel_vec: change * (1.0 / dt),
+        pos: s.pos + vel * dt,
+        travel_side,
+    }
 }
 
 /// Single-integrator locomotion pass combining `MoveIntent`, Formation v2 targets,
@@ -429,7 +460,7 @@ struct IntegratedStep {
 pub fn integrate_batch(
     enemies: &mut [Enemy],
     intents: &[Option<MoveIntent>],
-    form_targets: &[Option<(Vec2, &'static str)>],
+    posts: &[Option<Post>],
     skill: &AiSkill,
     room_radius: f32,
     map_type: &str,
@@ -463,6 +494,7 @@ pub fn integrate_batch(
             spawn_index: e.spawn_index,
             role: e.role,
             active,
+            travel_side: e.ai.travel_side,
         });
     }
 
@@ -489,12 +521,21 @@ pub fn integrate_batch(
                 s.vel * ((vlen - decel_step) / vlen)
             };
             let accel_vec = (new_vel - s.vel) / dt;
+            // While holding to aim, turn to face the player.
+            let heading = match posts.get(i).and_then(|v| *v) {
+                Some(post) => {
+                    let look = safe_dir(post.anchor - s.pos, s.heading);
+                    rotate_dir_towards(s.heading, look, kin.turn_rate_rad_s * dt)
+                }
+                None => s.heading,
+            };
             return Some(IntegratedStep {
                 idx: s.idx,
-                heading: s.heading,
+                heading,
                 vel: new_vel,
                 accel_vec,
                 pos: s.pos + new_vel * dt,
+                travel_side: 0.0,
             });
         }
 
@@ -562,8 +603,32 @@ pub fn integrate_batch(
             }
         }
 
-        let form_target = form_targets.get(i).and_then(|v| *v).map(|(p, _)| p);
+        let post = posts.get(i).and_then(|v| *v);
+        let form_target = post.map(|p| p.pos);
         let pad = s.radius + 6.0;
+
+        // Travel to a squad post: the whole velocity is planned and then eased, so paths curve and
+        // speed never jumps. Attacks, dodges and escorts use the heading-based rules below.
+        if let (Some(post), IntentKind::RoleMove, None) = (post, intent.kind, intent.arrive_target) {
+            let mut side = s.travel_side;
+            let mut desired = travel_velocity(s.pos, &post, s.speed, &mut side);
+            let way = route_point(s.pos, post.pos, map_type, room_radius, pad, s.spawn_index);
+            if (way - post.pos).length_squared() > 1.0 {
+                // The Donut pit or a Cross corner is in between: follow the route around it.
+                desired = safe_dir(way - s.pos, s.heading) * (s.speed * 1.4);
+            }
+            // Never quite still: a slow sway keeps waiting enemies alive.
+            let sway = (s.t * (0.9 + kin.weave_freq * 0.2) + s.seed).sin();
+            let to_player = safe_dir(post.anchor - s.pos, s.heading);
+            desired += perp(to_player) * (sway * kin.weave_amp * skill.weave_mult * s.speed * 1.3);
+            desired += avoid_steer * (s.speed * 1.1);
+            // Slide along walls instead of pushing into them.
+            let ahead = s.pos + desired * 0.3;
+            let inside = clamp_entity_to_map(ahead, room_radius, pad, map_type);
+            desired += (inside - ahead) * (1.0 / 0.3);
+
+            return Some(ease_towards(&s, &kin, desired, to_player, side, dt));
+        }
 
         let (raw_dir, turn_mult, accel_mult, speed_scale) = match intent.kind {
             IntentKind::Committed => {
@@ -634,8 +699,18 @@ pub fn integrate_batch(
             IntentKind::Hold => unreachable!(),
         };
 
+        if intent.kind == IntentKind::RoleMove {
+            let desired = raw_dir * (s.speed * intent.speed_mult * speed_scale);
+            return Some(ease_towards(&s, &kin, desired, raw_dir, 0.0, dt));
+        }
+
         let max_turn = kin.turn_rate_rad_s * turn_mult * dt;
-        let new_heading = rotate_dir_towards(s.heading, raw_dir, max_turn);
+        let new_heading = if intent.kind == IntentKind::Committed && s.vel.length() < 30.0 {
+            // An attack leaves its windup along its warning line, whatever it was facing.
+            raw_dir
+        } else {
+            rotate_dir_towards(s.heading, raw_dir, max_turn)
+        };
         let max_speed = s.speed * kin.max_speed_mult.max(intent.speed_mult);
         let desired_speed = (s.speed * intent.speed_mult * speed_scale).min(max_speed);
         let desired_vel = new_heading * desired_speed;
@@ -665,6 +740,7 @@ pub fn integrate_batch(
             vel: new_vel,
             accel_vec,
             pos: s.pos + new_vel * dt,
+            travel_side: 0.0,
         })
     };
 
@@ -679,6 +755,7 @@ pub fn integrate_batch(
         e.ai.heading = step.heading;
         e.vel = step.vel;
         e.ai.accel_vec = step.accel_vec;
+        e.ai.travel_side = step.travel_side;
         e.pos = step.pos;
     }
 }

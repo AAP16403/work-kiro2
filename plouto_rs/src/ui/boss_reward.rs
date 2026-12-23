@@ -6,8 +6,10 @@ use crate::render::icons::{draw_icon, IconId};
 use crate::render::sdf::{linear_rgba_f, mix_rgb, SdfBatch};
 use crate::render::text::{AlignX, AlignY, FontId, FontPack, TextBatch};
 use crate::sim::mutations::{
-    mutation_def, MutationOffer, MutationState, EVOLUTIONS, MUTATION_MAX_STACKS, SYNERGY_THRESHOLD,
+    level_effect, max_stacks, mutation_def, MutationOffer, MutationState, Rarity, EVOLUTIONS,
+    SYNERGY_THRESHOLD,
 };
+use crate::sim::power::{is_milestone, LEVEL_DAMAGE, LEVEL_HULL};
 use crate::sim::rpg::{
     category_color, reward_category, ActiveTempReward, PermRewardDef, TempRewardDef,
 };
@@ -58,7 +60,7 @@ pub enum BossRewardAction {
     },
 }
 
-/// Extras for a mutation draft card: level pips, evolution frame, synergy badge and hint line.
+/// Extras for a mutation draft card: rarity, level pips, evolution frame, synergy badge and hint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MutationCardMeta {
     evolution: bool,
@@ -66,6 +68,12 @@ struct MutationCardMeta {
     max: u8,
     synergy: bool,
     hint: Option<String>,
+    rarity: Rarity,
+    /// Levels this card adds, after the cap.
+    gain: u8,
+    /// Effect at the current level (empty when new) and at the resulting level.
+    now: String,
+    next: String,
 }
 
 pub struct BossRewardScreen {
@@ -213,7 +221,7 @@ impl BossRewardScreen {
         self.perm_cards.clear();
         self.mutation_cards.clear();
         self.mutation_meta.clear();
-        for m in &offer.options {
+        for (index, m) in offer.options.iter().enumerate() {
             let cur = owned.stacks_of(m.key);
             let evo = EVOLUTIONS.iter().find(|e| e.def.key == m.key);
             let tag = if evo.is_some() {
@@ -244,16 +252,20 @@ impl BossRewardScreen {
                             .map(|e| format!("Evolves with {}", title_of(e.base)))
                     }),
             };
+            let rarity = offer.rarities.get(index).copied().unwrap_or_default();
+            let max = max_stacks(m.key);
+            let gain = rarity.levels().min(max.saturating_sub(cur)).max(1);
+            let resulting = (cur + gain).min(max);
             self.mutation_meta.push(MutationCardMeta {
                 evolution: evo.is_some(),
                 owned: cur,
-                max: if evo.is_some() {
-                    1
-                } else {
-                    MUTATION_MAX_STACKS
-                },
+                max,
                 synergy,
                 hint,
+                rarity,
+                gain,
+                now: level_effect(m.key, cur),
+                next: level_effect(m.key, resulting),
             });
             self.mutation_cards.push(RewardCardEntry {
                 key: m.key,
@@ -492,10 +504,19 @@ impl BossRewardScreen {
             paint(victory_color, 1.0),
         );
 
+        let milestone = is_mutation && self.draft_level.is_some_and(is_milestone);
+        // Short screens pull the headings closer together.
+        let lift = |full: f32, short: f32| if layout.short { short } else { full } * s;
         let caption = if is_mutation {
             self.draft_level.map_or_else(
                 || "LEVEL UP".to_string(),
-                |lv| format!("LEVEL UP  /  LV {lv:02}"),
+                |lv| {
+                    if milestone {
+                        format!("MILESTONE  /  LV {lv:02}  /  ALL CARDS RARE OR BETTER")
+                    } else {
+                        format!("LEVEL UP  /  LV {lv:02}")
+                    }
+                },
             )
         } else {
             self.cleared_wave.map_or_else(
@@ -506,12 +527,16 @@ impl BossRewardScreen {
         ui_text.draw(
             caption,
             FontId::Bold,
-            12.0 * s,
+            if milestone { 13.5 } else { 12.0 } * s,
             cx,
-            top - 30.0 * s,
+            top - lift(30.0, 22.0),
             AlignX::Center,
             AlignY::Center,
-            victory_color,
+            if milestone {
+                EVOLUTION_GOLD
+            } else {
+                victory_color
+            },
             (255.0 * alpha) as u8,
             false,
         );
@@ -522,14 +547,20 @@ impl BossRewardScreen {
         } else {
             &self.boss_name
         };
-        let title_size = if layout.compact { 25.0 } else { 37.0 } * s;
+        let title_size = if layout.compact {
+            25.0
+        } else if layout.short {
+            27.0
+        } else {
+            37.0
+        } * s;
         let title = fonts.fit_text(FontId::Head, title_size, boss_name, panel.w - 28.0 * s);
         ui_text.draw(
             title,
             FontId::Head,
             title_size,
             cx,
-            top - 60.0 * s,
+            top - lift(60.0, 47.0),
             AlignX::Center,
             AlignY::Center,
             TEXT,
@@ -539,13 +570,29 @@ impl BossRewardScreen {
 
         let rail_y = top - 116.0 * s;
         if is_mutation {
-            let hint_rail = "Stack 2 of a tag to trigger synergy";
+            let gained = format!(
+                "The level itself gave +{:.0}% damage and +{} hull",
+                LEVEL_DAMAGE * 100.0,
+                LEVEL_HULL
+            );
             ui_text.draw(
-                hint_rail,
+                gained,
                 FontId::Bold,
-                12.5 * s,
+                13.0 * s,
                 cx,
-                rail_y + 12.0 * s,
+                top - lift(93.0, 71.0),
+                AlignX::Center,
+                AlignY::Center,
+                [125, 240, 150],
+                (245.0 * alpha) as u8,
+                false,
+            );
+            ui_text.draw(
+                "Stack 2 of a tag to trigger synergy",
+                FontId::Regular,
+                11.5 * s,
+                cx,
+                top - lift(110.0, 88.0),
                 AlignX::Center,
                 AlignY::Center,
                 stage_color,
@@ -616,6 +663,7 @@ impl BossRewardScreen {
                 rect,
                 s,
                 layout.compact,
+                layout.short,
                 index,
                 focus,
                 alpha * entry,
@@ -683,6 +731,7 @@ impl BossRewardScreen {
         r: UiRect,
         s: f32,
         compact: bool,
+        short: bool,
         index: usize,
         focus: f32,
         alpha: f32,
@@ -699,25 +748,48 @@ impl BossRewardScreen {
         let tone = card.accent;
         let paint = |color, opacity| linear_rgba_f(color, opacity * alpha, 1.0);
         let evo = meta.is_some_and(|m| m.evolution);
-        let edge = if evo {
-            EVOLUTION_GOLD
-        } else {
-            mix_rgb([84, 100, 128], tone, 0.36 + focus * 0.64)
+        // Draft cards are framed in their rarity colour.
+        let rarity = meta.filter(|m| !m.evolution).map(|m| m.rarity);
+        let edge = match rarity {
+            _ if evo => EVOLUTION_GOLD,
+            Some(r) => mix_rgb(r.color(), [255, 255, 255], 0.25 * focus),
+            None => mix_rgb([84, 100, 128], tone, 0.36 + focus * 0.64),
         };
+        let banner = meta.map(|m| {
+            if m.evolution {
+                ("EVOLUTION".to_string(), EVOLUTION_GOLD)
+            } else {
+                let levels = if m.gain == 1 { "LEVEL" } else { "LEVELS" };
+                (
+                    format!("{} +{} {levels}", m.rarity.label(), m.gain),
+                    m.rarity.color(),
+                )
+            }
+        });
         let top = r.y + r.h;
         let icon_x = if compact {
             r.x + 41.0 * s
+        } else if short {
+            r.x + 35.0 * s
         } else {
             r.x + r.w * 0.5
         };
         let icon_y = if compact {
             r.y + r.h * 0.50
+        } else if short {
+            top - 46.0 * s
         } else {
             top - 89.0 * s
         };
-        let icon_ring = if compact { 27.0 } else { 47.0 } * s;
-        let text_x = r.x + if compact { 81.0 } else { 19.0 } * s;
-        let text_w = r.x + r.w - text_x - 17.0 * s;
+        let icon_ring = if compact {
+            27.0
+        } else if short {
+            22.0
+        } else {
+            47.0
+        } * s;
+        let text_x = r.x + if compact { 81.0 } else if short { 13.0 } else { 19.0 } * s;
+        let text_w = r.x + r.w - text_x - if short { 11.0 } else { 17.0 } * s;
 
         ui_alpha.panel(
             r.x,
@@ -727,7 +799,7 @@ impl BossRewardScreen {
             10.0 * s,
             paint(mix_rgb([16, 23, 39], tone, 0.055 + 0.04 * focus), 1.0),
         );
-        if compact {
+        if compact || short {
             ui_alpha.ellipse_glow(icon_x, icon_y, 68.0 * s, 46.0 * s, 2.2, paint(tone, 0.23));
         } else {
             let art = UiRect::new(r.x + 1.0 * s, top - 157.0 * s, r.w - 2.0 * s, 156.0 * s);
@@ -821,51 +893,79 @@ impl BossRewardScreen {
             r.w,
             r.h,
             10.0 * s,
-            (1.0 + 0.9 * focus) * s,
+            (if rarity == Some(Rarity::Epic) {
+                2.4
+            } else if rarity == Some(Rarity::Rare) {
+                1.8
+            } else {
+                1.0
+            } + 0.9 * focus)
+                * s,
             paint(edge, 0.92),
         );
+        if rarity == Some(Rarity::Epic) {
+            ui_alpha.panel_outline(
+                r.x - 3.0 * s,
+                r.y - 3.0 * s,
+                r.w + 6.0 * s,
+                r.h + 6.0 * s,
+                13.0 * s,
+                1.2 * s,
+                paint(Rarity::Epic.color(), 0.45),
+            );
+        }
         if evo {
-            // Gold frame breathes so evolutions read as special at a glance.
+            // Gold frames breathe so evolutions read as stronger than any rarity.
             let pulse = if reduce_motion {
                 0.5
             } else {
                 0.5 + 0.5 * (self.t * 3.0).sin()
             };
-            ui_alpha.panel_outline(
-                r.x - 2.0 * s,
-                r.y - 2.0 * s,
-                r.w + 4.0 * s,
-                r.h + 4.0 * s,
-                12.0 * s,
-                (2.0 + 1.2 * pulse) * s,
-                paint(EVOLUTION_GOLD, 0.45 + 0.4 * pulse),
-            );
-            if !compact {
-                ui_alpha.panel(
-                    r.x + r.w * 0.22,
-                    top - 9.0 * s,
-                    r.w * 0.56,
-                    18.0 * s,
-                    4.0 * s,
-                    paint(EVOLUTION_GOLD, 1.0),
-                );
-                ui_text.draw(
-                    "EVOLUTION",
-                    FontId::Bold,
-                    10.5 * s,
-                    r.x + r.w * 0.5,
-                    top,
-                    AlignX::Center,
-                    AlignY::Center,
-                    [28, 18, 6],
-                    (255.0 * alpha) as u8,
-                    false,
+            for (out, width, strength) in [(3.0, 2.6 + 1.2 * pulse, 0.55), (7.0, 1.4, 0.25)] {
+                ui_alpha.panel_outline(
+                    r.x - out * s,
+                    r.y - out * s,
+                    r.w + 2.0 * out * s,
+                    r.h + 2.0 * out * s,
+                    (10.0 + out) * s,
+                    width * s,
+                    paint(EVOLUTION_GOLD, strength + 0.4 * pulse),
                 );
             }
         }
+        // Rarity label on the top edge. Stacked (portrait) cards put it beside the category.
+        if let Some((label, color)) = banner.as_ref().filter(|_| !compact) {
+            let w = (r.w * 0.66).min(170.0 * s);
+            ui_alpha.panel(
+                r.x + (r.w - w) * 0.5,
+                top - 9.0 * s,
+                w,
+                18.0 * s,
+                4.0 * s,
+                paint(*color, 1.0),
+            );
+            ui_text.draw(
+                label,
+                FontId::Bold,
+                11.0 * s,
+                r.x + r.w * 0.5,
+                top,
+                AlignX::Center,
+                AlignY::Center,
+                [14, 14, 24],
+                (255.0 * alpha) as u8,
+                false,
+            );
+        }
 
-        let category_x = if compact { text_x } else { r.x + 19.0 * s };
-        let category_y = top - if compact { 16.0 } else { 24.0 } * s;
+        let category_x = if compact {
+            text_x
+        } else if short {
+            r.x + 68.0 * s
+        } else {
+            r.x + 19.0 * s
+        };
+        let category_y = top - if compact { 16.0 } else if short { 28.0 } else { 24.0 } * s;
         ui_text.draw(
             card.category,
             FontId::Bold,
@@ -878,6 +978,20 @@ impl BossRewardScreen {
             (255.0 * alpha) as u8,
             false,
         );
+        if let Some((label, color)) = banner.as_ref().filter(|_| compact) {
+            ui_text.draw(
+                label,
+                FontId::Bold,
+                11.0 * s,
+                category_x + 92.0 * s,
+                category_y,
+                AlignX::Left,
+                AlignY::Center,
+                *color,
+                (255.0 * alpha) as u8,
+                false,
+            );
+        }
         if self.input_device == InputDevice::KeyboardMouse {
             let size = if compact { 16.0 } else { 22.0 } * s;
             let key_x = r.x + r.w - 31.0 * s;
@@ -903,13 +1017,18 @@ impl BossRewardScreen {
             );
         }
 
-        let title_y = top - if compact { 34.0 } else { 180.0 } * s;
-        let title_px = if compact { 17.0 } else { 21.0 } * s;
+        let title_y = top - if compact { 34.0 } else if short { 52.0 } else { 180.0 } * s;
+        let title_px = if compact || short { 17.0 } else { 21.0 } * s;
+        let (title_x, title_w) = if short {
+            (category_x, r.x + r.w - category_x - 9.0 * s)
+        } else {
+            (text_x, text_w)
+        };
         ui_text.draw(
-            fonts.fit_text(FontId::Bold, title_px, card.title, text_w),
+            fonts.fit_text(FontId::Bold, title_px, card.title, title_w),
             FontId::Bold,
             title_px,
-            text_x,
+            title_x,
             title_y,
             AlignX::Left,
             AlignY::Center,
@@ -917,9 +1036,13 @@ impl BossRewardScreen {
             (255.0 * alpha) as u8,
             true,
         );
-        let desc_px = if compact { 13.0 } else { 15.5 } * s;
-        let desc_y = title_y - if compact { 13.0 } else { 19.0 } * s;
-        let line_height = if compact { 15.0 } else { 18.0 } * s;
+        let desc_px = if compact || short { 13.0 } else { 15.5 } * s;
+        let desc_y = if short {
+            top - 80.0 * s
+        } else {
+            title_y - if compact { 13.0 } else { 19.0 } * s
+        };
+        let line_height = if compact || short { 15.0 } else { 18.0 } * s;
         for (line, text) in fonts
             .wrap_lines(FontId::Regular, desc_px, card.desc, text_w)
             .into_iter()
@@ -953,16 +1076,63 @@ impl BossRewardScreen {
         let Some(m) = meta else {
             return;
         };
-        // Level pips: filled for owned stacks, a ring for the slot this pick fills.
+        // Level pips: filled for owned levels, rings for the ones this pick fills.
         let pip_y = r.y + 15.0 * s;
-        for k in 0..m.max {
-            let px = r.x + r.w - (20.0 + (m.max - 1 - k) as f32 * 12.0) * s;
-            if k < m.owned {
-                ui_alpha.circle(px, pip_y, 3.8 * s, paint(tone, 1.0));
-            } else if k == m.owned {
-                ui_alpha.ring(px, pip_y, 3.8 * s, 3.8 * s, 1.2 * s, paint(tone, 0.9));
+        if m.max > 3 {
+            ui_text.draw(
+                format!("LV {}/{}", m.owned, m.max),
+                FontId::Bold,
+                11.0 * s,
+                r.x + r.w - 14.0 * s,
+                pip_y,
+                AlignX::Right,
+                AlignY::Center,
+                tone,
+                (255.0 * alpha) as u8,
+                false,
+            );
+        } else {
+            for k in 0..m.max {
+                let px = r.x + r.w - (20.0 + (m.max - 1 - k) as f32 * 12.0) * s;
+                if k < m.owned {
+                    ui_alpha.circle(px, pip_y, 3.8 * s, paint(tone, 1.0));
+                } else if k < m.owned + m.gain {
+                    ui_alpha.ring(px, pip_y, 3.8 * s, 3.8 * s, 1.2 * s, paint(tone, 0.9));
+                } else {
+                    ui_alpha.circle(px, pip_y, 3.8 * s, paint([40, 50, 72], 1.0));
+                }
+            }
+        }
+        // What the pick changes: "NOW a > NEXT b", split over two lines when it is too long.
+        if !m.next.is_empty() {
+            let px = if compact || short { 12.0 } else { 13.0 } * s;
+            // The bottom line of the block sits above the hint (desktop) or the tag.
+            let base = r.y + if compact || short { 33.0 } else { 54.0 } * s;
+            let white = [240, 248, 255];
+            let next = if m.now.is_empty() {
+                format!("NEW  >  {}", m.next)
             } else {
-                ui_alpha.circle(px, pip_y, 3.8 * s, paint([40, 50, 72], 1.0));
+                format!("NOW {}  >  NEXT {}", m.now, m.next)
+            };
+            let lines = if fonts.measure(FontId::Bold, px, &next).0 <= text_w {
+                vec![next]
+            } else {
+                vec![format!("NOW {}", m.now), format!("> NEXT {}", m.next)]
+            };
+            let count = lines.len();
+            for (i, line) in lines.into_iter().enumerate() {
+                ui_text.draw(
+                    fonts.fit_text(FontId::Bold, px, &line, text_w),
+                    FontId::Bold,
+                    px,
+                    text_x,
+                    base + (count - 1 - i) as f32 * px * 1.25,
+                    AlignX::Left,
+                    AlignY::Center,
+                    white,
+                    (255.0 * alpha) as u8,
+                    false,
+                );
             }
         }
         if m.synergy {
@@ -970,7 +1140,7 @@ impl BossRewardScreen {
                 "SYNERGY",
                 FontId::Bold,
                 10.0 * s,
-                text_x + 74.0 * s,
+                text_x + 62.0 * s,
                 pip_y,
                 AlignX::Left,
                 AlignY::Center,
@@ -980,8 +1150,8 @@ impl BossRewardScreen {
             );
         }
         // Hint line: the recipe for an evolution, or the partner that unlocks one.
-        // Compact cards are too short for it.
-        if let Some(hint) = m.hint.as_ref().filter(|_| !compact) {
+        // Compact and short cards have no room for it.
+        if let Some(hint) = m.hint.as_ref().filter(|_| !compact && !short) {
             let color = if evo { EVOLUTION_GOLD } else { tone };
             ui_text.draw(
                 fonts.fit_text(FontId::Regular, 11.5 * s, hint, text_w),
@@ -1007,6 +1177,7 @@ fn title_of(key: &str) -> &str {
 struct RewardLayout {
     scale: f32,
     compact: bool,
+    short: bool,
     panel: UiRect,
     cards: Vec<UiRect>,
     reroll: UiRect,
@@ -1018,18 +1189,36 @@ impl RewardLayout {
         let w = width.max(1) as f32;
         let h = height.max(1) as f32;
         let compact = w < h * 1.25;
+        let mutation = footer > 0.0;
+        // Landscape phones are too short for the tall cards.
+        let short = mutation && !compact && h / ui_density() < 520.0;
         let slots = count.max(1) as f32;
-        let design_w = if compact { 386.0 } else { 864.0 };
+        let design_w = if compact {
+            386.0
+        } else if short {
+            790.0
+        } else {
+            864.0
+        };
         let gap = if compact { 8.0 } else { 14.0 };
-        let card_h = if compact { 114.0 } else { 302.0 };
+        let card_h = match (compact, short, mutation) {
+            (true, _, false) => 114.0,
+            (true, _, true) => 148.0,
+            (false, true, _) => 222.0,
+            (false, false, false) => 302.0,
+            (false, false, true) => 356.0,
+        };
         let grid_h = if compact {
             card_h * slots + gap * (slots - 1.0)
         } else {
             card_h
         };
-        let design_h = 172.0 + grid_h + footer;
-        let scale = (w / (design_w + 24.0))
-            .min(h / (design_h + 24.0))
+        // Space for the headings above the cards and the instruction below them.
+        let chrome = if short { 150.0 } else { 172.0 };
+        let design_h = chrome + grid_h + footer;
+        let margin = if short { 8.0 } else { 24.0 };
+        let scale = (w / (design_w + margin))
+            .min(h / (design_h + margin))
             .min(1.35 * ui_density());
         let panel = UiRect::new(
             (w - design_w * scale) * 0.5,
@@ -1075,6 +1264,7 @@ impl RewardLayout {
         Self {
             scale,
             compact,
+            short,
             panel,
             cards,
             reroll,

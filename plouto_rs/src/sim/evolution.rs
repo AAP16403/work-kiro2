@@ -5,6 +5,10 @@ use std::f32::consts::TAU;
 
 use crate::sim::math::{dist_sq, Vec2};
 use crate::sim::mutations::EVOLUTIONS;
+use crate::sim::power::{
+    CHILL_SECONDS, NOVA_RADIUS, REAPER_MAX, REAPER_SECONDS, SLIPSTREAM_SECONDS, STORMCALLER_DAMAGE,
+    WEAVE_CAP, WEAVE_DELAY, WEAVE_PER_SECOND,
+};
 use crate::sim::projectile::Projectile;
 use crate::sim::state::{SimEvent, SimState};
 use crate::sim::step::{damage_enemy_idx, kill_enemy_by_id};
@@ -22,6 +26,11 @@ const CARRIER_INTERVAL: f32 = 3.0;
 const CARRIER_MISSILES: usize = 5;
 const PHANTOM_DELAY: f32 = 0.45;
 const PHANTOM_RADIUS: f32 = 120.0;
+const STRIKE_COOLDOWN: f32 = 0.35;
+const STRIKE_RADIUS: f32 = 78.0;
+const FREEZE_INTERVAL: f32 = 5.0;
+const FREEZE_RADIUS: f32 = 280.0;
+const FREEZE_SECONDS: f32 = 0.9;
 
 #[derive(Debug, Clone, Default)]
 pub struct EvolutionState {
@@ -35,6 +44,19 @@ pub struct EvolutionState {
     afterimages: Vec<(Vec2, f32)>,
     /// Evolutions whose forging has already been announced.
     announced: BTreeSet<&'static str>,
+    /// Stormcaller strikes waiting for the next step, and the time until another may be queued.
+    strikes: Vec<Vec2>,
+    strike_cd: f32,
+    weave_carry: f32,
+    freeze_cd: f32,
+    reaper: u8,
+    reaper_left: f32,
+}
+
+impl EvolutionState {
+    pub fn reaper_stacks(&self) -> u8 {
+        self.reaper
+    }
 }
 
 fn owns(state: &SimState, key: &str) -> bool {
@@ -110,6 +132,28 @@ pub fn tick(state: &mut SimState, dt: f32, events: &mut Vec<SimEvent>) {
         if state.evolution.carrier_cd <= 0.0 {
             state.evolution.carrier_cd = CARRIER_INTERVAL;
             launch_carrier_missiles(state, events);
+        }
+    }
+
+    state.evolution.strike_cd = (state.evolution.strike_cd - dt).max(0.0);
+    for pos in std::mem::take(&mut state.evolution.strikes) {
+        lightning_strike(state, pos, events);
+    }
+
+    if state.evolution.reaper > 0 {
+        state.evolution.reaper_left -= dt;
+        if state.evolution.reaper_left <= 0.0 {
+            state.evolution.reaper = 0;
+        }
+    }
+
+    tick_aegis_weave(state, dt);
+
+    if owns(state, "evo_absolute_zero") {
+        state.evolution.freeze_cd -= dt;
+        if state.evolution.freeze_cd <= 0.0 {
+            state.evolution.freeze_cd = FREEZE_INTERVAL;
+            absolute_zero(state, events);
         }
     }
 
@@ -264,8 +308,120 @@ pub fn on_player_shots(
     }
 }
 
+/// Regrows shield up to the weave's own cap once the player has avoided damage for a while.
+fn tick_aegis_weave(state: &mut SimState, dt: f32) {
+    let stacks = state.mutations.stacks_of("aegis_weave").min(3) as usize;
+    let calm = state.time - state.player.last_hurt >= WEAVE_DELAY;
+    if stacks == 0 || !calm || state.player.shield >= WEAVE_CAP[stacks] {
+        state.evolution.weave_carry = 0.0;
+        return;
+    }
+    state.evolution.weave_carry += WEAVE_PER_SECOND[stacks] * dt;
+    let whole = state.evolution.weave_carry.floor();
+    state.evolution.weave_carry -= whole;
+    state.player.shield = (state.player.shield + whole as i32).min(WEAVE_CAP[stacks]);
+}
+
+/// Marks a critical hit for a Stormcaller strike on the next step.
+pub fn queue_strike(state: &mut SimState, pos: Vec2) {
+    if owns(state, "stormcaller") && state.evolution.strike_cd <= 0.0 {
+        state.evolution.strike_cd = STRIKE_COOLDOWN;
+        state.evolution.strikes.push(pos);
+    }
+}
+
+fn lightning_strike(state: &mut SimState, pos: Vec2, events: &mut Vec<SimEvent>) {
+    let color = [175, 170, 255];
+    events.push(SimEvent::TetherBeam {
+        from: pos + Vec2::new(-150.0, -150.0),
+        to: pos,
+        color,
+    });
+    events.push(SimEvent::Shockwave {
+        pos,
+        color,
+        max_radius: STRIKE_RADIUS,
+        ttl: 0.22,
+    });
+    let stacks = state.mutations.stacks_of("stormcaller").min(3) as usize;
+    let dmg = scaled_damage(state, STORMCALLER_DAMAGE[stacks] * state.mutations.volt_mult());
+    for (eid, _) in enemies_within(state, pos, STRIKE_RADIUS) {
+        hit_enemy(state, eid, dmg, "stormcaller", events);
+    }
+}
+
+fn absolute_zero(state: &mut SimState, events: &mut Vec<SimEvent>) {
+    let (center, now) = (state.player.pos, state.time);
+    let color = [190, 240, 255];
+    let targets = enemies_within(state, center, FREEZE_RADIUS);
+    if targets.is_empty() {
+        state.evolution.freeze_cd = 0.25;
+        return;
+    }
+    events.push(SimEvent::Shockwave {
+        pos: center,
+        color,
+        max_radius: FREEZE_RADIUS,
+        ttl: 0.4,
+    });
+    events.push(SimEvent::ArenaPulse {
+        pos: center,
+        radius: FREEZE_RADIUS,
+        color,
+    });
+    events.push(SimEvent::AudioCue("time_slow_on"));
+    let dmg = scaled_damage(state, 1.5);
+    for (eid, pos) in targets {
+        if let Some(enemy) = state.enemies.iter_mut().find(|e| e.id == eid) {
+            enemy.chill_until = now + CHILL_SECONDS * 1.5;
+            if !enemy.is_boss() {
+                enemy.stun_until = enemy.stun_until.max(now + FREEZE_SECONDS);
+            }
+        }
+        events.push(SimEvent::HitParticles { pos, color });
+        hit_enemy(state, eid, dmg, "absolute zero", events);
+    }
+}
+
+/// Nova Bomb pickup: clears hostile shots and blasts everything near the ship.
+pub fn nova_bomb(state: &mut SimState, events: &mut Vec<SimEvent>) {
+    let center = state.player.pos;
+    let color = [255, 170, 90];
+    state.projectiles.retain(|p| p.owner != "enemy");
+    for (radius, ttl) in [(NOVA_RADIUS, 0.55), (NOVA_RADIUS * 0.6, 0.4)] {
+        events.push(SimEvent::Shockwave {
+            pos: center,
+            color,
+            max_radius: radius,
+            ttl,
+        });
+    }
+    events.push(SimEvent::ArenaPulse {
+        pos: center,
+        radius: NOVA_RADIUS,
+        color,
+    });
+    events.push(SimEvent::AudioCue("meteor_impact"));
+    state.add_shake(9.0, None);
+    let dmg = scaled_damage(state, 9.0) + state.wave * 4;
+    for (eid, _) in enemies_within(state, center, NOVA_RADIUS) {
+        hit_enemy(state, eid, dmg, "nova bomb", events);
+    }
+}
+
+/// Runs on every kill credited to the player.
+pub fn on_kill(state: &mut SimState) {
+    if owns(state, "evo_reaper_protocol") {
+        state.evolution.reaper = (state.evolution.reaper + 1).min(REAPER_MAX);
+        state.evolution.reaper_left = REAPER_SECONDS;
+    }
+}
+
 /// Runs when a dash starts; the player still stands on the dash's start point.
 pub fn on_dash(state: &mut SimState, _events: &mut Vec<SimEvent>) {
+    if owns(state, "slipstream") {
+        state.player.slipstream_until = state.time + SLIPSTREAM_SECONDS;
+    }
     if owns(state, "evo_phantom_drive") {
         state
             .evolution

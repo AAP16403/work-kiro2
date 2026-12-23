@@ -173,7 +173,7 @@ pub fn load_settings(path: &Path) -> UserSettings {
             s.map_type = ml;
         }
     }
-    if let Some(Value::Number(n)) = map.get("arena_margin") {
+    if let Some(Value::Number(n)) = map.get("arena_size") {
         if let Some(f) = n.as_f64().filter(|f| f.is_finite()) {
             s.arena_margin = (f as f32).clamp(ARENA_MARGIN_MIN, ARENA_MARGIN_MAX);
         }
@@ -248,7 +248,7 @@ pub fn load_settings(path: &Path) -> UserSettings {
         "map_type",
         // Recognize and discard the removed setting so old files cannot re-enable cover.
         "enable_obstacles",
-        "arena_margin",
+        "arena_size",
         "auto_shoot",
         "fullscreen",
         "display_size",
@@ -322,7 +322,7 @@ pub fn save_settings(path: &Path, settings: &UserSettings) -> bool {
         Value::String(settings.map_type.clone()),
     );
     map.insert(
-        "arena_margin".to_string(),
+        "arena_size".to_string(),
         serde_json::json!(settings
             .arena_margin
             .clamp(ARENA_MARGIN_MIN, ARENA_MARGIN_MAX)),

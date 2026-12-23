@@ -9,7 +9,8 @@ use crate::render::models3d::{
 };
 use crate::render::particles::ParticleSystem;
 use crate::render::player_art::PlayerVisualState;
-use crate::render::powerup_art::draw_powerup_pickup;
+use crate::render::power_fx::{self, PowerFx};
+use crate::render::powerup_art::{draw_powerup_emblem, draw_powerup_pickup};
 use crate::render::sdf::{linear_rgba, linear_rgba_f, mix_rgb, SdfBatch};
 use crate::render::text::TextBatch;
 use crate::render::vfx::CometStyle;
@@ -77,6 +78,8 @@ struct ActorScratch {
 }
 
 pub struct WorldRenderer {
+    /// Running Stormcaller, Absolute Zero and Nova Bomb blasts.
+    power_fx: Vec<PowerFx>,
     actor_scratch: Vec<ActorScratch>,
     pub stars: ParallaxStarfield,
     pub floor: FloorGeometryCache,
@@ -117,6 +120,7 @@ impl Default for WorldRenderer {
 impl WorldRenderer {
     pub fn new() -> Self {
         Self {
+            power_fx: Vec::new(),
             stars: ParallaxStarfield::new(),
             floor: FloorGeometryCache::new(),
             player_art: PlayerVisualState::new(),
@@ -144,6 +148,7 @@ impl WorldRenderer {
     }
 
     pub fn reset(&mut self, state: &SimState) {
+        self.power_fx.clear();
         self.particles.clear();
         self.player_art.reset();
         self.cam_world = state.player.pos * 0.62;
@@ -243,7 +248,8 @@ impl WorldRenderer {
         _view_h: f32,
     ) {
         let rm = state.runtime.reduce_motion;
-        self.particles.handle_sim_events(events, rm);
+        let events = power_fx::absorb(events, state.time, &mut self.power_fx);
+        self.particles.handle_sim_events(&events, rm);
         if state.focus.is_active(state.time) {
             if self.focus_trail.len() == FOCUS_TRAIL_STEPS {
                 self.focus_trail.pop_front();
@@ -375,12 +381,21 @@ impl WorldRenderer {
             let aim = state.player.move_vel.normalized();
             let rear = state.player.pos - aim * 15.0;
             let palette = state.run_skin.ship_palette();
+            // A running surge tints the engine: speed first, then damage, then fire.
+            let surge_tint = [
+                ("speed", state.player.surge_speed),
+                ("damage", state.player.surge_damage),
+                ("firerate", state.player.surge_fire),
+            ]
+            .iter()
+            .find(|(_, surge)| surge.tier_at(state.time) > 0)
+            .map(|(kind, _)| powerup_color(kind));
             self.particles.emit(
                 rear,
                 if state.player.is_boosting {
                     [255, 150, 58]
                 } else {
-                    palette.trail
+                    surge_tint.unwrap_or(palette.trail)
                 },
                 if rm { 1 } else { 2 },
                 if rm {
@@ -1453,6 +1468,8 @@ impl WorldRenderer {
         for (slot, &(esy, _)) in scratch.iter().zip(&draw_order) {
             if !player_drawn && player_raw_sy >= esy {
                 let (psx, psy) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
+                power_fx::draw_surge_aura(state, [psx, psy], motion_t, world_alpha, world_add);
+                power_fx::draw_ward(state, [psx, psy], motion_t, false, world_alpha, world_add);
                 let ghost_from = (world_alpha.instances.len(), world_add.instances.len());
                 self.player_art.draw(
                     world_alpha,
@@ -1479,6 +1496,7 @@ impl WorldRenderer {
                     &ship_pal,
                 );
                 add_focus_ghosts(world_alpha, world_add, ghost_from, &ghosts);
+                power_fx::draw_ward(state, [psx, psy], motion_t, true, world_alpha, world_add);
                 if state.drone.active {
                     draw_drone(
                         &state.drone,
@@ -1543,6 +1561,8 @@ impl WorldRenderer {
         }
         if !player_drawn {
             let (psx, psy) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
+            power_fx::draw_surge_aura(state, [psx, psy], motion_t, world_alpha, world_add);
+            power_fx::draw_ward(state, [psx, psy], motion_t, false, world_alpha, world_add);
             let ghost_from = (world_alpha.instances.len(), world_add.instances.len());
             self.player_art.draw(
                 world_alpha,
@@ -1569,6 +1589,7 @@ impl WorldRenderer {
                 &ship_pal,
             );
             add_focus_ghosts(world_alpha, world_add, ghost_from, &ghosts);
+            power_fx::draw_ward(state, [psx, psy], motion_t, true, world_alpha, world_add);
             if state.drone.active {
                 draw_drone(
                     &state.drone,
@@ -1603,6 +1624,19 @@ impl WorldRenderer {
                 ui_scale,
             );
         }
+
+        // 9b. Power blasts stay above the actors and below every shot.
+        power_fx::draw_power_fx(
+            &self.power_fx,
+            state.time,
+            rm,
+            cam,
+            view_w,
+            view_h,
+            shake,
+            world_alpha,
+            world_add,
+        );
 
         // 10. Projectiles & Shards
         let shot_pal = state.run_skin.shot_palette();
@@ -3379,6 +3413,8 @@ fn draw_enemy(
         [255, 255, 255]
     } else if windup > 0.0 {
         mix_rgb(base, [255, 235, 195], windup * (0.45 + 0.25 * wpulse))
+    } else if e.is_chilled(state.time) {
+        mix_rgb(base, [150, 220, 255], if is_boss { 0.42 } else { 0.68 })
     } else if e.is_elite {
         mix_rgb(base, [255, 215, 75], 0.55)
     } else {
@@ -4041,6 +4077,18 @@ fn draw_enemy(
             alpha_batch,
             add_batch,
         );
+        if e.is_chilled(state.time) {
+            power_fx::draw_frost(
+                e.id,
+                [sx, sy - 6.0],
+                cy,
+                model_r,
+                e.chill_until - state.time,
+                et,
+                alpha_batch,
+                add_batch,
+            );
+        }
 
         // Slim capsule health tell above damaged enemies.
         if !is_boss {
@@ -6347,6 +6395,20 @@ fn draw_offscreen_indicators(
         let col = powerup_color(&pu.kind);
         let (ex, ey, dir) = draw_chevron(ui_alpha, sx, sy, 11.5 * ui_scale, col, true);
         let mut rare_add = SdfBatch::default();
+        if matches!(pu.kind.as_str(), "nova" | "aegis" | "datacore" | "apex") {
+            draw_powerup_emblem(
+                &pu.kind,
+                ex - dir[0] * 16.0 * ui_scale,
+                ey - dir[1] * 16.0 * ui_scale,
+                8.0 * ui_scale,
+                col,
+                0.96,
+                motion_t,
+                ui_alpha,
+                &mut rare_add,
+            );
+            continue;
+        }
         crate::render::icons::draw_icon(
             crate::render::icons::IconId::from_powerup(&pu.kind),
             ex - dir[0] * 16.0 * ui_scale,

@@ -1275,9 +1275,10 @@ fn boss_hp_curve_is_monotonic_across_waves_and_difficulties() {
     }
     let (w5_hp, _, _) = enemy_stats("boss_thunder", 5, "normal");
     let (w40_hp, _, _) = enemy_stats("boss_eclipse_archon", 40, "normal");
-    assert!(w5_hp >= 1_300 && w5_hp <= 1_500, "W5 Normal HP={w5_hp}");
+    // Boss health follows how much stronger the player gets; see examples/profile_progression.rs.
+    assert!((1_500..=1_900).contains(&w5_hp), "W5 Normal HP={w5_hp}");
     assert!(
-        w40_hp >= 17_500 && w40_hp <= 19_500,
+        (44_000..=55_000).contains(&w40_hp),
         "W40 Normal HP={w40_hp}"
     );
 }

@@ -1,3 +1,4 @@
+use plouto_rs::sim::power::wave_threat_mult;
 use plouto_rs::sim::config::{
     BOSS_WAVE_EVERY, DIAMOND_EXTENT_RATIO, EVENT_FLARE_SECTOR_DEG, EVENT_FLARE_WARN,
     EVENT_MIN_WAVE, EVENT_NEBULA_RADIUS, EVENT_NEBULA_SHIELD, EVENT_NEBULA_WARN, EVENT_WAVE_CHANCE,
@@ -193,6 +194,8 @@ fn arena_events_are_gated_to_regular_waves_and_scale_player_damage_by_difficulty
             }),
         );
         assert_eq!(meteor.0, 16);
+        // Hits grow by 1% per wave; these events happen on wave 4.
+        let expected_mult = expected_mult * wave_threat_mult(4);
         assert_eq!(meteor.1, (16.0_f32 * expected_mult).round() as i32);
 
         let flare = resolved_player_event_damage(

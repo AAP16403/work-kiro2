@@ -156,11 +156,16 @@ pub enum EnemySubState {
     ThunderAttack,
     ThunderCageWindup,
     ThunderSpiralAttack,
+    ThunderClapWindup,
+    ThunderStormFront,
     // Origin Nexus
     WombPulseTelegraph,
     NexusPhalanxWindup,
     NexusPhalanxCascade,
     NexusStakesWindup,
+    NexusArteryWindup,
+    NexusSystole,
+    NexusDiastole,
     // Boss Laser
     LaserReposition,
     LaserMoving,
@@ -168,6 +173,8 @@ pub enum EnemySubState {
     LaserAttack,
     LaserWingWindup,
     LaserRefractDeploy,
+    LaserPrismWindup,
+    LaserLensWindup,
     // Boss Brute
     BruteChase,
     BruteTelegraph,
@@ -190,6 +197,8 @@ pub enum EnemySubState {
     EclipseLanceWindup,
     EclipseTotalityWindup,
     EclipseTotalityActive,
+    EclipseNightfall,
+    EclipseCorona,
     // Brood Matriarch
     QueenBroodTelegraph,
     QueenSwarmTelegraph,
@@ -198,10 +207,14 @@ pub enum EnemySubState {
     QueenRallyWindup,
     QueenSwoopWindup,
     QueenSwoopDash,
+    QueenSilkWindup,
+    QueenShriekWindup,
     // Forge Warden and Ocular Abyss
     TrapmasterTelegraph,
     TrapmasterSlagWindup,
     TrapmasterSummonTelegraph,
+    TrapmasterLane,
+    TrapmasterAnvilWindup,
     AbyssTelegraph,
     AbyssCageWindup,
     AbyssMeteorRain,
@@ -249,7 +262,9 @@ pub struct EnemyAi {
     pub retarget_left: f32,
     pub aimed_at_t: f32,
     pub director_granted: bool,
-    pub formation_slot_ang: Option<f32>,
+    pub squad: Option<u8>,
+    /// Way round the player it is travelling (-1, 0 or 1).
+    pub travel_side: f32,
     /// Fixed-size projectile threat reaction tracker: (proj_hash, seen_time), 0 = empty.
     pub threat_seen: [(u64, f32); 8],
 
@@ -328,6 +343,8 @@ pub struct EnemyAi {
     pub summon_target_count: u8,
     pub laser_tick: f32,
     pub break_gauge: BreakGauge,
+    /// Recent damage as a share of max health; high values mean the boss is armouring up.
+    pub burst_heat: f32,
     pub signature: Option<SignatureCast>,
     /// Enemy-time seconds until a phase III boss repeats its signature. Negative = not scheduled.
     pub signature_cd: f32,
@@ -368,7 +385,8 @@ impl Default for EnemyAi {
             retarget_left: 0.0,
             aimed_at_t: 0.0,
             director_granted: false,
-            formation_slot_ang: None,
+            squad: None,
+            travel_side: 0.0,
             threat_seen: [(0, 0.0); 8],
             sub_state: EnemySubState::None,
             state_timer: None,
@@ -419,6 +437,7 @@ impl Default for EnemyAi {
             summon_target_count: 0,
             laser_tick: 0.0,
             break_gauge: BreakGauge::default(),
+            burst_heat: 0.0,
             signature: None,
             signature_cd: -1.0,
             role_cd: 0.0,
@@ -449,6 +468,8 @@ pub struct Enemy {
     pub shield: i32,
     pub hit_flash_timer: f32,
     pub stun_until: f32,
+    /// Slowed (bosses: weakened) by Cryo Rounds until this time.
+    pub chill_until: f32,
     pub vortex_acc: f32,
     pub is_dead: bool,
     pub ai: EnemyAi,
@@ -476,6 +497,7 @@ impl Enemy {
             shield: 0,
             hit_flash_timer: 0.0,
             stun_until: -1.0,
+            chill_until: -1.0,
             vortex_acc: 0.0,
             is_dead: false,
             ai: EnemyAi::default(),
@@ -484,6 +506,10 @@ impl Enemy {
 
     pub fn is_boss(&self) -> bool {
         self.role == EnemyRole::Boss || self.behavior.starts_with("boss_")
+    }
+
+    pub fn is_chilled(&self, now: f32) -> bool {
+        now < self.chill_until
     }
 
     pub fn is_stunned(&self, now: f32) -> bool {
@@ -558,9 +584,17 @@ impl Enemy {
             EnemyRole::Boss => match self.ai.sub_state {
                 EnemySubState::ThunderWindup
                 | EnemySubState::ThunderCageWindup
+                | EnemySubState::ThunderClapWindup
+                | EnemySubState::LaserPrismWindup
+                | EnemySubState::LaserLensWindup
                 | EnemySubState::WombPulseTelegraph
                 | EnemySubState::NexusPhalanxWindup
                 | EnemySubState::NexusStakesWindup
+                | EnemySubState::NexusArteryWindup
+                | EnemySubState::NexusSystole
+                | EnemySubState::NexusDiastole
+                | EnemySubState::QueenSilkWindup
+                | EnemySubState::QueenShriekWindup
                 | EnemySubState::LaserCharge
                 | EnemySubState::LaserWingWindup
                 | EnemySubState::LaserRefractDeploy
@@ -581,16 +615,21 @@ impl Enemy {
                 | EnemySubState::TrapmasterTelegraph
                 | EnemySubState::TrapmasterSlagWindup
                 | EnemySubState::TrapmasterSummonTelegraph
+                | EnemySubState::TrapmasterAnvilWindup
                 | EnemySubState::AbyssTelegraph
                 | EnemySubState::AbyssCageWindup
                 | EnemySubState::AbyssScissorWindup => AttackPhase::Windup { frac: 0.5 },
                 EnemySubState::ThunderAttack
                 | EnemySubState::ThunderSpiralAttack
+                | EnemySubState::ThunderStormFront
                 | EnemySubState::LaserAttack
                 | EnemySubState::BruteCharge
                 | EnemySubState::BruteLeap
                 | EnemySubState::EclipseBurst
                 | EnemySubState::EclipseTotalityActive
+                | EnemySubState::EclipseNightfall
+                | EnemySubState::EclipseCorona
+                | EnemySubState::TrapmasterLane
                 | EnemySubState::QueenSwoopDash
                 | EnemySubState::AbyssMeteorRain
                 | EnemySubState::NexusPhalanxCascade => AttackPhase::Active,

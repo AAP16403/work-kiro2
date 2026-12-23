@@ -84,9 +84,9 @@ fn evolutions_are_single_ownership_and_count_for_their_tag() {
 }
 
 #[test]
-fn mutation_table_is_still_twelve_and_lookup_finds_evolutions() {
-    assert_eq!(MUTATIONS.len(), 12);
-    assert_eq!(EVOLUTIONS.len(), 6);
+fn mutation_table_is_complete_and_lookup_finds_evolutions() {
+    assert_eq!(MUTATIONS.len(), 18);
+    assert_eq!(EVOLUTIONS.len(), 8);
     for evo in EVOLUTIONS {
         assert!(mutation_def(evo.def.key).is_some(), "{}", evo.def.key);
         assert!(mutation_def(evo.base).is_some(), "base {}", evo.base);

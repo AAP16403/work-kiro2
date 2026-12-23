@@ -21,7 +21,7 @@ fn apply(
 }
 
 #[test]
-fn timed_pickups_refresh_from_the_latest_collection_time() {
+fn timed_pickups_add_time_up_to_twice_their_duration() {
     for kind in [
         "boost",
         "drone",
@@ -69,10 +69,27 @@ fn timed_pickups_refresh_from_the_latest_collection_time() {
             .unwrap()
             .until;
         assert!(
-            (refreshed_until - (6.0 + duration)).abs() < 1.0e-5,
+            (refreshed_until - (first_until + duration)).abs() < 1.0e-5,
             "{kind}"
         );
-        assert!(refreshed_until > first_until, "{kind} did not refresh");
+        apply(
+            &mut player,
+            kind,
+            None,
+            6.0,
+            &mut chain,
+            &mut repulsor,
+            &mut rng,
+        );
+        let capped_until = timed_powerup_states(&player)
+            .into_iter()
+            .find(|status| status.kind == kind)
+            .unwrap()
+            .until;
+        assert!(
+            (capped_until - (6.0 + duration * 2.0)).abs() < 1.0e-5,
+            "{kind} passed its cap"
+        );
     }
 
     let mut player = Player::default_at_origin();
@@ -98,7 +115,7 @@ fn timed_pickups_refresh_from_the_latest_collection_time() {
         &mut repulsor,
         &mut rng,
     );
-    assert!((chain.until - (6.0 + duration)).abs() < 1.0e-5);
+    assert!((chain.until - (5.0 + duration * 2.0)).abs() < 1.0e-5);
 }
 
 #[test]
@@ -143,7 +160,8 @@ fn replacing_a_temporary_weapon_keeps_the_original_and_restarts_its_timer() {
         &mut repulsor,
         &mut rng,
     );
-    assert_eq!(player.weapon_until, 25.0);
+    // The same weapon adds its 12 seconds instead of restarting.
+    assert_eq!(player.weapon_until, 36.0);
 
     apply(
         &mut player,

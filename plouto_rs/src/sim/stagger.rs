@@ -70,6 +70,7 @@ pub fn add_break_damage(boss: &mut Enemy, health_damage: i32, from_ultra: bool, 
 }
 
 pub fn tick_break_gauge(boss: &mut Enemy, dt: f32) {
+    crate::sim::power::cool_boss(boss, dt);
     let gauge = &mut boss.ai.break_gauge;
     gauge.idle += dt;
     if gauge.idle > BREAK_DECAY_DELAY {

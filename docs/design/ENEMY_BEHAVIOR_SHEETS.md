@@ -4,7 +4,7 @@
 **Last checked against code: 2026-11-21 (Rules v18)**  
 **Status:** Updated against `plouto_rs/src/sim/` (`tactics.rs`, `behaviors.rs`, `bosses.rs`, `hazards.rs`, `enemy.rs`, `level.rs`, `step.rs`, `steer.rs`, `director.rs`, `config.rs`). Records the current Rust combat overhaul.
 
-Core typed-role AI, perception, the threat-aware attack director, formation v2, 12 deterministic squad tactics (`sim/tactics.rs`), active elite behaviors, unified locomotion, Charge-Tiered Ultra Overdrive, and all 8 reworked/redesigned bosses are implemented.
+Core typed-role AI, perception, the threat-aware attack director, squads and posts (`sim/squads.rs`, see `ADDING_ENEMIES.md`), 12 deterministic squad tactics (`sim/tactics.rs`), active elite behaviors, unified locomotion, Charge-Tiered Ultra Overdrive, and all 8 reworked/redesigned bosses are implemented.
 
 ## Timing contract
 
@@ -65,7 +65,7 @@ Enemies with an active Repulsor stun (`stun_until`, 1.5 s) are skipped by the re
 - Sniper, Charger, and Flyer stop evasion when their attack is committed. Chaser also stops evasion during its lunge windup and active lunge. Other ranged roles can react only while their behavior is in a movement state.
 - Repulsor stun and boss phase transitions both call `cancel_attack_for_interrupt`. It removes the active warning beam, clears committed movement and leftover volley or burst state, and raises the attack cooldown to at least the recovery value: 0.65s for the Repulsor, `BOSS_PHASE_RECOVERY_SECONDS` for boss phases.
 - Boost ram damage is limited to one hit per target every 0.45s (`boost_ram_ready_at`, world time). While the player is boosting, a stunned normal enemy deals no boost-contact damage. Boss contact keeps its own boss contact damage path.
-- Role formation slots are assigned once per role lane and kept in `formation_slot` (steer.rs); a vacancy is reused. Swarmers, Egg Sacs, and summoned adds stay outside these role formations.
+- Posts come from the squad planner (`squads.rs::plan_posts`) and replace the direction of every free `MoveIntent::role`. Summoned adds join the smallest squad. Swarmers use posts only while far from the player; Egg Sacs and bosses never do.
 
 ## Sources
 

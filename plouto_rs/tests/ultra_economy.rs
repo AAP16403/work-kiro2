@@ -37,6 +37,8 @@ fn charges_gained(seed: u64, dynamo: usize, last: i32) -> (i32, i32) {
         if let Some(key) = card {
             apply_mutation_choice(&mut state, key);
         }
+        // This bot does not dodge; it measures Ultra income, not survival.
+        state.player.hp = state.player.max_hp;
         let me = state.player.pos;
         let target = state
             .enemies

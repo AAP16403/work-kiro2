@@ -3,7 +3,9 @@ use crate::sim::config::{
     ULTRA_MAX_CHARGES,
 };
 use crate::sim::math::Vec2;
+use crate::sim::power::Surge;
 use crate::sim::weapons::{get_weapon, Weapon};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 pub struct Player {
@@ -55,6 +57,18 @@ pub struct Player {
     pub crit_mult_bonus: f32,
     pub damage_flash_timer: f32,
     pub move_vel: Vec2,
+    pub surge_damage: Surge,
+    pub surge_fire: Surge,
+    pub surge_speed: Surge,
+    /// Invulnerable until this time (Phase Ward pickup).
+    pub aegis_until: f32,
+    pub slipstream_until: f32,
+    /// Last time any damage reached the ship, shield included.
+    pub last_hurt: f32,
+    /// Mark of every weapon collected this run, by weapon key.
+    pub weapon_mastery: BTreeMap<String, u8>,
+    /// Scavenger bonus applied to power-up durations.
+    pub powerup_time_mult: f32,
 }
 
 impl Player {
@@ -108,6 +122,14 @@ impl Player {
             crit_mult_bonus: 0.0,
             damage_flash_timer: 0.0,
             move_vel: Vec2::ZERO,
+            surge_damage: Surge::default(),
+            surge_fire: Surge::default(),
+            surge_speed: Surge::default(),
+            aegis_until: 0.0,
+            slipstream_until: 0.0,
+            last_hurt: 0.0,
+            weapon_mastery: BTreeMap::new(),
+            powerup_time_mult: 1.0,
         }
     }
 

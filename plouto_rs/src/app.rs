@@ -360,6 +360,7 @@ impl PloutoApp {
             }
             AppScreen::Paused => {
                 self.pause_ui.open();
+                self.pause_ui.set_sim(self.sim.as_ref());
                 self.audio.duck(0.38, 0.25);
             }
             AppScreen::Playing => {
@@ -1486,6 +1487,7 @@ impl PloutoApp {
                     &mut renderer.ui_alpha,
                     &mut renderer.ui_add,
                     &mut renderer.ui_text,
+                    &renderer.text.fonts,
                     view_w,
                     view_h,
                     rm,

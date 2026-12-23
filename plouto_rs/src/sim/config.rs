@@ -7,10 +7,12 @@ pub const SCREEN_H: u32 = 620;
 pub const FPS: f64 = 60.0;
 
 pub const ROOM_RADIUS_DEFAULT: f32 = 760.0;
-pub const ARENA_MARGIN_DEFAULT: f32 = 0.97;
-pub const ARENA_MARGIN_MIN: f32 = 0.50;
-pub const ARENA_MARGIN_MAX: f32 = 0.98;
-pub const WORLD_ARENA_SCALE: f32 = 1.25;
+/// Arena size chosen in Settings: 1.0 is the standard arena.
+pub const ARENA_MARGIN_DEFAULT: f32 = 1.0;
+pub const ARENA_MARGIN_MIN: f32 = 0.75;
+pub const ARENA_MARGIN_MAX: f32 = 1.40;
+/// Standard arena radius relative to the largest circle that fits the view.
+pub const WORLD_ARENA_SCALE: f32 = 1.42;
 pub const DONUT_INNER_RATIO: f32 = 0.40;
 pub const CROSS_ARM_RATIO: f32 = 0.46;
 pub const DIAMOND_EXTENT_RATIO: f32 = std::f32::consts::SQRT_2;
@@ -28,7 +30,8 @@ pub const PLAYER_DAMAGE: i32 = 10;
 pub const PLAYER_FIRE_RATE: f32 = 0.28;
 pub const PLAYER_HIT_GRACE_SECONDS: f32 = 0.08;
 pub const FIRE_RATE_MIN: f32 = 0.08;
-pub const FIRE_RATE_RATIO_MIN: f32 = 0.65;
+/// Fire-rate bonuses stop helping once shots come this much faster than the base cadence.
+pub const FIRE_RATE_RATIO_MIN: f32 = 0.38;
 pub const FIRE_RATE_RATIO_MAX: f32 = 1.65;
 pub const FIRE_RATE_CURVE: f32 = 0.85;
 
@@ -76,15 +79,15 @@ pub const ULTRA_KILL_BASE_CHANCE: f32 = 0.004;
 pub const ULTRA_KILL_PITY_THRESHOLD: i32 = 90;
 /// Capacitor charge that makes one Ultra. Sources are listed below; ordinary kills barely count.
 pub const ULTRA_CAPACITOR_COST: f32 = 100.0;
-pub const ULTRA_CHARGE_BOSS: f32 = 40.0;
+pub const ULTRA_CHARGE_BOSS: f32 = 35.0;
 pub const ULTRA_CHARGE_RING: f32 = 25.0;
 pub const ULTRA_CHARGE_LOOT_DRONE: f32 = 20.0;
 pub const ULTRA_CHARGE_MAXED_LEVEL: f32 = 15.0;
-pub const ULTRA_CHARGE_ELITE: f32 = 4.0;
+pub const ULTRA_CHARGE_ELITE: f32 = 3.0;
 pub const ULTRA_CHARGE_KILL: f32 = 0.8;
 pub const ULTRA_CHARGE_SWARM: f32 = 0.25;
 /// Ship, mutation, hangar and combo bonuses multiply, so their total is capped.
-pub const ULTRA_CHARGE_MULT_CAP: f32 = 1.75;
+pub const ULTRA_CHARGE_MULT_CAP: f32 = 1.5;
 
 // Isometric projection
 pub const ISO_SCALE_X: f32 = 0.7;
@@ -360,6 +363,10 @@ pub fn powerup_color(kind: &str) -> [u8; 3] {
         "magnet" => [170, 255, 70],
         "chain" => CHAIN_COLOR,
         "repulsor" => REPULSOR_COLOR,
+        "nova" => [255, 170, 90],
+        "aegis" => [150, 235, 255],
+        "datacore" => [120, 245, 215],
+        "apex" => [255, 214, 90],
         _ => [255, 255, 255],
     }
 }

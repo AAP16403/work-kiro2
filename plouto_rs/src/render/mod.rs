@@ -4,6 +4,7 @@ pub mod icons;
 pub mod models3d;
 pub mod particles;
 pub mod player_art;
+pub mod power_fx;
 pub mod powerup_art;
 pub mod sdf;
 pub mod text;

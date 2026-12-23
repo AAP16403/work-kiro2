@@ -3,7 +3,7 @@ use std::f32::consts::{PI, TAU};
 use crate::render::sdf::{linear_rgba_f, mix_rgb, SdfBatch};
 use crate::render::vfx::CometStyle;
 use crate::render::text::{AlignX, AlignY, FontId, TextBatch};
-use crate::sim::config::{ISO_SCALE_X, ISO_SCALE_Y};
+use crate::sim::config::{powerup_color, ISO_SCALE_X, ISO_SCALE_Y};
 use crate::sim::math::{to_iso_cam, Vec2};
 use crate::sim::powerup::is_rare_powerup;
 use crate::ui::theme::ui_scaled_font_px;
@@ -50,32 +50,32 @@ pub const POWERUP_CATALOG: &[PowerupMeta] = &[
     },
     PowerupMeta {
         key: "damage",
-        name: "Overcharge",
+        name: "Damage Surge",
         short_code: "DMG",
         category: "Offense",
         tier: PowerupTier::Core,
-        what: "Permanently adds +3 flat weapon damage this run.",
-        deal: "Raises base shot damage before weapon and critical-hit scaling.",
+        what: "+20% damage. Grab more for +35% (II) and +50% (III).",
+        deal: "Each repeat adds 12 s, up to 24 s. Grab the next one before it ends.",
         lore: "Unshielded accelerator coils swapped into the breech.",
     },
     PowerupMeta {
         key: "speed",
-        name: "Thruster Tune",
+        name: "Speed Surge",
         short_code: "SPD",
         category: "Mobility",
         tier: PowerupTier::Core,
-        what: "Permanently boosts base cruise and strafe speed.",
-        deal: "Helps kite fast chargers and weave out of laser sweeps.",
+        what: "+15% move speed. Grab more for +25% (II) and +35% (III).",
+        deal: "Each repeat adds 12 s, up to 24 s. Use it to outrun chargers.",
         lore: "Vectored ion vernier nozzles calibrated for tight arcs.",
     },
     PowerupMeta {
         key: "firerate",
-        name: "Rapid Cycle",
+        name: "Fire Surge",
         short_code: "ROF",
         category: "Offense",
         tier: PowerupTier::Core,
-        what: "Shortens the firing interval until the useful cadence floor.",
-        deal: "Heavy weapons keep their minimum reload; capped pickups convert to +1 damage.",
+        what: "+20% fire speed. Grab more for +35% (II) and +50% (III).",
+        deal: "Each repeat adds 12 s, up to 24 s. Heavy guns keep a minimum reload.",
         lore: "Magnetic autoloader rails overclocked past spec.",
     },
     PowerupMeta {
@@ -85,7 +85,7 @@ pub const POWERUP_CATALOG: &[PowerupMeta] = &[
         category: "Mobility",
         tier: PowerupTier::Tactical,
         what: "Refills Boost, grants infinite Boost for 6 seconds, and restores up to 20 shield.",
-        deal: "Use the overdrive window to cross danger or escape a crowded lane.",
+        deal: "Use the overdrive window to cross danger or escape a crowded lane. Repeats add time, up to double.",
         lore: "Zero-point deuterium cell burning cold white-amber.",
     },
     PowerupMeta {
@@ -94,8 +94,8 @@ pub const POWERUP_CATALOG: &[PowerupMeta] = &[
         short_code: "WPN",
         category: "Arsenal",
         tier: PowerupTier::Tactical,
-        what: "Equips a specialized temporary primary weapon system.",
-        deal: "Temporarily replaces your primary weapon. Explosives reload between blasts.",
+        what: "Equips a timed special weapon in place of your gun.",
+        deal: "Same weapon again: MK II to V (+12% damage each), up to double time.",
         lore: "Drop-rigged ordnance crate unlocked at proximity.",
     },
     PowerupMeta {
@@ -105,7 +105,7 @@ pub const POWERUP_CATALOG: &[PowerupMeta] = &[
         category: "Companion",
         tier: PowerupTier::Tactical,
         what: "Deploys an autonomous orbiting escort that auto-fires.",
-        deal: "Doubles pressure on flankers while you focus dodging.",
+        deal: "Doubles pressure on flankers while you focus dodging. Repeats add time, up to double.",
         lore: "Semi-sentient patrol micro-craft slaved to your transponder.",
     },
     PowerupMeta {
@@ -115,7 +115,7 @@ pub const POWERUP_CATALOG: &[PowerupMeta] = &[
         category: "Utility",
         tier: PowerupTier::Tactical,
         what: "Expands pickup pull radius and acceleration cleanly.",
-        deal: "Vacuum drops across wide arenas without detouring.",
+        deal: "Vacuum drops across wide arenas without detouring. Repeats add time, up to double.",
         lore: "Attractive graviton loop focusing stray salvage.",
     },
     PowerupMeta {
@@ -125,7 +125,7 @@ pub const POWERUP_CATALOG: &[PowerupMeta] = &[
         category: "Projectile",
         tier: PowerupTier::Tactical,
         what: "Shots bounce off arena bounds and strike fresh targets.",
-        deal: "Deadly inside tight corridors, Diamond apexes, and swarms.",
+        deal: "Deadly inside tight corridors, Diamond apexes, and swarms. Repeats add time, up to double.",
         lore: "Phase-reflective muzzle prism bending kinetic slugs.",
     },
     PowerupMeta {
@@ -135,7 +135,7 @@ pub const POWERUP_CATALOG: &[PowerupMeta] = &[
         category: "Projectile",
         tier: PowerupTier::Tactical,
         what: "Bends outgoing projectiles smoothly toward nearby foes.",
-        deal: "Converts spray weapons into relentless pursuit swarms.",
+        deal: "Converts spray weapons into relentless pursuit swarms. Repeats add time, up to double.",
         lore: "Micro-gyroscopic guidance firmware flashed live.",
     },
     PowerupMeta {
@@ -145,7 +145,7 @@ pub const POWERUP_CATALOG: &[PowerupMeta] = &[
         category: "Elemental",
         tier: PowerupTier::Tactical,
         what: "Discharges high-voltage lightning between clustered foes.",
-        deal: "Melts egg sacs and swarm packs in chain reactions.",
+        deal: "Melts egg sacs and swarm packs in chain reactions. Repeats add time, up to double.",
         lore: "Capacitor totem salvaged from Thunder-class cruisers.",
     },
     PowerupMeta {
@@ -165,7 +165,7 @@ pub const POWERUP_CATALOG: &[PowerupMeta] = &[
         category: "Rare Tech",
         tier: PowerupTier::Rare,
         what: "Fires broad piercing beam pulses on a dedicated quick cooldown for a short pickup window.",
-        deal: "Cuts cleanly through lined-up mobs and shields alike.",
+        deal: "Cuts cleanly through lined-up mobs and shields alike. Repeats add time, up to double.",
         lore: "Focusing crystal borrowed from orbital cutters.",
     },
     PowerupMeta {
@@ -175,7 +175,7 @@ pub const POWERUP_CATALOG: &[PowerupMeta] = &[
         category: "Rare Tech",
         tier: PowerupTier::Rare,
         what: "Surrounds your craft with a wide damaging gravity well for a short pickup window.",
-        deal: "Shreds swarms that try to hug your hull mid-kite.",
+        deal: "Shreds swarms that try to hug your hull mid-kite. Repeats add time, up to double.",
         lore: "Contained micro-singularity stabilized by magnetic rings.",
     },
     PowerupMeta {
@@ -185,7 +185,7 @@ pub const POWERUP_CATALOG: &[PowerupMeta] = &[
         category: "Rare Tech",
         tier: PowerupTier::Rare,
         what: "Dilates enemy movement and projectile speeds temporarily.",
-        deal: "Turn bullet-hell boss barrages into crisp dodging lanes.",
+        deal: "Turn bullet-hell boss barrages into crisp dodging lanes. Repeats add time, up to double.",
         lore: "Tachyon brake core warping local reference frames.",
     },
     PowerupMeta {
@@ -197,6 +197,46 @@ pub const POWERUP_CATALOG: &[PowerupMeta] = &[
         what: "Grants an Ultra charge ready for devastating bursts.",
         deal: "Hold or tap Ultra at boss phases and panic swarms.",
         lore: "Prismatic singularity core humming at super-critical load.",
+    },
+    PowerupMeta {
+        key: "nova",
+        name: "Nova Bomb",
+        short_code: "NOVA",
+        category: "Ultimate",
+        tier: PowerupTier::Rare,
+        what: "Blasts every foe around you and erases all enemy shots.",
+        deal: "Fires the moment you touch it. Save it on the floor for a crowded moment.",
+        lore: "A star's last second, bottled for emergencies.",
+    },
+    PowerupMeta {
+        key: "aegis",
+        name: "Phase Ward",
+        short_code: "WARD",
+        category: "Defense",
+        tier: PowerupTier::Rare,
+        what: "You cannot be hurt for 3.5 s.",
+        deal: "The ward flickers in its last second. Get to open space before then.",
+        lore: "Hull shifted half a step out of local space.",
+    },
+    PowerupMeta {
+        key: "datacore",
+        name: "Data Core",
+        short_code: "DATA",
+        category: "Growth",
+        tier: PowerupTier::Rare,
+        what: "Grants 40% of a level in XP at once.",
+        deal: "A free step toward your next card pick. Worth a detour.",
+        lore: "Flight records of a ship that got further than you.",
+    },
+    PowerupMeta {
+        key: "apex",
+        name: "Apex Core",
+        short_code: "APEX",
+        category: "Ultimate",
+        tier: PowerupTier::Rare,
+        what: "Damage, fire and speed surges all at tier III.",
+        deal: "+50% damage, +50% fire speed, +35% move speed. Go on the attack.",
+        lore: "The foundry's master core. Three crowns in one shell.",
     },
 ];
 
@@ -526,6 +566,54 @@ impl Glyph {
                 self.poly(b, &[(-0.07, 0.0), (0.07, 0.0), (0.54, -0.74), (-0.54, -0.74)], ink);
                 self.poly(b, &[(-0.27, 0.38), (0.27, 0.38), (0.0, 0.0)], dark);
             }
+            "nova" => {
+                // Iron bomb with a lit fuse and a molten heart.
+                self.disc(b, -0.10, -0.18, 0.78, ink);
+                self.disc(b, -0.10, -0.18, 0.60, dark);
+                for (x, h) in [(-0.40, 0.22), (-0.10, 0.52), (0.20, 0.26)] {
+                    self.poly(b, &[(x - 0.20, -0.42), (x, -0.20 + h), (x + 0.20, -0.42)], tone);
+                }
+                self.disc(b, -0.10, -0.42, 0.24, ink);
+                self.poly(b, &[(0.16, 0.56), (0.44, 0.32), (0.66, 0.56), (0.40, 0.80)], ink);
+                self.line(b, (0.50, 0.66), (0.74, 0.86), 0.14, tone);
+                for (dx, dy) in [(1.0, 0.0), (0.0, 1.0), (-0.6, 0.6), (0.6, -0.6)] {
+                    self.line(b, (0.78, 0.90), (0.78 + dx * 0.36, 0.90 + dy * 0.36), 0.11, ink);
+                }
+            }
+            "aegis" => {
+                // Ship sealed inside a hard-light hexagon.
+                let hex: [(f32, f32); 6] =
+                    [(0.0, 1.12), (0.96, 0.56), (0.96, -0.56), (0.0, -1.12), (-0.96, -0.56), (-0.96, 0.56)];
+                self.poly(b, &hex, ink);
+                self.poly(b, &hex.map(|(x, y)| (x * 0.76, y * 0.76)), dark);
+                self.poly(b, &[(0.0, 0.62), (0.48, -0.42), (0.0, -0.18)], ink);
+                self.poly(b, &[(0.0, 0.62), (0.0, -0.18), (-0.48, -0.42)], tone);
+            }
+            "datacore" => {
+                for k in [-0.34, 0.0, 0.34] {
+                    self.line(b, (k, -1.0), (k, 1.0), 0.14, tone);
+                    self.line(b, (-1.0, k), (1.0, k), 0.14, tone);
+                }
+                self.rect(b, -0.70, -0.70, 0.70, 0.70, ink);
+                self.rect(b, -0.52, -0.52, 0.52, 0.52, dark);
+                self.poly(b, &[(0.0, 0.44), (0.40, 0.0), (0.0, -0.44), (-0.40, 0.0)], tone);
+                self.poly(b, &[(0.0, 0.44), (0.0, 0.0), (-0.40, 0.0)], ink);
+            }
+            "apex" => {
+                // Crown set with one gem for each surge.
+                let gold = [ink, tone];
+                self.poly(b, &[(-0.90, -0.40), (-1.04, 0.66), (-0.42, 0.04)], gold[0]);
+                self.poly(b, &[(-0.90, -0.40), (-0.42, 0.04), (0.0, -0.40)], gold[1]);
+                self.poly(b, &[(-0.46, -0.40), (0.0, 1.06), (0.46, -0.40)], gold[0]);
+                self.poly(b, &[(0.0, -0.40), (0.42, 0.04), (0.90, -0.40)], gold[1]);
+                self.poly(b, &[(0.90, -0.40), (0.42, 0.04), (1.04, 0.66)], gold[0]);
+                self.rect(b, -0.92, -0.86, 0.92, -0.40, gold[0]);
+                for (x, kind) in [(-0.50, "damage"), (0.0, "firerate"), (0.50, "speed")] {
+                    let gem = linear_rgba_f(powerup_color(kind), ink[3], 1.2);
+                    self.disc(b, x, -0.63, 0.22, dark);
+                    self.disc(b, x, -0.63, 0.15, gem);
+                }
+            }
             "ultra" => {
                 for i in 0..8 {
                     let a = TAU * i as f32 / 8.0 + PI * 0.5;
@@ -636,7 +724,9 @@ pub fn draw_powerup_pickup(
     let seed = (phase * 0.37).rem_euclid(1.0);
     let bob = (motion_t * 3.8 + phase).sin() * 3.0;
     let (sx, floor) = to_iso_cam(pos, cam_world, view_w, view_h, shake);
+    let apex = kind == "apex";
     let r = match meta.tier {
+        _ if apex => 19.0,
         PowerupTier::Core => 15.0,
         PowerupTier::Tactical => 15.5,
         PowerupTier::Rare => 16.0,
@@ -659,9 +749,11 @@ pub fn draw_powerup_pickup(
             if rare { 1.0 } else { 0.0 },
             rare,
             motion_t + phase,
-            linear_rgba_f(col, if rare { 0.34 } else { 0.42 } * fade, 1.0),
+            linear_rgba_f(col, if apex { 0.0 } else if rare { 0.34 } else { 0.42 } * fade, 1.0),
         );
     }
+    // The Apex Core keeps its own light low so the crown stays readable.
+    let dim = if apex { 0.45 } else { 1.0 };
     if enable_glow {
         // Starts behind the capsule's crown so the emblem stays clean.
         add_batch.light_pillar(
@@ -670,7 +762,7 @@ pub fn draw_powerup_pickup(
             if rare { 104.0 } else { 60.0 },
             motion_t,
             seed,
-            linear_rgba_f(col, if rare { 0.50 } else { 0.38 } * fade, 1.0),
+            linear_rgba_f(col, if rare { 0.50 } else { 0.38 } * dim * fade, 1.0),
         );
         if rare {
             add_batch.light_pillar(
@@ -679,7 +771,7 @@ pub fn draw_powerup_pickup(
                 132.0,
                 motion_t * 1.3,
                 (seed + 0.5).fract(),
-                linear_rgba_f(GOLD, 0.45 * fade, 1.0),
+                linear_rgba_f(GOLD, 0.45 * dim * fade, 1.0),
             );
         }
     }
@@ -704,6 +796,10 @@ pub fn draw_powerup_pickup(
         );
     }
 
+    if apex {
+        draw_apex_throne([sx, sy], floor, r, fade, motion_t, alpha_batch, add_batch);
+    }
+
     draw_gem(
         kind,
         weapon,
@@ -716,7 +812,9 @@ pub fn draw_powerup_pickup(
         add_batch,
     );
 
-    if rare {
+    draw_signature(kind, [sx, sy], r, col, fade, motion_t, alpha_batch, add_batch);
+
+    if rare && !apex {
         for k in 0..3 {
             let a = motion_t * 2.1 + phase + TAU * k as f32 / 3.0;
             let at = [sx + a.cos() * r * 1.75, sy + a.sin() * r * 0.62];
@@ -745,5 +843,96 @@ pub fn draw_powerup_pickup(
             ((if rare { 235.0 } else { 195.0 }) * fade) as u8,
             true,
         );
+    }
+}
+
+/// Behind the Apex Core: turning rays, a wide seal and two more shafts of light.
+fn draw_apex_throne(
+    [sx, sy]: [f32; 2],
+    floor: f32,
+    r: f32,
+    fade: f32,
+    motion_t: f32,
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+) {
+    add.sigil([sx, floor], 46.0, 1.0, true, -motion_t * 0.8, linear_rgba_f(GOLD, 0.34 * fade, 1.0));
+    for (dx, kind) in [(-20.0, "damage"), (20.0, "speed")] {
+        add.light_pillar([sx + dx * 1.3, floor], 6.0, 96.0, motion_t, 0.3 + dx * 0.01, linear_rgba_f(powerup_color(kind), 0.34 * fade, 1.0));
+    }
+    alpha.glow(sx, sy, r * 3.0, 1.8, linear_rgba_f(GOLD, 0.30 * fade, 1.0));
+    for i in 0..10 {
+        let a = motion_t * 0.5 + TAU * i as f32 / 10.0;
+        let reach = r * if i % 2 == 0 { 2.7 } else { 2.0 };
+        let side = |d: f32| [sx + (a + d).cos() * r * 0.9, sy + (a + d).sin() * r * 0.9];
+        alpha.triangle(
+            side(-0.14),
+            [sx + a.cos() * reach, sy + a.sin() * reach],
+            side(0.14),
+            linear_rgba_f([236, 168, 52], 0.85 * fade, 1.0),
+        );
+    }
+}
+
+/// The extra motion that tells the four special pickups apart from across the arena.
+#[allow(clippy::too_many_arguments)]
+fn draw_signature(
+    kind: &str,
+    [sx, sy]: [f32; 2],
+    r: f32,
+    col: [u8; 3],
+    fade: f32,
+    motion_t: f32,
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+) {
+    let orbit = |k: f32, n: f32, speed: f32, wide: f32| {
+        let a = motion_t * speed + TAU * k / n + 0.6;
+        ([sx + a.cos() * r * wide, sy + a.sin() * r * wide * 0.42], a)
+    };
+    match kind {
+        "nova" => {
+            // Fire licking out from under the shell.
+            for (i, dx) in [-0.95_f32, 0.95, -0.55, 0.55].into_iter().enumerate() {
+                let tall = if i < 2 { 1.7 } else { 1.0 };
+                alpha.flame(
+                    [sx + dx * r, sy - r * 0.9],
+                    r * 0.36,
+                    r * tall,
+                    0.95,
+                    motion_t,
+                    i as f32 * 0.29,
+                    linear_rgba_f([255, 120, 50], 0.95 * fade, 1.1),
+                );
+            }
+        }
+        "aegis" => {
+            add.bubble([sx, sy], r * 1.75, 1.0, 0.0, 0.0, motion_t, linear_rgba_f(col, 0.85 * fade, 1.0));
+        }
+        "datacore" => {
+            for k in 0..4 {
+                let (at, _) = orbit(k as f32, 4.0, 1.6, 1.75);
+                let rise = (motion_t * 0.9 + k as f32 * 0.25).fract() * r * 1.4 - r * 0.7;
+                let (x, y) = (at[0], at[1] + rise);
+                alpha.quad([x, y + 4.6], [x + 3.8, y], [x, y - 4.6], [x - 3.8, y], linear_rgba_f([6, 20, 26], 0.9 * fade, 1.0));
+                alpha.quad([x, y + 3.2], [x + 2.6, y], [x, y], [x - 2.6, y], linear_rgba_f([225, 255, 245], fade, 1.2));
+                alpha.quad([x, y], [x + 2.6, y], [x, y - 3.2], [x - 2.6, y], linear_rgba_f(col, fade, 1.1));
+                add.line(x, y - 4.0, x, y - 14.0, 1.6, linear_rgba_f(col, 0.55 * fade, 1.2));
+            }
+        }
+        "apex" => {
+            for (k, surge) in ["damage", "firerate", "speed"].into_iter().enumerate() {
+                let tone = powerup_color(surge);
+                let (at, a) = orbit(k as f32, 3.0, 2.0, 2.1);
+                let tail = [sx + (a - 0.8).cos() * r * 2.1, sy + (a - 0.8).sin() * r * 2.1 * 0.42];
+                add.comet(at, tail, 4.0, CometStyle::Friendly, motion_t, k as f32 * 0.3, linear_rgba_f(tone, 0.9 * fade, 1.1));
+                let [x, y] = at;
+                alpha.quad([x, y + 7.0], [x + 5.2, y], [x, y - 7.0], [x - 5.2, y], linear_rgba_f([10, 8, 14], fade, 1.0));
+                alpha.quad([x, y + 5.4], [x + 3.9, y], [x, y], [x - 3.9, y], linear_rgba_f(mix_rgb(tone, [255, 255, 255], 0.45), fade, 1.2));
+                alpha.quad([x, y], [x + 3.9, y], [x, y - 5.4], [x - 3.9, y], linear_rgba_f(tone, fade, 1.1));
+            }
+            add.star_flash([sx, sy + r * 1.75], 14.0, 0.2, 0.0, 0.5, linear_rgba_f([255, 244, 200], fade, 1.0));
+        }
+        _ => {}
     }
 }

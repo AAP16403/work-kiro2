@@ -20,7 +20,7 @@ use plouto_rs::sim::projectile::Projectile;
 use plouto_rs::sim::replay::{replay_and_verify, state_hash, Recorder};
 use plouto_rs::sim::rng::SimRng;
 use plouto_rs::sim::state::{RunSetup, SimInput, SimState};
-use plouto_rs::sim::steer::{compute_formation_targets, FormationState};
+use plouto_rs::sim::squads::Post;
 use plouto_rs::sim::step::step;
 
 fn full_screen_perception(player_pos: Vec2) -> Perception {
@@ -45,20 +45,20 @@ fn full_screen_perception(player_pos: Vec2) -> Perception {
 #[test]
 fn dodge_survives_formation() {
     // Part 1: locomotion::integrate_batch keeps MoveIntent::evade dominant even when
-    // Formation v2 slot pulls in the exact opposite direction.
+    // a squad post pulls in the exact opposite direction.
     let mut e = Enemy::new(1, Vec2::new(220.0, 0.0), 100, 120.0, "ranged");
     e.ai.heading = Vec2::new(0.0, 1.0);
     let mut enemies = vec![e];
     let dodge_dir = Vec2::new(0.0, 1.0);
     let intents = vec![Some(MoveIntent::evade(dodge_dir, 1.0))];
-    let form_targets = vec![Some((Vec2::new(220.0, -250.0), "back"))];
+    let posts = vec![Some(Post { anchor: Vec2::ZERO, pos: Vec2::new(220.0, -250.0), diving: false })];
     let skill = ai_skill("hard", 10);
 
     for _ in 0..8 {
         integrate_batch(
             &mut enemies,
             &intents,
-            &form_targets,
+            &posts,
             &skill,
             760.0,
             MAP_CIRCLE,
@@ -131,14 +131,14 @@ fn committed_lunge_ignores_slot() {
     let mut enemies = vec![chaser];
     let intents = vec![Some(MoveIntent::committed(Vec2::new(-1.0, 0.0), 1.7))];
     // Formation slot placed far behind the chaser (+x)
-    let form_targets = vec![Some((Vec2::new(500.0, 200.0), "strike"))];
+    let posts = vec![Some(Post { anchor: Vec2::ZERO, pos: Vec2::new(500.0, 200.0), diving: false })];
     let skill = ai_skill("normal", 5);
 
     for _ in 0..10 {
         integrate_batch(
             &mut enemies,
             &intents,
-            &form_targets,
+            &posts,
             &skill,
             760.0,
             MAP_CIRCLE,
@@ -539,68 +539,6 @@ fn director_is_order_independent_and_weight2_not_deadlocked() {
     assert_eq!(eng_state.enemies[0].ai.sub_state, EnemySubState::None);
     assert!(eng_state.enemies[0].attack_cd > 0.7);
     assert_eq!(eng_state.traps.len(), MAX_ACTIVE_CONSTRUCTIONS);
-}
-
-#[test]
-fn formation_front_faces_crowd_and_single_centered() {
-    // 1) Single member is centered on axis with 0.0 angular offset.
-    let mut single = vec![Enemy::new(1, Vec2::new(-320.0, 0.0), 50, 90.0, "tank")];
-    let mut spawn_count = 0;
-    let mut form = FormationState::new(Vec2::ZERO);
-    form.axis = Vec2::new(-1.0, 0.0);
-    let p = full_screen_perception(Vec2::ZERO);
-    let skill = ai_skill("normal", 1);
-
-    let squad_ctx = plouto_rs::sim::tactics::SquadContext::default();
-    let single_slots = compute_formation_targets(
-        &mut single,
-        &mut spawn_count,
-        &mut form,
-        "normal",
-        &p,
-        &skill,
-        &squad_ctx,
-        760.0,
-        MAP_CIRCLE,
-        1.0 / 60.0,
-    );
-    assert_eq!(single[0].ai.formation_slot_ang, Some(0.0));
-    let (target, tag) = single_slots[0].unwrap();
-    assert_eq!(tag, "wall");
-    assert!((target.x + 105.0).abs() < 1.5 && target.y.abs() < 1.5);
-
-    // 2) Mixed squad: axis points from player toward crowd (+x), so Tank/Chaser/Charger
-    // sit closer to player (between player & crowd) while Spitter/Ranged/Engineer/Sniper sit behind them.
-    let mut squad = vec![
-        Enemy::new(1, Vec2::new(300.0, 0.0), 100, 90.0, "tank"),
-        Enemy::new(2, Vec2::new(320.0, 20.0), 50, 100.0, "chaser"),
-        Enemy::new(3, Vec2::new(330.0, -20.0), 80, 90.0, "charger"),
-        Enemy::new(4, Vec2::new(350.0, 10.0), 50, 90.0, "spitter"),
-        Enemy::new(5, Vec2::new(370.0, -10.0), 50, 90.0, "ranged"),
-        Enemy::new(6, Vec2::new(380.0, 30.0), 60, 90.0, "engineer"),
-        Enemy::new(7, Vec2::new(420.0, 0.0), 40, 80.0, "sniper"),
-    ];
-    let mut squad_form = FormationState::new(Vec2::ZERO);
-    let mut sc = 0;
-    let slots = compute_formation_targets(
-        &mut squad,
-        &mut sc,
-        &mut squad_form,
-        "normal",
-        &p,
-        &skill,
-        &squad_ctx,
-        760.0,
-        MAP_CIRCLE,
-        1.0 / 60.0,
-    );
-    assert!(squad_form.axis.x > 0.95);
-    let dist_for = |idx: usize| slots[idx].unwrap().0.length();
-    assert!(dist_for(0) < dist_for(1)); // tank < chaser
-    assert!(dist_for(1) < dist_for(3)); // chaser < spitter
-    assert!(dist_for(3) < dist_for(4)); // spitter < ranged
-    assert!(dist_for(4) < dist_for(5)); // ranged < engineer
-    assert!(dist_for(5) < dist_for(6)); // engineer < sniper
 }
 
 #[test]

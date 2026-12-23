@@ -201,6 +201,14 @@ impl FontPack {
         }
     }
 
+    /// Height of a capital letter in pixels, used to centre text on what the eye sees.
+    pub fn cap_height(&self, id: FontId, px_size: f32) -> f32 {
+        let font = self.get(id);
+        let glyph = font.glyph_id('H').with_scale(px_size);
+        font.outline_glyph(glyph)
+            .map_or(px_size * 0.7, |g| g.px_bounds().height())
+    }
+
     /// Measure `(width, height)` in pixels matching Pyglet's 96-dpi scale (`px = pt * 1.333`).
     pub fn measure(&self, id: FontId, px_size: f32, text: &str) -> (f32, f32) {
         let scaled = self.get(id).as_scaled(px_size);
@@ -276,6 +284,9 @@ pub struct TextRenderer {
     row_h: u32,
     cache: HashMap<GlyphKey, Option<CachedGlyph>>,
     dirty: bool,
+    dirty_y0: u32,
+    dirty_y1: u32,
+    last_resolution: (u32, u32),
 
     atlas_tex: wgpu::Texture,
     uniform_buf: wgpu::Buffer,
@@ -284,6 +295,7 @@ pub struct TextRenderer {
     instance_buf: wgpu::Buffer,
     instance_cap: usize,
     staging: Vec<GlyphInstance>,
+    main_scratch: Vec<GlyphInstance>,
 }
 
 impl TextRenderer {
@@ -444,6 +456,9 @@ impl TextRenderer {
             row_h: 0,
             cache: HashMap::new(),
             dirty: true,
+            dirty_y0: 0,
+            dirty_y1: ATLAS_SIZE,
+            last_resolution: (0, 0),
             atlas_tex,
             uniform_buf,
             bind_group,
@@ -451,6 +466,7 @@ impl TextRenderer {
             instance_buf,
             instance_cap: initial_cap,
             staging: Vec::with_capacity(2048),
+            main_scratch: Vec::with_capacity(256),
         })
     }
 
@@ -499,6 +515,8 @@ impl TextRenderer {
             self.cursor_x = 1;
             self.cursor_y = 1;
             self.row_h = 0;
+            self.dirty_y0 = 0;
+            self.dirty_y1 = ATLAS_SIZE;
         }
 
         let ax = self.cursor_x;
@@ -515,6 +533,8 @@ impl TextRenderer {
             }
         });
         self.dirty = true;
+        self.dirty_y0 = self.dirty_y0.min(ay);
+        self.dirty_y1 = self.dirty_y1.max((ay + gh).min(ATLAS_SIZE));
 
         let cached = CachedGlyph {
             uv: [
@@ -549,19 +569,21 @@ impl TextRenderer {
             let descent = scaled.descent();
             let line_h = (ascent - descent).max(item.size_px * 1.15);
 
-            let lines: Vec<&str> = item.text.split('\n').collect();
-            let total_h = lines.len() as f32 * line_h;
+            let line_count = item.text.bytes().filter(|&b| b == b'\n').count() + 1;
+            let total_h = line_count as f32 * line_h;
 
             let mut base_y = match item.align_y {
                 AlignY::Baseline => item.y,
                 AlignY::Bottom => item.y + total_h - line_h - descent,
                 AlignY::Top => item.y - ascent,
                 AlignY::Center => {
-                    item.y + (total_h * 0.5) - ascent * 0.65 - (ascent + descent) * 0.25
+                    // The middle of the capital letters sits on `item.y`; extra lines spread evenly.
+                    let cap_h = self.fonts.cap_height(item.font, item.size_px);
+                    item.y + (total_h - line_h) * 0.5 - cap_h * 0.5
                 }
             };
 
-            for line in lines {
+            for line in item.text.split('\n') {
                 let (lw, _) = self.fonts.measure(item.font, item.size_px, line);
                 let start_x = match item.align_x {
                     AlignX::Left => item.x,
@@ -569,44 +591,51 @@ impl TextRenderer {
                     AlignX::Right => item.x - lw,
                 };
 
-                // Shadow pass (if requested) before crisp main glyphs
-                let passes: &[(f32, f32, [f32; 4])] = if item.shadow {
-                    &[
-                        (
-                            1.3,
-                            -1.5,
-                            [0.01, 0.015, 0.03, (item.color[3] * 0.72).clamp(0.0, 1.0)],
-                        ),
-                        (0.0, 0.0, item.color),
-                    ]
-                } else {
-                    &[(0.0, 0.0, item.color)]
-                };
-
-                for &(dx_sh, dy_sh, col) in passes {
-                    let mut pen_x = start_x + dx_sh;
-                    let pen_y = base_y + dy_sh;
-                    let mut prev: Option<GlyphId> = None;
-                    for ch in line.chars() {
-                        let (gid, cached_opt) = self.get_or_rasterize(item.font, item.size_px, ch);
-                        let sc = self.fonts.get(item.font).as_scaled(item.size_px);
-                        if let Some(p) = prev {
-                            pen_x += sc.kern(p, gid);
-                        }
-                        if let Some(g) = cached_opt {
-                            let x0 = (pen_x + g.offset_x).round();
-                            let x1 = x0 + g.width;
-                            let y1 = (pen_y + g.top_from_baseline).round();
-                            let y0 = (pen_y + g.bot_from_baseline).round();
+                // Single character loop per line: shadow pushes directly to `staging`,
+                // main glyphs accumulate in `main_scratch` and append afterwards.
+                let shadow_col = [0.01, 0.015, 0.03, (item.color[3] * 0.72).clamp(0.0, 1.0)];
+                let mut pen_x = start_x;
+                let mut prev: Option<GlyphId> = None;
+                self.main_scratch.clear();
+                for ch in line.chars() {
+                    let (gid, cached_opt) = self.get_or_rasterize(item.font, item.size_px, ch);
+                    let sc = self.fonts.get(item.font).as_scaled(item.size_px);
+                    if let Some(p) = prev {
+                        pen_x += sc.kern(p, gid);
+                    }
+                    if let Some(g) = cached_opt {
+                        let x0 = (pen_x + g.offset_x).round();
+                        let x1 = x0 + g.width;
+                        let y1 = (base_y + g.top_from_baseline).round();
+                        let y0 = (base_y + g.bot_from_baseline).round();
+                        if item.shadow {
+                            let sx0 = (pen_x + 1.3 + g.offset_x).round();
+                            let sx1 = sx0 + g.width;
+                            let sy1 = (base_y - 1.5 + g.top_from_baseline).round();
+                            let sy0 = (base_y - 1.5 + g.bot_from_baseline).round();
+                            self.staging.push(GlyphInstance {
+                                rect: [sx0, sy0, sx1, sy1],
+                                uv: g.uv,
+                                color: shadow_col,
+                            });
+                            self.main_scratch.push(GlyphInstance {
+                                rect: [x0, y0, x1, y1],
+                                uv: g.uv,
+                                color: item.color,
+                            });
+                        } else {
                             self.staging.push(GlyphInstance {
                                 rect: [x0, y0, x1, y1],
                                 uv: g.uv,
-                                color: col,
+                                color: item.color,
                             });
                         }
-                        pen_x += sc.h_advance(gid);
-                        prev = Some(gid);
                     }
+                    pen_x += sc.h_advance(gid);
+                    prev = Some(gid);
+                }
+                if item.shadow {
+                    self.staging.extend_from_slice(&self.main_scratch);
                 }
                 base_y -= line_h;
             }
@@ -617,33 +646,46 @@ impl TextRenderer {
         }
 
         if self.dirty {
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.atlas_tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &self.atlas_cpu,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(ATLAS_SIZE),
-                    rows_per_image: Some(ATLAS_SIZE),
-                },
-                wgpu::Extent3d {
-                    width: ATLAS_SIZE,
-                    height: ATLAS_SIZE,
-                    depth_or_array_layers: 1,
-                },
-            );
+            let y0 = self.dirty_y0.min(ATLAS_SIZE);
+            let y1 = self.dirty_y1.min(ATLAS_SIZE);
+            if y1 > y0 {
+                let rows = y1 - y0;
+                let byte_off = (y0 * ATLAS_SIZE) as usize;
+                let byte_end = (y1 * ATLAS_SIZE) as usize;
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.atlas_tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &self.atlas_cpu[byte_off..byte_end],
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(ATLAS_SIZE),
+                        rows_per_image: Some(rows),
+                    },
+                    wgpu::Extent3d {
+                        width: ATLAS_SIZE,
+                        height: rows,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
             self.dirty = false;
+            self.dirty_y0 = ATLAS_SIZE;
+            self.dirty_y1 = 0;
         }
 
-        let uniform = ScreenUniform {
-            resolution: [width.max(1) as f32, height.max(1) as f32],
-            _pad: [0.0; 2],
-        };
-        queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniform));
+        let res_key = (width.max(1), height.max(1));
+        if res_key != self.last_resolution {
+            self.last_resolution = res_key;
+            let uniform = ScreenUniform {
+                resolution: [res_key.0 as f32, res_key.1 as f32],
+                _pad: [0.0; 2],
+            };
+            queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniform));
+        }
 
         if self.staging.len() > self.instance_cap {
             self.instance_cap = self.staging.len().next_power_of_two();

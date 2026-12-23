@@ -106,6 +106,10 @@ pub(crate) fn build_mesh() -> Mesh {
         }
     }
     mesh.with_bias(f_start, -2.5);
+    // Hot yolk pustules break up the dome.
+    for (x, y, z, r) in [(-4.0, 3.0, 10.5, 3.4), (3.0, -5.5, 8.5, 2.8), (-6.0, -6.5, 5.0, 2.4)] {
+        mesh.ellipsoid(V3::new(x, y, z), V3::new(r, r, r), 8, 5, Material::Core);
+    }
     mesh
 }
 

@@ -1,6 +1,7 @@
 use std::f32::consts::{PI, TAU};
 
 use crate::render::sdf::{linear_rgba_f, mix_rgb, SdfBatch};
+use crate::render::vfx::CometStyle;
 use crate::render::text::{AlignX, AlignY, FontId, TextBatch};
 use crate::sim::config::{ISO_SCALE_X, ISO_SCALE_Y};
 use crate::sim::math::{to_iso_cam, Vec2};
@@ -215,7 +216,10 @@ pub fn tier_label(tier: PowerupTier) -> &'static str {
     }
 }
 
-/// Shared 3D spinning pickup / emblem rendered uniformly across world drops, HUD badges, and Guide rows.
+const GOLD: [u8; 3] = [255, 204, 86];
+const WINDOW: [u8; 3] = [9, 14, 28];
+
+/// Faceted capsule with the emblem of its effect, shared by world drops, HUD badges and Guide rows.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_powerup_emblem(
     kind: &str,
@@ -228,87 +232,389 @@ pub fn draw_powerup_emblem(
     alpha_batch: &mut SdfBatch,
     add_batch: &mut SdfBatch,
 ) {
+    draw_gem(kind, None, [cx, cy], r, col, fade, motion_t, alpha_batch, add_batch);
+}
+
+/// The silhouette says the tier before the emblem is read: round, cut, or spiked and gold.
+fn gem_outline(tier: PowerupTier, [cx, cy]: [f32; 2], r: f32, turn: f32) -> Vec<[f32; 2]> {
+    let shape: &[(f32, f32)] = match tier {
+        PowerupTier::Core => &[
+            (0.45, 1.05),
+            (0.95, 0.55),
+            (0.95, -0.55),
+            (0.45, -1.05),
+            (-0.45, -1.05),
+            (-0.95, -0.55),
+            (-0.95, 0.55),
+            (-0.45, 1.05),
+        ],
+        PowerupTier::Tactical => &[
+            (0.0, 1.22),
+            (1.06, 0.62),
+            (1.06, -0.62),
+            (0.0, -1.22),
+            (-1.06, -0.62),
+            (-1.06, 0.62),
+        ],
+        PowerupTier::Rare => &[
+            (0.0, 1.45),
+            (0.70, 0.86),
+            (1.27, 0.0),
+            (0.70, -0.86),
+            (0.0, -1.45),
+            (-0.70, -0.86),
+            (-1.27, 0.0),
+            (-0.70, 0.86),
+        ],
+    };
+    shape
+        .iter()
+        .map(|&(x, y)| [cx + x * r * turn, cy + y * r])
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_gem(
+    kind: &str,
+    weapon: Option<&str>,
+    at: [f32; 2],
+    r: f32,
+    col: [u8; 3],
+    fade: f32,
+    motion_t: f32,
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+) {
     let f = fade.clamp(0.0, 1.0);
     if f <= 0.005 || r <= 1.0 {
         return;
     }
-    let meta = powerup_meta(kind);
-    let bright = mix_rgb(col, [255, 255, 255], 0.45);
-    let bg_col = [10, 18, 30];
-
-    // Subtle tier ground halo / backing for immediate silhouette contrast
-    match meta.tier {
-        PowerupTier::Core => {
-            alpha_batch.circle(cx, cy, r * 1.04, linear_rgba_f(bg_col, 0.72 * f, 1.0));
-            alpha_batch.ring(
-                cx,
-                cy,
-                r,
-                r,
-                (r * 0.11).max(1.0),
-                linear_rgba_f(col, 0.78 * f, 1.15),
-            );
-        }
-        PowerupTier::Tactical => {
-            let oct = regular_poly(cx, cy, r * 1.08, 8, PI / 8.0);
-            alpha_batch.polygon(&oct, linear_rgba_f(bg_col, 0.78 * f, 1.0));
-            alpha_batch.polyline_closed(
-                &oct,
-                (r * 0.11).max(1.0),
-                linear_rgba_f(col, 0.85 * f, 1.2),
-            );
-        }
-        PowerupTier::Rare => {
-            let spin = motion_t * 1.4;
-            let hex_bg = regular_poly(cx, cy, r * 1.12, 6, spin * 0.35);
-            alpha_batch.polygon(&hex_bg, linear_rgba_f(bg_col, 0.82 * f, 1.0));
-            alpha_batch.polyline_closed(
-                &hex_bg,
-                (r * 0.12).max(1.1),
-                linear_rgba_f(bright, 0.90 * f, 1.35),
-            );
-            add_batch.arc(
-                cx,
-                cy,
-                r * 1.24,
-                (r * 0.09).max(0.9),
-                spin,
-                1.85,
-                linear_rgba_f(bright, 0.65 * f, 1.7),
-            );
-            add_batch.arc(
-                cx,
-                cy,
-                r * 1.24,
-                (r * 0.09).max(0.9),
-                spin + PI,
-                1.85,
-                linear_rgba_f(bright, 0.65 * f, 1.7),
-            );
-        }
+    let tier = powerup_meta(kind).tier;
+    let [cx, cy] = at;
+    // Narrowing and a travelling light read as a slow turn.
+    let turn = 1.0 - 0.10 * (motion_t * 1.7).sin().powi(2);
+    let light = 2.2 + (motion_t * 1.7).sin() * 1.3;
+    let rim = gem_outline(tier, at, r, turn);
+    alpha.polygon(
+        &gem_outline(tier, at, r + (r * 0.13).max(1.4), turn),
+        linear_rgba_f([4, 6, 14], 0.92 * f, 1.0),
+    );
+    for i in 0..rim.len() {
+        let (a, b) = (rim[i], rim[(i + 1) % rim.len()]);
+        let normal = ((a[1] + b[1]) * 0.5 - cy).atan2((a[0] + b[0]) * 0.5 - cx);
+        let lit = 0.5 + 0.5 * (normal - light).cos();
+        let shade = mix_rgb(
+            mix_rgb(col, [6, 8, 20], 0.62),
+            mix_rgb(col, [255, 255, 255], 0.35),
+            lit * lit,
+        );
+        alpha.triangle(at, a, b, linear_rgba_f(shade, f, 1.05));
     }
+    let window = gem_outline(tier, at, r * 0.76, turn);
+    alpha.polygon(&window, linear_rgba_f(mix_rgb(WINDOW, col, 0.10), 0.96 * f, 1.0));
+    alpha.glow(cx, cy, r * 0.95, 1.6, linear_rgba_f(col, 0.42 * f, 1.0));
+    let edge = if tier == PowerupTier::Rare {
+        GOLD
+    } else {
+        mix_rgb(col, [255, 255, 255], 0.5)
+    };
+    alpha.polyline_closed(&rim, (r * 0.09).max(0.9), linear_rgba_f(edge, f, 1.15));
 
-    crate::render::icons::draw_icon(
-        crate::render::icons::IconId::from_powerup(kind),
+    let glyph = Glyph {
         cx,
         cy,
-        r * 0.96,
-        col,
-        f,
-        motion_t,
-        false,
-        alpha_batch,
-        add_batch,
+        s: r * 0.70,
+        ink: linear_rgba_f(mix_rgb(col, [255, 255, 255], 0.62), f, 1.15),
+        tone: linear_rgba_f(col, f, 1.15),
+        dark: linear_rgba_f(WINDOW, f, 1.0),
+    };
+    glyph.draw(kind, weapon, alpha);
+
+    let sparkle = [cx - r * 0.62 * turn, cy + r * 0.72];
+    add.star_flash(
+        sparkle,
+        r * 0.62,
+        0.25,
+        0.0,
+        0.2,
+        linear_rgba_f(edge, 0.55 * f, 1.0),
     );
 }
 
-/// Renders a hovering world powerup pod with grounded shadow, tier beacon halo, magnet streak,
-/// shared vector emblem, and crisp hover tag.
+/// Bold emblem drawn in units of `s`, y up.
+struct Glyph {
+    cx: f32,
+    cy: f32,
+    s: f32,
+    ink: [f32; 4],
+    tone: [f32; 4],
+    dark: [f32; 4],
+}
+
+impl Glyph {
+    fn p(&self, x: f32, y: f32) -> [f32; 2] {
+        [self.cx + x * self.s, self.cy + y * self.s]
+    }
+
+    fn poly(&self, b: &mut SdfBatch, pts: &[(f32, f32)], color: [f32; 4]) {
+        let v: Vec<[f32; 2]> = pts.iter().map(|&(x, y)| self.p(x, y)).collect();
+        b.polygon(&v, color);
+    }
+
+    fn rect(&self, b: &mut SdfBatch, x0: f32, y0: f32, x1: f32, y1: f32, color: [f32; 4]) {
+        self.poly(b, &[(x0, y0), (x1, y0), (x1, y1), (x0, y1)], color);
+    }
+
+    fn line(&self, b: &mut SdfBatch, a: (f32, f32), c: (f32, f32), w: f32, color: [f32; 4]) {
+        let (p, q) = (self.p(a.0, a.1), self.p(c.0, c.1));
+        b.line(p[0], p[1], q[0], q[1], (w * self.s).max(0.9), color);
+    }
+
+    fn disc(&self, b: &mut SdfBatch, x: f32, y: f32, r: f32, color: [f32; 4]) {
+        let p = self.p(x, y);
+        b.circle(p[0], p[1], r * self.s, color);
+    }
+
+    /// Arrow head pointing along `dir` with its tip at `tip`.
+    fn head(&self, b: &mut SdfBatch, tip: (f32, f32), dir: (f32, f32), size: f32, color: [f32; 4]) {
+        let len = dir.0.hypot(dir.1).max(1e-3);
+        let (ux, uy) = (dir.0 / len, dir.1 / len);
+        let back = (tip.0 - ux * size, tip.1 - uy * size);
+        self.poly(
+            b,
+            &[
+                tip,
+                (back.0 - uy * size * 0.75, back.1 + ux * size * 0.75),
+                (back.0 + uy * size * 0.75, back.1 - ux * size * 0.75),
+            ],
+            color,
+        );
+    }
+
+    /// Arc of radius `r` from angle `a0` sweeping `sweep` radians.
+    fn curve(&self, b: &mut SdfBatch, r: f32, a0: f32, sweep: f32, w: f32, color: [f32; 4]) {
+        let mut last = (a0.cos() * r, a0.sin() * r);
+        for i in 1..=8 {
+            let a = a0 + sweep * i as f32 / 8.0;
+            let next = (a.cos() * r, a.sin() * r);
+            self.line(b, last, next, w, color);
+            last = next;
+        }
+    }
+
+    fn draw(&self, kind: &str, weapon: Option<&str>, b: &mut SdfBatch) {
+        let (ink, tone, dark) = (self.ink, self.tone, self.dark);
+        match kind {
+            "heal" => {
+                self.rect(b, -0.30, -0.85, 0.30, 0.85, ink);
+                self.rect(b, -0.85, -0.30, 0.85, 0.30, ink);
+            }
+            "shield" => {
+                let outer = [(0.0, 0.92), (0.82, 0.60), (0.66, -0.34), (0.0, -0.95), (-0.66, -0.34), (-0.82, 0.60)];
+                self.poly(b, &outer, ink);
+                self.poly(b, &outer.map(|(x, y)| (x * 0.60, y * 0.60)), dark);
+                self.poly(b, &[(0.0, 0.55), (0.0, -0.58), (-0.40, -0.20), (-0.49, 0.36)], tone);
+            }
+            "damage" => {
+                // Upright blade over a crossguard.
+                self.poly(b, &[(0.0, 1.0), (0.30, 0.55), (0.22, -0.28), (-0.22, -0.28), (-0.30, 0.55)], ink);
+                self.rect(b, -0.70, -0.50, 0.70, -0.28, tone);
+                self.rect(b, -0.14, -0.98, 0.14, -0.50, ink);
+            }
+            "speed" => {
+                for x in [-0.55, 0.15] {
+                    self.line(b, (x - 0.15, 0.68), (x + 0.45, 0.0), 0.32, ink);
+                    self.line(b, (x + 0.45, 0.0), (x - 0.15, -0.68), 0.32, ink);
+                }
+            }
+            "firerate" => {
+                for (x, lift) in [(-0.58, -0.10), (0.0, 0.14), (0.58, -0.10)] {
+                    self.rect(b, x - 0.20, lift - 0.70, x + 0.20, lift + 0.42, ink);
+                    self.poly(b, &[(x - 0.20, lift + 0.42), (x, lift + 0.84), (x + 0.20, lift + 0.42)], tone);
+                }
+                self.rect(b, -0.80, -0.55, 0.80, -0.40, dark);
+            }
+            "boost" => {
+                self.poly(
+                    b,
+                    &[(0.10, 1.0), (0.45, 0.35), (0.70, -0.25), (0.42, -0.82), (-0.05, -0.98), (-0.52, -0.76), (-0.70, -0.22), (-0.45, 0.30), (-0.30, -0.05), (-0.05, 0.45)],
+                    ink,
+                );
+                self.poly(b, &[(0.06, 0.05), (0.32, -0.45), (0.0, -0.76), (-0.28, -0.45)], tone);
+            }
+            "drone" => {
+                for side in [-1.0, 1.0] {
+                    self.line(b, (0.0, -0.05), (side * 0.72, 0.22), 0.18, tone);
+                    self.line(b, (side * 0.40, 0.52), (side * 1.0, 0.38), 0.16, ink);
+                    self.line(b, (side * 0.72, 0.22), (side * 0.71, 0.45), 0.14, ink);
+                }
+                self.disc(b, 0.0, -0.15, 0.48, ink);
+                self.disc(b, 0.0, -0.18, 0.21, dark);
+                self.disc(b, 0.0, -0.18, 0.11, tone);
+                self.line(b, (0.0, -0.58), (0.0, -0.95), 0.16, tone);
+            }
+            "magnet" => {
+                for i in 0..10 {
+                    let a0 = PI + PI * i as f32 / 10.0;
+                    let a1 = PI + PI * (i + 1) as f32 / 10.0;
+                    let at = |a: f32, r: f32| (a.cos() * r, a.sin() * r - 0.10);
+                    self.poly(b, &[at(a0, 0.82), at(a1, 0.82), at(a1, 0.36), at(a0, 0.36)], tone);
+                }
+                for side in [-1.0_f32, 1.0] {
+                    let (x0, x1) = (side * 0.36, side * 0.82);
+                    self.rect(b, x0.min(x1), -0.10, x0.max(x1), 0.42, tone);
+                    self.rect(b, x0.min(x1), 0.52, x0.max(x1), 0.90, ink);
+                }
+            }
+            "ricochet" => {
+                self.line(b, (-0.90, -0.78), (0.90, -0.78), 0.20, tone);
+                self.line(b, (-0.85, 0.70), (-0.05, -0.55), 0.22, ink);
+                self.line(b, (-0.05, -0.55), (0.55, 0.42), 0.22, ink);
+                self.head(b, (0.86, 0.90), (0.6, 0.97), 0.58, ink);
+            }
+            "homing" => {
+                self.curve(b, 0.72, 0.0, TAU, 0.17, tone);
+                for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                    self.line(b, (x * 0.48, y * 0.48), (x * 1.0, y * 1.0), 0.19, ink);
+                }
+                self.disc(b, 0.0, 0.0, 0.24, ink);
+            }
+            "chain" => {
+                self.poly(b, &[(0.18, 1.02), (-0.55, -0.05), (0.02, -0.05)], ink);
+                self.poly(b, &[(-0.18, -1.02), (0.55, 0.12), (-0.02, 0.12)], ink);
+                self.poly(b, &[(0.18, 1.02), (0.02, -0.05), (-0.02, 0.12)], ink);
+                self.disc(b, -0.68, 0.55, 0.17, tone);
+                self.disc(b, 0.68, -0.55, 0.17, tone);
+            }
+            "repulsor" => {
+                self.disc(b, 0.0, 0.0, 0.34, tone);
+                self.disc(b, 0.0, 0.0, 0.18, ink);
+                for dir in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                    let tip = (dir.0 * 1.10, dir.1 * 1.10);
+                    self.head(b, tip, dir, 0.60, ink);
+                }
+            }
+            "laser" => {
+                // Emitter, thick beam, burst where it lands.
+                self.rect(b, -1.0, -0.55, -0.52, 0.55, tone);
+                self.rect(b, -0.52, -0.30, 0.55, 0.30, ink);
+                self.rect(b, -0.52, -0.07, 0.55, 0.07, tone);
+                for (dx, dy) in [(1.0, 0.0), (0.45, 0.9), (0.45, -0.9), (-0.45, 0.9), (-0.45, -0.9)] {
+                    self.line(b, (0.55, 0.0), (0.55 + dx * 0.55, dy * 0.70), 0.15, ink);
+                }
+                self.disc(b, 0.55, 0.0, 0.34, ink);
+            }
+            "vortex" => {
+                for arm in 0..3 {
+                    let a0 = TAU * arm as f32 / 3.0;
+                    let at = |k: f32| {
+                        let (r, a) = (0.20 + 0.80 * k, a0 + 2.3 * k);
+                        (a.cos() * r, a.sin() * r)
+                    };
+                    for i in 0..6 {
+                        let (k0, k1) = (i as f32 / 6.0, (i + 1) as f32 / 6.0);
+                        self.line(b, at(k0), at(k1), 0.34 * (1.0 - k0 * 0.75), ink);
+                    }
+                }
+                self.disc(b, 0.0, 0.0, 0.26, tone);
+                self.disc(b, 0.0, 0.0, 0.13, dark);
+            }
+            "time_slow" => {
+                self.rect(b, -0.66, 0.74, 0.66, 0.96, tone);
+                self.rect(b, -0.66, -0.96, 0.66, -0.74, tone);
+                self.poly(b, &[(-0.54, 0.74), (0.54, 0.74), (0.07, 0.0), (-0.07, 0.0)], ink);
+                self.poly(b, &[(-0.07, 0.0), (0.07, 0.0), (0.54, -0.74), (-0.54, -0.74)], ink);
+                self.poly(b, &[(-0.27, 0.38), (0.27, 0.38), (0.0, 0.0)], dark);
+            }
+            "ultra" => {
+                for i in 0..8 {
+                    let a = TAU * i as f32 / 8.0 + PI * 0.5;
+                    let long = if i % 2 == 0 { 1.12 } else { 0.72 };
+                    let side = |d: f32| ((a + d).cos() * 0.34, (a + d).sin() * 0.34);
+                    self.poly(b, &[(a.cos() * long, a.sin() * long), side(0.9), (0.0, 0.0), side(-0.9)], ink);
+                }
+                self.disc(b, 0.0, 0.0, 0.30, tone);
+                self.disc(b, 0.0, 0.0, 0.14, ink);
+            }
+            _ => self.weapon(weapon.unwrap_or("basic"), b),
+        }
+    }
+
+    /// Side view of the gun inside a weapon pod, muzzle to the right.
+    fn weapon(&self, key: &str, b: &mut SdfBatch) {
+        let (ink, tone, dark) = (self.ink, self.tone, self.dark);
+        let grip = |b: &mut SdfBatch, x: f32| {
+            self.poly(b, &[(x, -0.05), (x + 0.36, -0.05), (x + 0.18, -0.82), (x - 0.20, -0.82)], tone);
+        };
+        match key {
+            "heavy" => {
+                grip(b, -0.45);
+                self.rect(b, -0.95, -0.12, 0.45, 0.55, ink);
+                self.rect(b, 0.45, -0.24, 1.0, 0.68, tone);
+                self.rect(b, -0.70, 0.08, 0.20, 0.32, dark);
+            }
+            "rapid" => {
+                grip(b, -0.62);
+                self.rect(b, -0.95, -0.22, -0.20, 0.62, ink);
+                for y in [-0.12, 0.20, 0.52] {
+                    self.rect(b, -0.20, y - 0.09, 1.02, y + 0.09, ink);
+                }
+                self.rect(b, 0.55, -0.26, 0.72, 0.66, tone);
+            }
+            "railgun" => {
+                grip(b, -0.62);
+                self.rect(b, -0.98, -0.12, -0.30, 0.52, ink);
+                self.rect(b, -0.30, 0.36, 1.05, 0.56, ink);
+                self.rect(b, -0.30, -0.16, 1.05, 0.04, ink);
+                for x in [-0.05, 0.35, 0.75] {
+                    self.rect(b, x, 0.04, x + 0.14, 0.36, tone);
+                }
+            }
+            "spread" => {
+                for (dx, dy) in [(0.85, 0.62), (1.0, 0.0), (0.85, -0.62)] {
+                    self.line(b, (-0.55, 0.0), (-0.55 + dx, dy), 0.16, tone);
+                    self.head(b, (-0.35 + dx * 1.35, dy * 1.35), (dx, dy), 0.46, ink);
+                }
+                self.disc(b, -0.66, 0.0, 0.30, ink);
+            }
+            "plasma" => {
+                self.curve(b, 0.86, 0.5, 2.3, 0.17, tone);
+                self.curve(b, 0.86, 0.5 + PI, 2.3, 0.17, tone);
+                self.disc(b, 0.0, 0.0, 0.56, tone);
+                self.disc(b, -0.06, 0.06, 0.38, ink);
+            }
+            "flak" => {
+                for i in 0..8 {
+                    let a = TAU * i as f32 / 8.0;
+                    self.line(b, (a.cos() * 0.45, a.sin() * 0.45), (a.cos() * 0.78, a.sin() * 0.78), 0.14, tone);
+                    self.disc(b, a.cos() * 0.92, a.sin() * 0.92, 0.15, ink);
+                }
+                self.disc(b, 0.0, 0.0, 0.32, ink);
+            }
+            "mortar" => {
+                self.line(b, (-0.45, -0.55), (0.30, 0.35), 0.52, ink);
+                self.line(b, (0.18, 0.21), (0.34, 0.40), 0.70, tone);
+                self.line(b, (-0.30, -0.45), (-0.85, -0.90), 0.18, tone);
+                self.line(b, (-0.20, -0.35), (0.35, -0.90), 0.18, tone);
+                self.disc(b, 0.70, 0.78, 0.27, ink);
+            }
+            _ => {
+                grip(b, -0.45);
+                self.rect(b, -0.85, -0.10, 0.60, 0.50, ink);
+                self.rect(b, 0.60, 0.04, 1.0, 0.38, tone);
+                self.rect(b, -0.60, 0.50, -0.30, 0.68, tone);
+            }
+        }
+    }
+}
+
+/// A floating capsule over its floor sigil, under a shaft of light.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_powerup_pickup(
     pos: Vec2,
     kind: &str,
-    ttl: f32,
+    weapon: Option<&str>,
+    fade: f32,
     col: [u8; 3],
     player_pos: Vec2,
     cam_world: Vec2,
@@ -324,83 +630,85 @@ pub fn draw_powerup_pickup(
     ui_scale: f32,
 ) {
     let meta = powerup_meta(kind);
-    let rare = is_rare_powerup(kind);
-    let fade = if ttl < 3.0 {
-        0.48 + 0.52 * (motion_t * 14.0).sin()
-    } else {
-        1.0
-    };
+    let rare = is_rare_powerup(kind) || meta.tier == PowerupTier::Rare;
+    let calm = motion_t == 0.0;
     let phase = pos.x * 0.04 + pos.y * 0.03;
-    let bob = (motion_t * 3.8 + phase).sin() * 3.5;
-    let (sx, sy_floor) = to_iso_cam(pos, cam_world, view_w, view_h, shake);
-    let sy = sy_floor + 11.0 + bob;
+    let seed = (phase * 0.37).rem_euclid(1.0);
+    let bob = (motion_t * 3.8 + phase).sin() * 3.0;
+    let (sx, floor) = to_iso_cam(pos, cam_world, view_w, view_h, shake);
+    let r = match meta.tier {
+        PowerupTier::Core => 15.0,
+        PowerupTier::Tactical => 15.5,
+        PowerupTier::Rare => 16.0,
+    };
+    let sy = floor + 30.0 + bob;
+    let accent = if rare { GOLD } else { col };
 
-    // Grounded elliptical shadow + iso floor beacon
-    let ground_rx = if rare { 21.0 } else { 15.0 };
-    let ground_ry = ground_rx * (ISO_SCALE_Y / ISO_SCALE_X);
     alpha_batch.ellipse(
         sx,
-        sy_floor - 1.0,
-        ground_rx * 0.85,
-        ground_ry * 0.72,
+        floor,
+        r * 0.9,
+        r * 0.9 * (ISO_SCALE_Y / ISO_SCALE_X),
         0.0,
         linear_rgba_f([0, 0, 0], 0.45 * fade, 1.0),
     );
     if enable_edges {
-        let pulse = 0.55 + 0.45 * (motion_t * 4.5 + phase).sin();
-        add_batch.ring(
-            sx,
-            sy_floor,
-            ground_rx * (1.0 + 0.14 * pulse),
-            ground_ry * (1.0 + 0.14 * pulse),
-            if rare { 2.4 } else { 1.6 },
-            linear_rgba_f(col, (0.42 + 0.25 * pulse) * fade, 1.55),
-        );
-        add_batch.line(
-            sx,
-            sy_floor,
-            sx,
-            sy,
-            1.6,
-            linear_rgba_f(col, 0.45 * fade, 1.5),
+        add_batch.sigil(
+            [sx, floor],
+            if rare { 27.0 } else { 21.0 },
+            if rare { 1.0 } else { 0.0 },
+            rare,
+            motion_t + phase,
+            linear_rgba_f(col, if rare { 0.34 } else { 0.42 } * fade, 1.0),
         );
     }
-
-    // Magnet pull energy thread toward player when close
-    let dist_player = (player_pos - pos).length();
-    if dist_player < 210.0 && dist_player > 18.0 {
-        let (px, py) = to_iso_cam(player_pos, cam_world, view_w, view_h, shake);
-        let intensity = ((210.0 - dist_player) / 192.0).clamp(0.0, 1.0);
-        add_batch.line(
-            sx,
-            sy,
-            px,
-            py + 6.0,
-            1.6 * intensity + 0.8,
-            linear_rgba_f(col, 0.35 * intensity * fade, 1.55),
-        );
-    }
-
-    let pod_r = match meta.tier {
-        PowerupTier::Rare => 14.5,
-        PowerupTier::Tactical => 13.0,
-        PowerupTier::Core => 12.0,
-    };
     if enable_glow {
-        add_batch.glow(
-            sx,
-            sy,
-            pod_r * 2.1,
-            1.85,
-            linear_rgba_f(col, if rare { 0.46 * fade } else { 0.30 * fade }, 1.65),
+        // Starts behind the capsule's crown so the emblem stays clean.
+        add_batch.light_pillar(
+            [sx, sy + r * 1.1],
+            if rare { 17.0 } else { 11.0 },
+            if rare { 104.0 } else { 60.0 },
+            motion_t,
+            seed,
+            linear_rgba_f(col, if rare { 0.50 } else { 0.38 } * fade, 1.0),
+        );
+        if rare {
+            add_batch.light_pillar(
+                [sx, sy + r * 1.1],
+                6.0,
+                132.0,
+                motion_t * 1.3,
+                (seed + 0.5).fract(),
+                linear_rgba_f(GOLD, 0.45 * fade, 1.0),
+            );
+        }
+    }
+
+    // Short streak toward the ship once it is close enough to be pulled.
+    let to_player = player_pos - pos;
+    let dist = to_player.length();
+    if dist < 210.0 && dist > 34.0 {
+        let (px, py) = to_iso_cam(player_pos, cam_world, view_w, view_h, shake);
+        let (dx, dy) = (px - sx, py - sy);
+        let len = dx.hypot(dy).max(1.0);
+        let reach = len.min(46.0);
+        let near = ((210.0 - dist) / 176.0).clamp(0.0, 1.0);
+        alpha_batch.comet(
+            [sx + dx / len * reach, sy + dy / len * reach],
+            [sx, sy],
+            3.0 + near * 1.5,
+            CometStyle::Spark,
+            motion_t,
+            seed,
+            linear_rgba_f(col, (0.35 + 0.55 * near) * fade, 1.1),
         );
     }
 
-    draw_powerup_emblem(
+    draw_gem(
         kind,
-        sx,
-        sy,
-        pod_r,
+        weapon,
+        [sx, sy],
+        r,
         col,
         fade,
         motion_t,
@@ -408,13 +716,29 @@ pub fn draw_powerup_pickup(
         add_batch,
     );
 
-    if enable_edges && (rare || dist_player < 160.0) {
+    if rare {
+        for k in 0..3 {
+            let a = motion_t * 2.1 + phase + TAU * k as f32 / 3.0;
+            let at = [sx + a.cos() * r * 1.75, sy + a.sin() * r * 0.62];
+            if calm {
+                add_batch.circle(at[0], at[1], 1.5, linear_rgba_f(accent, 0.8 * fade, 1.2));
+            } else {
+                add_batch.star_flash(at, 7.5, 0.15, a, 0.3, linear_rgba_f(accent, 0.9 * fade, 1.1));
+            }
+        }
+    }
+
+    if enable_edges && (rare || dist < 160.0) {
+        let label = match weapon {
+            Some(key) => key.to_uppercase(),
+            None => meta.short_code.to_string(),
+        };
         ui_text.draw(
-            meta.short_code,
+            &label,
             FontId::Bold,
             ui_scaled_font_px(9.5, ui_scale, 8.5, 12.5),
             sx,
-            sy + pod_r + 9.0,
+            sy + r * 1.45 + 5.0,
             AlignX::Center,
             AlignY::Bottom,
             mix_rgb(col, [255, 255, 255], 0.55),
@@ -422,13 +746,4 @@ pub fn draw_powerup_pickup(
             true,
         );
     }
-}
-
-fn regular_poly(cx: f32, cy: f32, r: f32, sides: usize, rot: f32) -> Vec<[f32; 2]> {
-    let mut pts = Vec::with_capacity(sides);
-    for i in 0..sides {
-        let a = rot + (i as f32 / sides as f32) * TAU;
-        pts.push([cx + a.cos() * r, cy + a.sin() * r]);
-    }
-    pts
 }

@@ -12,6 +12,7 @@ use crate::sim::achievements::{
 };
 use crate::sim::archetypes::{normalize_archetype_id, DEFAULT_ARCHETYPE_ID};
 use crate::sim::daily::{challenge_for_date, normalise_date, DailyResult};
+use crate::sim::meta::{stardust_for_run, MetaUpgrades, META_UPGRADES};
 use crate::sim::mutators::normalize_selection;
 use crate::sim::replay::SIMULATION_RULES_VERSION;
 use crate::sim::skins::{UnlockRule, DEFAULT_SKIN_ID, SKINS};
@@ -54,6 +55,9 @@ pub struct ProgressData {
     pub bosses_seen: Vec<String>,
     /// Arena shapes with at least one cleared wave (subset of `ARENA_SHAPES`).
     pub arenas_cleared: Vec<String>,
+    /// Currency for hangar upgrades.
+    pub stardust: i32,
+    pub meta: MetaUpgrades,
     pub extra: BTreeMap<String, Value>,
 }
 
@@ -102,6 +106,8 @@ const KNOWN_KEYS: &[&str] = &[
     "daily_runs",
     "bosses_seen",
     "arenas_cleared",
+    "stardust",
+    "meta_upgrades",
 ];
 
 pub fn default_progress() -> ProgressData {
@@ -120,6 +126,8 @@ pub fn default_progress() -> ProgressData {
         daily_runs: 0,
         bosses_seen: Vec::new(),
         arenas_cleared: Vec::new(),
+        stardust: 0,
+        meta: MetaUpgrades::default(),
         extra: BTreeMap::new(),
     }
 }
@@ -259,8 +267,22 @@ fn from_json_map(map: Map<String, Value>) -> ProgressData {
         daily_runs: coerce_non_neg_i32(&map, "daily_runs", 0),
         bosses_seen: coerce_known_names(&map, "bosses_seen", BOSS_KINDS),
         arenas_cleared: coerce_known_names(&map, "arenas_cleared", ARENA_SHAPES),
+        stardust: coerce_non_neg_i32(&map, "stardust", 0),
+        meta: parse_meta(&map),
         extra,
     }
+}
+
+/// Upgrade levels are stored by key, so reordering the table never moves a purchase.
+fn parse_meta(map: &Map<String, Value>) -> MetaUpgrades {
+    let mut meta = MetaUpgrades::default();
+    if let Some(Value::Object(levels)) = map.get("meta_upgrades") {
+        for (i, def) in META_UPGRADES.iter().enumerate() {
+            let lv = levels.get(def.key).and_then(value_to_i64).unwrap_or(0);
+            meta.0[i] = lv.clamp(0, def.max_level as i64) as u8;
+        }
+    }
+    meta
 }
 
 fn to_json_map(data: &ProgressData) -> Map<String, Value> {
@@ -311,6 +333,20 @@ fn to_json_map(data: &ProgressData) -> Map<String, Value> {
             data.arenas_cleared
                 .iter()
                 .map(|s| Value::String(s.clone()))
+                .collect(),
+        ),
+    );
+    map.insert(
+        "stardust".to_string(),
+        Value::Number(data.stardust.max(0).into()),
+    );
+    map.insert(
+        "meta_upgrades".to_string(),
+        Value::Object(
+            META_UPGRADES
+                .iter()
+                .enumerate()
+                .map(|(i, def)| (def.key.to_string(), Value::Number(data.meta.level(i).into())))
                 .collect(),
         ),
     );
@@ -561,6 +597,9 @@ pub fn end_run(run: &RunStats, ctx: &RunContext, path: &Path) -> EndRunSummary {
     let run = prepared_run(run, ctx);
     let mut data = load_progress(path);
     apply_run(&mut data, &run);
+    data.stardust = data
+        .stardust
+        .saturating_add(stardust_for_run(run.wave, run.kills, run.boss_kills));
     let new_achievements = evaluate_achievements(&run, &mut data);
     let new_skins = refresh_skin_unlocks(&mut data);
     let daily = daily_key(ctx).and_then(|key| {

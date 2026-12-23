@@ -151,6 +151,7 @@ impl ThunderLine {
 
 /// Ocular Abyss: movement-only containment ring that tightens player space while
 /// allowing all player shots, beams, mortars, and Ultras to pass unobstructed.
+/// It never pulls anyone in, and a dash breaks out of it.
 #[derive(Debug, Clone)]
 pub struct ArenaCage {
     pub owner_id: u64,
@@ -162,7 +163,8 @@ pub struct ArenaCage {
     pub warn_total: f32,
     pub warn_left: f32,
     pub ttl: f32,
-    pub contact_damage: i32,
+    /// Set once the player was outside, or dashed through the wall. The cage then ignores them.
+    pub escaped: bool,
 }
 
 /// Ocular Abyss: telegraphed radial void meteor strike inside/around the cage.
@@ -176,6 +178,67 @@ pub struct BossMeteor {
     pub warn_total: f32,
     pub warn_left: f32,
     pub color: [u8; 3],
+}
+
+/// Radius a ground shockwave starts from.
+pub const SHOCK_RING_START: f32 = 24.0;
+
+/// Ground shockwave: a ring that expands from an impact and hits only as its front passes.
+/// The player dashes through the front or outruns it past `max_radius`.
+#[derive(Debug, Clone)]
+pub struct ShockRing {
+    pub owner_id: u64,
+    pub source: String,
+    pub center: Vec2,
+    pub radius: f32,
+    pub speed: f32,
+    pub max_radius: f32,
+    /// Thickness of the damaging front.
+    pub band: f32,
+    pub damage: i32,
+    /// Seconds until the ring starts to expand.
+    pub delay: f32,
+    pub color: [u8; 3],
+    pub hit_done: bool,
+}
+
+impl ShockRing {
+    pub fn new(owner_id: u64, source: &str, center: Vec2, max_radius: f32, damage: i32) -> Self {
+        Self {
+            owner_id,
+            source: source.to_string(),
+            center,
+            radius: SHOCK_RING_START,
+            speed: 230.0,
+            max_radius,
+            band: 20.0,
+            damage,
+            delay: 0.0,
+            color: [255, 150, 80],
+            hit_done: false,
+        }
+    }
+
+    pub fn with_delay(mut self, delay: f32) -> Self {
+        self.delay = delay;
+        self
+    }
+
+    pub fn with_speed(mut self, speed: f32) -> Self {
+        self.speed = speed;
+        self
+    }
+
+    pub fn with_color(mut self, color: [u8; 3]) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// True while the front overlaps a circle at `pos`.
+    pub fn front_touches(&self, pos: Vec2, radius: f32) -> bool {
+        self.delay <= 0.0
+            && ((pos - self.center).length() - self.radius).abs() <= self.band * 0.5 + radius
+    }
 }
 
 /// Origin Nexus: floating crystal spear hovering on an arc -> crisp lock rail -> launch.

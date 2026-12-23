@@ -18,7 +18,23 @@ pub const DEFAULT_MAX_VOICES: usize = 24;
 const MIN_PITCH: f32 = 0.05;
 const VOICE_MARGIN: Duration = Duration::from_millis(250);
 
-/// (name, volume, pitch_jitter, min_gap_seconds) verbatim from Python `audio_cues.py`.
+/// Music track names the game passes to `play_music`, each backed by `music_{name}.wav`.
+pub const MUSIC_TRACKS: &[&str] = &["menu", "game", "boss", "game_over"];
+
+/// Crossfade between the game and boss tracks.
+const COMBAT_FADE_S: f32 = 1.0;
+/// Boss music keeps playing this long after the last boss dies, so it does not flap.
+const BOSS_HOLD_S: f32 = 1.5;
+const LOW_HEALTH_FRAC: f32 = 0.25;
+const LOW_HEALTH_DUCK: f32 = 0.8;
+const HEARTBEAT_PERIOD_S: f32 = 1.0;
+const FOCUS_DUCK: f32 = 0.45;
+/// Focus ducks the music fast and lets it come back slowly.
+const FOCUS_FALL_S: f32 = 0.08;
+const LEVEL_RECOVER_S: f32 = 0.6;
+
+/// (name, volume, pitch_jitter, min_gap_seconds) verbatim from Python `audio_cues.py`,
+/// plus the cues added with the boss, dodge, signature and evolution systems.
 pub const CUE_SPECS: &[(&str, f32, f32, f32)] = &[
     ("ricochet", 0.55, 0.06, 0.05),
     ("homing_lock", 0.55, 0.00, 0.25),
@@ -41,6 +57,12 @@ pub const CUE_SPECS: &[(&str, f32, f32, f32)] = &[
     ("skin_select", 0.50, 0.00, 0.10),
     ("mutator_toggle", 0.50, 0.00, 0.08),
     ("hangar_move", 0.40, 0.00, 0.06),
+    ("perfect_dodge", 0.80, 0.02, 0.15),
+    ("boss_break", 0.90, 0.00, 0.50),
+    ("signature_cast", 0.85, 0.00, 1.00),
+    ("evolution", 0.90, 0.00, 1.00),
+    ("reroll", 0.60, 0.05, 0.05),
+    ("heartbeat", 0.55, 0.00, 0.80),
 ];
 
 #[derive(Clone)]
@@ -84,6 +106,8 @@ struct SoundBank {
 struct VoiceEntry {
     sink: Sink,
     expires: Instant,
+    volume: f32,
+    started: Instant,
 }
 
 struct MusicTrack {
@@ -91,6 +115,14 @@ struct MusicTrack {
     gain: f32,
     target: f32,
     rate: f32,
+}
+
+/// What the run reported this frame; consumed by the next `update`.
+#[derive(Clone, Copy)]
+struct CombatInput {
+    boss: bool,
+    hp_frac: f32,
+    focus: bool,
 }
 
 fn clamp01(v: f32, default: f32) -> f32 {
@@ -113,6 +145,31 @@ fn approach(value: f32, target: f32, rate: f32, dt: f32) -> f32 {
     }
 }
 
+/// Moves a level toward its target, with separate fall and rise times in seconds.
+fn level_toward(value: f32, target: f32, fall_s: f32, rise_s: f32, dt: f32) -> f32 {
+    let secs = if target < value { fall_s } else { rise_s };
+    approach(value, target, if secs > 0.0 { 1.0 / secs } else { 0.0 }, dt)
+}
+
+/// WAV file for a music track name, or None for names the game does not use.
+fn music_file(name: &str) -> Option<&'static str> {
+    match name {
+        "menu" => Some("music_menu.wav"),
+        "game" => Some("music_game.wav"),
+        "boss" => Some("music_boss.wav"),
+        "game_over" => Some("music_game_over.wav"),
+        _ => None,
+    }
+}
+
+/// Cues that must sound even when every voice is busy.
+fn is_important(name: &str) -> bool {
+    name.starts_with("boss")
+        || name.starts_with("hurt")
+        || name.starts_with("ultra")
+        || matches!(name, "signature_cast" | "evolution" | "kill_big")
+}
+
 pub struct AudioManager {
     pub sfx_volume: f32,
     pub music_volume: f32,
@@ -132,6 +189,11 @@ pub struct AudioManager {
     duck_level: f32,
     duck_target: f32,
     duck_rate: f32,
+    combat: Option<CombatInput>,
+    boss_hold_s: f32,
+    hp_level: f32,
+    focus_level: f32,
+    heartbeat_clock: f32,
     start_instant: Instant,
 }
 
@@ -188,6 +250,11 @@ impl AudioManager {
             duck_level: 1.0,
             duck_target: 1.0,
             duck_rate: 0.0,
+            combat: None,
+            boss_hold_s: 0.0,
+            hp_level: 1.0,
+            focus_level: 1.0,
+            heartbeat_clock: 0.0,
             start_instant: Instant::now(),
         }
     }
@@ -240,7 +307,8 @@ impl AudioManager {
         }
 
         self.prune_voices(now);
-        if self.voices.len() >= self.max_voices {
+        let important = is_important(name);
+        if self.voices.len() >= self.max_voices && !important {
             return;
         }
 
@@ -270,10 +338,16 @@ impl AudioManager {
         sink.set_speed(pitch);
         sink.append(clip.source());
 
+        // A full bank gives way to an important cue by dropping its quietest voice.
+        if self.voices.len() >= self.max_voices {
+            self.evict_quietest_voice();
+        }
         let dur = Duration::from_secs_f32((clip.duration_s / pitch).max(0.0));
         self.voices.push(VoiceEntry {
             sink,
             expires: now + dur + VOICE_MARGIN,
+            volume: eff_vol,
+            started: now,
         });
         if gap > 0.0 {
             self.last_played.insert(name.to_string(), now);
@@ -343,12 +417,14 @@ impl AudioManager {
         if !self.available {
             return;
         }
+        let step = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
+        self.update_combat(step);
+
         if let Some((name, fade_s)) = self.pending_music.clone() {
             if self.start_music_track(&name, fade_s) {
                 self.pending_music = None;
             }
         }
-        let step = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
         self.prune_voices(Instant::now());
 
         let mut i = 0;
@@ -369,6 +445,16 @@ impl AudioManager {
             self.duck_level = approach(self.duck_level, self.duck_target, self.duck_rate, step);
         }
         self.apply_music_volumes();
+    }
+
+    /// Called every frame during a run. Switching and mixing happen in `update`,
+    /// so the music follows the same clock as the rest of the frame.
+    pub fn set_combat_state(&mut self, boss_active: bool, hp_frac: f32, focus: bool) {
+        self.combat = Some(CombatInput {
+            boss: boss_active,
+            hp_frac,
+            focus,
+        });
     }
 
     pub fn pause_all(&mut self) {
@@ -417,6 +503,57 @@ impl AudioManager {
         self.start_instant.elapsed().as_secs_f32()
     }
 
+    /// Chooses the game or boss track, and runs the low-health and focus mix.
+    fn update_combat(&mut self, step: f32) {
+        let input = self.combat.take();
+        let boss = input.is_some_and(|c| c.boss);
+        if boss {
+            self.boss_hold_s = BOSS_HOLD_S;
+        } else {
+            self.boss_hold_s = (self.boss_hold_s - step).max(0.0);
+        }
+
+        let low_health = input.is_some_and(|c| c.hp_frac < LOW_HEALTH_FRAC);
+        let focus = input.is_some_and(|c| c.focus);
+
+        if input.is_some() {
+            let want = if self.boss_hold_s > 0.0 { "boss" } else { "game" };
+            if self.current_music.as_deref() != Some(want) {
+                self.play_music(Some(want), COMBAT_FADE_S);
+            }
+        }
+
+        self.hp_level = level_toward(
+            self.hp_level,
+            if low_health { LOW_HEALTH_DUCK } else { 1.0 },
+            LEVEL_RECOVER_S,
+            LEVEL_RECOVER_S,
+            step,
+        );
+        self.focus_level = level_toward(
+            self.focus_level,
+            if focus { FOCUS_DUCK } else { 1.0 },
+            FOCUS_FALL_S,
+            LEVEL_RECOVER_S,
+            step,
+        );
+
+        if low_health {
+            self.heartbeat_clock += step;
+            if self.heartbeat_clock >= HEARTBEAT_PERIOD_S {
+                self.heartbeat_clock -= HEARTBEAT_PERIOD_S;
+                self.cue("heartbeat", 1.0);
+            }
+        } else {
+            self.heartbeat_clock = 0.0;
+        }
+    }
+
+    /// Combat mix multiplier, kept apart from the `duck()` level that screens set.
+    fn music_scale(&self) -> f32 {
+        self.duck_level * self.hp_level * self.focus_level
+    }
+
     fn start_music_track(&mut self, name: &str, fade_s: f32) -> bool {
         let clip = {
             let guard = self.bank.lock().ok();
@@ -437,7 +574,7 @@ impl AudioManager {
         let initial_gain = if rate > 0.0 { 0.0 } else { 1.0 };
 
         sink.set_volume(clamp01(
-            self.music_volume * initial_gain * self.duck_level,
+            self.music_volume * initial_gain * self.music_scale(),
             0.0,
         ));
         sink.append(clip.source().repeat_infinite());
@@ -471,13 +608,32 @@ impl AudioManager {
 
     fn apply_music_volumes(&self) {
         for tr in &self.tracks {
-            let vol = clamp01(self.music_volume * tr.gain * self.duck_level, 0.0);
+            let vol = clamp01(self.music_volume * tr.gain * self.music_scale(), 0.0);
             tr.sink.set_volume(vol);
         }
     }
 
     fn prune_voices(&mut self, now: Instant) {
         self.voices.retain(|v| !v.sink.empty() && now < v.expires);
+    }
+
+    /// Stops the quietest voice, and the oldest of those, to make room for an important cue.
+    fn evict_quietest_voice(&mut self) {
+        let victim = self
+            .voices
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                a.volume
+                    .partial_cmp(&b.volume)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.started.cmp(&b.started))
+            })
+            .map(|(i, _)| i);
+        if let Some(i) = victim {
+            let voice = self.voices.swap_remove(i);
+            voice.sink.stop();
+        }
     }
 
     fn get_or_load_sfx(&self, name: &str) -> Option<DecodedClip> {
@@ -496,14 +652,9 @@ impl AudioManager {
     }
 
     fn try_sync_load_music(&self, name: &str) -> Option<DecodedClip> {
-        let filename = match name {
-            "menu" => "music_menu.wav",
-            "battle" => "music_battle.wav",
-            _ => return None,
-        };
+        let filename = music_file(name)?;
         let dir = self.audio_dir.as_ref()?;
-        let path = dir.join(filename);
-        let decoded = DecodedClip::from_wav(&path);
+        let decoded = DecodedClip::from_wav(&dir.join(filename));
         if let Ok(mut guard) = self.bank.lock() {
             guard.music.insert(name.to_string(), decoded.clone());
         }
@@ -512,11 +663,14 @@ impl AudioManager {
 }
 
 fn preload_all_audio(dir: &Path, bank: &Arc<Mutex<SoundBank>>) {
-    // Load menu music first so title music can begin immediately.
-    for (key, file) in [("menu", "music_menu.wav"), ("battle", "music_battle.wav")] {
+    // Load music first so title music can begin immediately.
+    for name in MUSIC_TRACKS {
+        let Some(file) = music_file(name) else {
+            continue;
+        };
         let decoded = DecodedClip::from_wav(&dir.join(file));
         if let Ok(mut guard) = bank.lock() {
-            guard.music.entry(key.to_string()).or_insert(decoded);
+            guard.music.entry(name.to_string()).or_insert(decoded);
         }
     }
 

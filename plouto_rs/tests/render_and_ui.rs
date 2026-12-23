@@ -136,14 +136,13 @@ fn floor_cache_and_sdf_geometry_generation() {
             !alpha.instances.is_empty(),
             "floor alpha instances empty for map {map}"
         );
-        assert!(
-            !add.instances.is_empty(),
-            "floor add rim/beacons empty for map {map}"
-        );
+        // Floor lights stay in the alpha layer; additive ones would shine over the ships.
+        assert!(add.instances.is_empty());
+        assert!(alpha.instances.iter().any(|i| i.kind == 6));
         for inst in alpha.instances.iter().chain(add.instances.iter()) {
             assert!(inst.p0[0].is_finite() && inst.p0[1].is_finite());
             assert!(inst.p1[0].is_finite() && inst.p1[1].is_finite());
-            assert!(inst.kind <= 4);
+            assert!(inst.kind <= 6);
         }
     }
 }
@@ -677,6 +676,7 @@ fn all_11_enemies_and_8_bosses_render_in_all_headings() {
             );
             assert!(
                 !add.instances.is_empty()
+                    || alpha.instances.iter().any(|i| i.kind >= 10)
                     || matches!(behavior, "boss_abyss_gaze" | "boss_eclipse_archon"),
                 "{behavior} drew no model effects"
             );
@@ -769,7 +769,9 @@ fn all_11_enemies_and_8_bosses_render_in_all_headings() {
         w_alpha.instances.len() > 150,
         "expected rich enemy+boss SDF geometry"
     );
-    assert!(w_add.instances.len() > 80, "expected HDR glow/FX geometry");
+    // Shaded materials glow from either batch.
+    let glowing = w_add.instances.len() + w_alpha.instances.iter().filter(|i| i.kind >= 10).count();
+    assert!(glowing > 80, "expected HDR glow/FX geometry, got {glowing}");
     for inst in w_alpha
         .instances
         .iter()
@@ -1495,6 +1497,8 @@ fn bomber_3d_model_matches_mine_layer_art_and_fuse_pulse() {
         let effects = add
             .instances
             .iter()
+            // Engine plumes and charges are shaded materials in the alpha batch.
+            .chain(alpha.instances.iter().filter(|i| i.kind >= 10))
             .map(|instance| instance.color)
             .collect();
         (coords, colors, effects)
@@ -1617,6 +1621,8 @@ fn ranged_3d_model_matches_gunship_art_and_articulates_its_cannons() {
         let effects = add
             .instances
             .iter()
+            // Engine plumes and charges are shaded materials in the alpha batch.
+            .chain(alpha.instances.iter().filter(|i| i.kind >= 10))
             .map(|instance| instance.color)
             .collect();
         (coords, colors, effects)
@@ -1748,6 +1754,8 @@ fn sniper_3d_model_matches_railgun_art_and_charges_its_channel() {
         let effects = add
             .instances
             .iter()
+            // Engine plumes and charges are shaded materials in the alpha batch.
+            .chain(alpha.instances.iter().filter(|i| i.kind >= 10))
             .map(|instance| instance.color)
             .collect();
         (coords, colors, effects)
@@ -2005,6 +2013,8 @@ fn spitter_3d_model_matches_acid_gunship_art_and_animates_its_reservoirs() {
         let effects = add
             .instances
             .iter()
+            // Engine plumes and charges are shaded materials in the alpha batch.
+            .chain(alpha.instances.iter().filter(|i| i.kind >= 10))
             .map(|instance| instance.color)
             .collect();
         (coords, colors, effects)
@@ -2500,6 +2510,8 @@ fn egg_sac_3d_model_splits_its_shell_as_hatching_approaches() {
         let effects = add
             .instances
             .iter()
+            // Engine plumes and charges are shaded materials in the alpha batch.
+            .chain(alpha.instances.iter().filter(|i| i.kind >= 10))
             .map(|instance| {
                 [
                     instance.p1[0],
@@ -2779,7 +2791,7 @@ fn rules_v18_boss_substates_and_hazards_render_cleanly() {
         warn_total: 0.6,
         warn_left: 0.0,
         ttl: 5.0,
-        contact_damage: 10,
+        escaped: false,
     });
     state.boss_meteors.push(BossMeteor {
         owner_id: 1,
@@ -3094,4 +3106,23 @@ fn bomber_spins_and_engineer_beacon_orbits_and_freeze_in_reduced_motion() {
         &eng, &mut er1, &mut er1d, [320.0, 240.0], Vec2::new(1.0, 0.0), 1.25, 0.0, 0.0, 0.8, 0.0, 1.0, [91, 255, 191], true, false, false, false,
     );
     assert_eq!(mesh_coords(&er0), mesh_coords(&er1), "engineer beacon orbit must freeze under reduced motion");
+}
+
+#[test]
+fn srgb_ch_to_linear_lut_matches_iec_formula() {
+    use plouto_rs::render::sdf::srgb_ch_to_linear;
+
+    for c in 0u8..=255 {
+        let x = c as f32 / 255.0;
+        let expected = if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        };
+        let actual = srgb_ch_to_linear(c);
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "LUT mismatch for c={c}: actual={actual}, expected={expected}"
+        );
+    }
 }

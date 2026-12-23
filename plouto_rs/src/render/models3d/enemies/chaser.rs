@@ -203,6 +203,17 @@ pub(crate) fn build_mesh() -> Mesh {
         Material::Accent,
     );
     mesh.with_bias(raised_faces_start, -2.5);
+    // Forward mandible blades make the hunter's front unmistakable.
+    for side in [-1.0_f32, 1.0] {
+        extruded_plate(
+            &mut mesh,
+            &[(6.0, side * 8.0), (17.0, side * 15.0), (32.0, side * 6.0), (19.0, side * 8.0)],
+            0.6,
+            3.8,
+            Material::Accent,
+            Material::Dark,
+        );
+    }
     mesh
 }
 

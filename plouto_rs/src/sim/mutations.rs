@@ -125,14 +125,105 @@ pub const MUTATIONS: &[MutationDef] = &[
     MutationDef {
         key: "ultra_dynamo",
         title: "Core Dynamo",
-        desc: "Kills and Overdrive charge Ultra; +20% Ultra dmg/stack.",
+        desc: "+20% Ultra damage and +15% Ultra charge per stack.",
         tag: MutationTag::Drone,
         accent: [255, 150, 218],
     },
 ];
 
+/// A mutation evolution: `base` at max stacks plus at least one `catalyst` stack.
+#[derive(Debug, Clone, Copy)]
+pub struct EvolutionDef {
+    pub def: MutationDef,
+    pub base: &'static str,
+    pub catalyst: &'static str,
+}
+
+pub const EVOLUTIONS: &[EvolutionDef] = &[
+    EvolutionDef {
+        def: MutationDef {
+            key: "evo_storm_lattice",
+            title: "Storm Lattice",
+            desc: "Bolts strike the 5 nearest foes every 2.2 s.",
+            tag: MutationTag::Volt,
+            accent: [150, 245, 255],
+        },
+        base: "chain_arc",
+        catalyst: "shock_nova",
+    },
+    EvolutionDef {
+        def: MutationDef {
+            key: "evo_bullet_tempest",
+            title: "Bullet Tempest",
+            desc: "Every 12th shot also fires a 14-way ring.",
+            tag: MutationTag::Ballistic,
+            accent: [255, 214, 140],
+        },
+        base: "twin_barrels",
+        catalyst: "rapid_overclock",
+    },
+    EvolutionDef {
+        def: MutationDef {
+            key: "evo_solar_halo",
+            title: "Solar Halo",
+            desc: "A solar pulse every 1.5 s burns nearby foes and clears bullets.",
+            tag: MutationTag::Kinetic,
+            accent: [255, 230, 130],
+        },
+        base: "orbit_blades",
+        catalyst: "volatile_kills",
+    },
+    EvolutionDef {
+        def: MutationDef {
+            key: "evo_singularity_lance",
+            title: "Singularity Lance",
+            desc: "Every 7th shot becomes a piercing slow bolt of huge damage.",
+            tag: MutationTag::Ballistic,
+            accent: [255, 180, 150],
+        },
+        base: "piercing_core",
+        catalyst: "ricochet_split",
+    },
+    EvolutionDef {
+        def: MutationDef {
+            key: "evo_swarm_carrier",
+            title: "Swarm Carrier",
+            desc: "Every 3 s launches 5 homing micro missiles.",
+            tag: MutationTag::Drone,
+            accent: [235, 180, 255],
+        },
+        base: "mini_drone",
+        catalyst: "ultra_dynamo",
+    },
+    EvolutionDef {
+        def: MutationDef {
+            key: "evo_phantom_drive",
+            title: "Phantom Drive",
+            desc: "Dash afterimages detonate 0.45 s later.",
+            tag: MutationTag::Kinetic,
+            accent: [185, 255, 215],
+        },
+        base: "dash_missiles",
+        catalyst: "magnet_surge",
+    },
+];
+
 pub fn mutation_def(key: &str) -> Option<&'static MutationDef> {
-    MUTATIONS.iter().find(|m| m.key == key)
+    MUTATIONS
+        .iter()
+        .chain(EVOLUTIONS.iter().map(|e| &e.def))
+        .find(|m| m.key == key)
+}
+
+pub fn evolution_def(key: &str) -> Option<&'static EvolutionDef> {
+    EVOLUTIONS.iter().find(|e| e.def.key == key)
+}
+
+/// Base at max stacks and catalyst owned, and the evolution not taken yet.
+pub fn evolution_available(mutations: &MutationState, evo: &EvolutionDef) -> bool {
+    mutations.stacks_of(evo.def.key) == 0
+        && mutations.stacks_of(evo.base) >= MUTATION_MAX_STACKS
+        && mutations.stacks_of(evo.catalyst) >= 1
 }
 
 #[derive(Debug, Clone, Default)]
@@ -160,8 +251,14 @@ impl MutationState {
         if mutation_def(key).is_none() {
             return 0;
         }
+        // Evolutions are single-ownership; ordinary mutations stack.
+        let cap = if evolution_def(key).is_some() {
+            1
+        } else {
+            MUTATION_MAX_STACKS
+        };
         let entry = self.stacks.entry(key.to_string()).or_insert(0);
-        *entry = (*entry + 1).min(MUTATION_MAX_STACKS);
+        *entry = (*entry + 1).min(cap);
         *entry
     }
 
@@ -170,10 +267,15 @@ impl MutationState {
     }
 
     pub fn tag_count(&self, tag: MutationTag) -> u8 {
-        MUTATIONS
+        let mutations = MUTATIONS
             .iter()
             .filter(|m| m.tag == tag && self.stacks_of(m.key) > 0)
-            .count() as u8
+            .count();
+        let evolutions = EVOLUTIONS
+            .iter()
+            .filter(|e| e.def.tag == tag && self.stacks_of(e.def.key) > 0)
+            .count();
+        (mutations + evolutions) as u8
     }
 
     pub fn has_synergy(&self, tag: MutationTag) -> bool {
@@ -269,9 +371,9 @@ impl MutationState {
         };
         let dynamo = match self.stacks_of("ultra_dynamo") {
             0 => 1.0,
-            1 => 1.25,
-            2 => 1.55,
-            _ => 1.90,
+            1 => 1.15,
+            2 => 1.30,
+            _ => 1.50,
         };
         base * dynamo
     }
@@ -363,29 +465,26 @@ pub fn enemy_xp_value(behavior: &str, is_elite: bool, double_elites: bool) -> i3
     }
 }
 
-pub fn ultra_capacitor_cost(dynamo_stacks: u8) -> f32 {
-    match dynamo_stacks {
-        0 => 42.0,
-        1 => 26.0,
-        2 => 20.0,
-        _ => 14.0,
-    }
-}
-
 /// Deterministically pick up to 3 distinct un-maxed mutations, slightly biasing toward owned tags.
 pub fn roll_mutation_offer(
     mutations: &MutationState,
     level: i32,
     rng: &mut SimRng,
 ) -> Option<MutationOffer> {
+    // Ready evolutions take the first slots, so they are always offered (even when every mutation is maxed).
+    let mut picked: Vec<&'static MutationDef> = EVOLUTIONS
+        .iter()
+        .filter(|evo| evolution_available(mutations, evo))
+        .take(3)
+        .map(|evo| &evo.def)
+        .collect();
     let mut pool: Vec<&'static MutationDef> = MUTATIONS
         .iter()
         .filter(|m| mutations.stacks_of(m.key) < MUTATION_MAX_STACKS)
         .collect();
-    if pool.is_empty() {
+    if picked.is_empty() && pool.is_empty() {
         return None;
     }
-    let mut picked = Vec::with_capacity(3.min(pool.len()));
     while picked.len() < 3 && !pool.is_empty() {
         let weights: Vec<f32> = pool
             .iter()

@@ -2,7 +2,7 @@ use std::f32::consts::SQRT_2;
 
 use plouto_rs::render::models3d::draw_enemy_model;
 use plouto_rs::render::particles::ParticleSystem;
-use plouto_rs::render::sdf::{linear_rgba, linear_rgba_f, SdfBatch};
+use plouto_rs::render::sdf::{linear_rgba_f, SdfBatch};
 use plouto_rs::render::text::TextBatch;
 use plouto_rs::render::world::WorldRenderer;
 use plouto_rs::sim::behaviors::{
@@ -173,7 +173,8 @@ fn tank_armored_surge_reduces_damage_and_death_blast_triggers_on_ultra() {
     beam_state.player.pos = Vec2::ZERO;
     let mut t_enemy = Enemy::new(
         beam_state.alloc_id(),
-        Vec2::new(110.0, 0.0),
+        // Beyond stomp range, where the Tank still uses its cannon.
+        Vec2::new(250.0, 0.0),
         100,
         50.0,
         "tank",
@@ -527,6 +528,7 @@ fn mender_heals_scaled_amount_and_emits_tether() {
     ps.handle_sim_events(&events, false);
     let mut batch_ps = SdfBatch::with_capacity(64);
     ps.draw_world(
+        &mut SdfBatch::with_capacity(64),
         &mut batch_ps,
         state.time,
         Vec2::ZERO,
@@ -535,8 +537,8 @@ fn mender_heals_scaled_amount_and_emits_tether() {
         Vec2::ZERO,
     );
     assert!(
-        batch_ps.instances.iter().any(|inst| inst.kind == 1),
-        "ParticleSystem must draw TetherBeam line"
+        batch_ps.instances.iter().any(|inst| inst.kind == 13),
+        "ParticleSystem must draw the TetherBeam as an energy beam"
     );
 
     let mut renderer = WorldRenderer::new();
@@ -560,9 +562,10 @@ fn mender_heals_scaled_amount_and_emits_tether() {
     );
     let expected_rx = ELITE_MENDER_RADIUS * SQRT_2 * ISO_SCALE_X;
     assert!(
-        wadd.instances.iter().any(|inst| {
-            inst.kind == 0 && inst.params[1] > 0.0 && (inst.p1[0] - expected_rx).abs() < 2.0
-        }),
+        // The rune circle's outer band sits at 94% of the material quad.
+        wadd.instances
+            .iter()
+            .any(|inst| inst.kind == 18 && (inst.p1[0] * 0.94 - expected_rx).abs() < 2.0),
         "Mender 165u ground ring must render in WorldRenderer"
     );
 }
@@ -720,7 +723,7 @@ fn shielded_elite_hides_shield_overlay_when_broken() {
     state.enemies.push(shielded);
 
     let mut renderer = WorldRenderer::new();
-    let count_shield_markers = |r: &mut WorldRenderer, s: &SimState| -> (usize, usize) {
+    let shield_bubble = |r: &mut WorldRenderer, s: &SimState| -> f32 {
         let mut wa = SdfBatch::with_capacity(512);
         let mut wadd = SdfBatch::with_capacity(512);
         let mut uia = SdfBatch::with_capacity(128);
@@ -739,39 +742,24 @@ fn shielded_elite_hides_shield_overlay_when_broken() {
             &mut uit,
             1.0,
         );
-        let hex_fill = linear_rgba([80, 195, 255], 34, 1.0);
-        let hex_count = wa
-            .instances
+        // The Aegis barrier is one bubble material, drawn strong for the elite.
+        wadd.instances
             .iter()
-            .filter(|inst| color_matches(inst.color, hex_fill, 0.02))
-            .count();
-        let node_col = linear_rgba([210, 238, 255], 235, 1.75);
-        let node_count = wadd
-            .instances
-            .iter()
-            .filter(|inst| inst.kind == 0 && color_matches(inst.color, node_col, 0.05))
-            .count();
-        (hex_count, node_count)
+            .filter(|inst| inst.kind == 20)
+            .map(|inst| inst.color[3])
+            .fold(0.0_f32, f32::max)
     };
 
-    let (hex_with_shield, nodes_with_shield) = count_shield_markers(&mut renderer, &state);
+    let with_shield = shield_bubble(&mut renderer, &state);
     assert!(
-        hex_with_shield > 0,
-        "shielded elite with shield > 0 must render hex barrier"
-    );
-    assert!(
-        nodes_with_shield >= 4,
-        "shielded elite with shield > 0 must render 4 orbital nodes"
+        with_shield > 0.5,
+        "shielded elite with shield > 0 must render its barrier"
     );
 
     state.enemies[0].shield = 0;
-    let (hex_broken, nodes_broken) = count_shield_markers(&mut renderer, &state);
     assert_eq!(
-        hex_broken, 0,
-        "broken shield (e.shield <= 0) must hide hex barrier"
-    );
-    assert_eq!(
-        nodes_broken, 0,
+        shield_bubble(&mut renderer, &state),
+        0.0,
         "broken shield (e.shield <= 0) must hide shielded elite overlay"
     );
 }
@@ -1009,61 +997,38 @@ fn charger_updates_charge_dir_during_windup_and_clamps_inside_arena() {
 }
 
 #[test]
-fn ranged_second_burst_shot_uses_windup_telegraph() {
+fn ranged_throws_one_returning_disc_after_a_telegraphed_windup() {
     let mut state = new_active_state("circle", "normal", vec![]);
     state.player.pos = Vec2::new(200.0, 0.0);
     let mut ranged = Enemy::new(state.alloc_id(), Vec2::ZERO, 60, 50.0, "ranged");
     ranged.ai.sub_state = EnemySubState::RangedWindup;
     ranged.ai.sub_timer = 0.05;
-    ranged.ai.burst_left = 2;
-    ranged.ai.sniper_aim = Vec2::new(400.0, 0.0);
+    ranged.ai.sniper_aim = Vec2::new(290.0, 0.0);
     state.enemies.push(ranged);
 
-    // Step past first shot release.
     for _ in 0..5 {
         step(&mut state, &SimInput::default(), DT);
-        if state.projectiles.len() == 1 {
+        if !state.projectiles.is_empty() {
             break;
         }
     }
-    assert_eq!(state.projectiles.len(), 1, "shot #1 should fire");
-    assert_eq!(
-        state.enemies[0].ai.burst_left, 1,
-        "one burst shot must remain"
-    );
-    assert_eq!(
-        state.enemies[0].ai.sub_state,
-        EnemySubState::RangedWindup,
-        "shot #2 must enter RangedWindup"
-    );
-    assert!(
-        state.enemies[0].ai.sub_timer > 0.15 && state.enemies[0].ai.sub_timer <= 0.21,
-        "shot #2 windup timer should be ~0.20s, got {}",
-        state.enemies[0].ai.sub_timer
-    );
-    let second_beam_id = state.enemies[0]
-        .ai
-        .telegraph_beam_id
-        .expect("shot #2 windup must attach a telegraph_beam_id");
-    assert!(
-        state
-            .lasers
-            .iter()
-            .any(|l| l.id == second_beam_id && l.owner == TELEGRAPH_OWNER),
-        "shot #2 telegraph beam must exist in state.lasers"
-    );
-
-    // Step through shot #2 windup -> fires shot #2 and cleans up telegraph.
-    for _ in 0..16 {
-        step(&mut state, &SimInput::default(), DT);
-        if state.projectiles.len() == 2 {
-            break;
-        }
-    }
-    assert_eq!(state.projectiles.len(), 2, "shot #2 must fire after windup");
+    assert_eq!(state.projectiles.len(), 1, "one disc should fly");
+    assert_eq!(state.projectiles[0].projectile_type, "boomerang_lance");
     assert_eq!(state.enemies[0].ai.sub_state, EnemySubState::None);
     assert!(state.enemies[0].ai.telegraph_beam_id.is_none());
-    assert!(!state.lasers.iter().any(|l| l.id == second_beam_id));
+    assert!(!state.lasers.iter().any(|l| l.owner == TELEGRAPH_OWNER));
+
+    // No second throw while the disc is still out.
+    let due_back = state.projectiles[0].ttl;
+    assert!(state.enemies[0].attack_cd >= due_back - DT);
+    for _ in 0..((due_back / DT) as usize - 2) {
+        step(&mut state, &SimInput::default(), DT);
+        assert_ne!(
+            state.enemies[0].ai.sub_state,
+            EnemySubState::RangedWindup,
+            "ranged must wait for its disc"
+        );
+    }
 }
 
 #[test]
@@ -1336,24 +1301,27 @@ fn elites_and_remaining_regulars_edge_cases() {
         SimEvent::Shockwave { max_radius, .. } if (*max_radius - ELITE_VOLATILE_BLAST_RADIUS).abs() < 1e-3
     )));
 
-    // 2. Spitter alternates 3-lane (volley_mode=0) and 4-lane (volley_mode=1).
+    // 2. Spitter alternates an acid mortar (volley_mode=0) with one aimed shot (volley_mode=1).
     let mut spit_state = new_active_state("circle", "normal", vec![]);
     spit_state.player.pos = Vec2::new(200.0, 0.0);
     let mut spitter = Enemy::new(spit_state.alloc_id(), Vec2::ZERO, 60, 50.0, "spitter");
     spitter.ai.sub_state = EnemySubState::SpitterWindup;
     spitter.ai.sub_timer = 0.01;
     spitter.ai.volley_mode = 0;
-    spitter.ai.sniper_aim = Vec2::new(525.0, 0.0);
+    spitter.ai.sniper_aim = Vec2::new(200.0, 0.0);
     spit_state.enemies.push(spitter);
     step(&mut spit_state, &SimInput::default(), DT);
-    assert_eq!(spit_state.projectiles.len(), 3);
+    assert!(spit_state.projectiles.is_empty());
+    assert_eq!(
+        spit_state.traps.iter().filter(|t| t.kind == "acid_pool").count(),
+        3
+    );
     assert_eq!(spit_state.enemies[0].ai.volley_mode, 1);
 
-    spit_state.projectiles.clear();
     spit_state.enemies[0].ai.sub_state = EnemySubState::SpitterWindup;
     spit_state.enemies[0].ai.sub_timer = 0.01;
     step(&mut spit_state, &SimInput::default(), DT);
-    assert_eq!(spit_state.projectiles.len(), 4);
+    assert_eq!(spit_state.projectiles.len(), 1);
     assert_eq!(spit_state.enemies[0].ai.volley_mode, 0);
 
     // 3. Sniper freezes aim when player is dashing and tints beam [255, 112, 165] inside SNIPER_LOCK_SECONDS.

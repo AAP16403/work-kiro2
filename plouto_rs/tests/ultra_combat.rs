@@ -252,7 +252,7 @@ fn ultra_three_charges_quick_tap_vs_hold_glintstone_crescent_wave() {
         warn_total: 0.5,
         warn_left: 0.0,
         ttl: 8.0,
-        contact_damage: 10,
+        escaped: false,
     });
 
     let hold_steps = (ULTRA_HOLD_SECONDS / DT).ceil() as usize + 2;

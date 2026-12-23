@@ -1,15 +1,16 @@
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
-use crate::render::models3d::draw_player_pod;
-use crate::render::sdf::{linear_rgba, linear_rgba_f, mix_rgb, SdfBatch};
+use crate::render::models3d::{draw_player_pod, draw_pod_ghost};
+use crate::render::sdf::{linear_rgba, linear_rgba_f, mix_rgb, SdfBatch, SdfInstance};
+use crate::render::vfx::CometStyle;
+use crate::sim::config::SHIELD_MAX;
 use crate::sim::math::Vec2;
 use crate::sim::skins::{Palette, LEGACY_GLOW2};
 
 pub const DISSOLVE_S: f32 = 0.9;
 const PLAYER_ART_SCALE: f32 = 1.34;
 const BODY_A: f32 = 16.8;
-const BODY_B: f32 = 14.6;
 const BOB_AMP: f32 = 1.5;
 const BREATH_RATE: f32 = 2.6;
 const BREATH_AMP: f32 = 0.03;
@@ -23,9 +24,14 @@ const STAGGER_STIFF: f32 = 700.0;
 const BLINK_PERIOD: f32 = 3.0;
 const BLINK_CLOSED_S: f32 = 0.12;
 const WORRY_HP_FRAC: f32 = 0.30;
-const GHOST_N: usize = 4;
-const GHOST_STEP_S: f32 = 0.07;
-const GHOST_LIFE_S: f32 = 0.28;
+const GHOST_N: usize = 5;
+const GHOST_STEP_S: f32 = 0.035;
+const GHOST_LIFE_S: f32 = 0.30;
+const SHIELD_RADIUS: f32 = 27.0 * PLAYER_ART_SCALE;
+const SHIELD_CYAN: [u8; 3] = [90, 205, 255];
+const HULL_HIT_RED: [u8; 3] = [255, 100, 72];
+const HIT_RIPPLE_S: f32 = 0.38;
+const SHIELD_BREAK_S: f32 = 0.45;
 const GHOST_ALPHA: f32 = 0.42;
 
 #[derive(Debug, Clone, Default)]
@@ -57,8 +63,7 @@ impl Spring2D {
 struct GhostSnapshot {
     sx: f32,
     sy: f32,
-    scale_x: f32,
-    scale_y: f32,
+    yaw: f32,
     color: [u8; 3],
     born: f32,
 }
@@ -77,6 +82,12 @@ pub struct PlayerVisualState {
     hold_aim: Vec2,
     hold_boosting: bool,
     model_yaw: f32,
+    last_shield: i32,
+    /// 1 -> 0 ripple on the shield, or a red flare on the bare hull.
+    hit: f32,
+    hit_on_hull: bool,
+    /// 1 -> 0 while a broken shield blows apart.
+    shatter: f32,
 }
 
 impl Default for PlayerVisualState {
@@ -101,6 +112,10 @@ impl PlayerVisualState {
             hold_aim: Vec2::new(1.0, 0.0),
             hold_boosting: false,
             model_yaw: 0.0,
+            last_shield: 0,
+            hit: 0.0,
+            hit_on_hull: false,
+            shatter: 0.0,
         }
     }
 
@@ -118,6 +133,10 @@ impl PlayerVisualState {
         self.hold_aim = Vec2::new(1.0, 0.0);
         self.hold_boosting = false;
         self.model_yaw = 0.0;
+        self.last_shield = 0;
+        self.hit = 0.0;
+        self.hit_on_hull = false;
+        self.shatter = 0.0;
     }
 
     #[inline]
@@ -128,6 +147,98 @@ impl PlayerVisualState {
             0.0
         } else {
             (1.0 - self.dead_elapsed / DISSOLVE_S).clamp(0.0, 1.0)
+        }
+    }
+
+    /// Bubble charged by the shield amount, rippling on hits and bursting when it breaks.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_shield(
+        &self,
+        alpha: &mut SdfBatch,
+        add: &mut SdfBatch,
+        at: [f32; 2],
+        aim: Vec2,
+        shield: i32,
+        time: f32,
+        opacity: f32,
+        reduce_motion: bool,
+    ) {
+        let time = if reduce_motion { 0.0 } else { time };
+        let ripple = if reduce_motion { 0.0 } else { self.hit };
+        let facing = crate::sim::math::to_iso_vec(aim);
+        // Incoming fire is nearly always from what the ship is shooting at.
+        let angle = facing.y.atan2(facing.x);
+        if shield > 0 {
+            let charge = (shield as f32 / SHIELD_MAX as f32).clamp(0.0, 1.0);
+            add.bubble(
+                at,
+                SHIELD_RADIUS,
+                charge,
+                ripple,
+                angle,
+                time,
+                linear_rgba_f(SHIELD_CYAN, (0.55 + 0.35 * charge + 0.1 * self.hit) * opacity, 1.0),
+            );
+            if ripple > 0.0 && !self.hit_on_hull {
+                add.star_flash(
+                    [at[0] + angle.cos() * SHIELD_RADIUS, at[1] + angle.sin() * SHIELD_RADIUS],
+                    30.0,
+                    1.0 - ripple,
+                    angle,
+                    0.5,
+                    linear_rgba_f(SHIELD_CYAN, 1.0, 1.2),
+                );
+            }
+        } else if self.hit_on_hull && self.hit > 0.0 {
+            add.bubble(
+                at,
+                SHIELD_RADIUS * 0.85,
+                0.0,
+                ripple,
+                angle,
+                time,
+                linear_rgba_f(HULL_HIT_RED, self.hit * 0.8, 1.0),
+            );
+            if !reduce_motion {
+                let point = [at[0] + angle.cos() * 22.0, at[1] + angle.sin() * 22.0];
+                add.star_flash(
+                    point,
+                    26.0,
+                    1.0 - self.hit,
+                    angle,
+                    0.5,
+                    linear_rgba_f([255, 170, 90], 1.0, 1.1),
+                );
+            }
+        }
+        if self.shatter > 0.0 {
+            let gone = 1.0 - self.shatter;
+            add.bubble(
+                at,
+                SHIELD_RADIUS * (1.0 + 0.45 * gone),
+                1.0,
+                if reduce_motion { 0.0 } else { self.shatter },
+                angle + std::f32::consts::PI,
+                time,
+                linear_rgba_f(SHIELD_CYAN, self.shatter * self.shatter, 1.2),
+            );
+            if !reduce_motion {
+                for k in 0..10 {
+                    let a = k as f32 * TAU / 10.0 + 0.3;
+                    let reach = SHIELD_RADIUS * (1.0 + gone * (0.7 + 0.3 * (k % 3) as f32));
+                    let head = [at[0] + a.cos() * reach, at[1] + a.sin() * reach];
+                    let tail = [head[0] - a.cos() * 14.0, head[1] - a.sin() * 14.0];
+                    alpha.comet(
+                        head,
+                        tail,
+                        3.2,
+                        CometStyle::Spark,
+                        time,
+                        k as f32 * 0.1,
+                        linear_rgba_f(SHIELD_CYAN, self.shatter, 1.2),
+                    );
+                }
+            }
         }
     }
 
@@ -209,6 +320,7 @@ impl PlayerVisualState {
                 } else {
                     self.hold_boosting
                 },
+                if reduce_motion { 0.0 } else { motion_t },
                 shield,
                 laser_active,
                 damage_flash,
@@ -229,7 +341,6 @@ impl PlayerVisualState {
 
         // Ground drop shadow
         let body_a = BODY_A * PLAYER_ART_SCALE;
-        let body_b = BODY_B * PLAYER_ART_SCALE;
         alpha_batch.ellipse(
             sx,
             sy - 17.5,
@@ -239,41 +350,9 @@ impl PlayerVisualState {
             linear_rgba_f([4, 6, 12], 0.45 * fade, 1.0),
         );
 
-        // Death radial 4-piece dissolve animation matching `player_art.py`
         if !alive {
             let p = (self.dead_elapsed / DISSOLVE_S).clamp(0.0, 1.0);
-            if p >= 1.0 {
-                return;
-            }
-            let alpha = (1.0 - p) * (1.0 - p);
-            let reach = 26.0 * p;
-            let lift = 14.0 * p;
-            let shard_r = (3.0 + (1.0 - p) * 2.5).max(1.2);
-            let dirs = [(1.0, 0.8), (-1.0, 0.8), (0.85, -0.7), (-0.85, -0.7)];
-            for (dx, dy) in dirs {
-                let mx = sx + dx * reach;
-                let my = sy + dy * reach * 0.7 + lift;
-                let c = mix_rgb(pal.body, pal.glow, p * 0.6);
-                add_batch.circle(mx, my, shard_r, linear_rgba_f(c, alpha * 0.9, 1.8));
-                add_batch.glow(
-                    mx,
-                    my,
-                    shard_r * 3.0,
-                    1.8,
-                    linear_rgba_f(pal.glow, alpha * 0.35, 1.4),
-                );
-            }
-            // Fading thruster ember on last living aim
-            draw_pod_thruster_glow(
-                add_batch,
-                sx,
-                sy,
-                self.hold_aim,
-                self.hold_boosting,
-                fade,
-                motion_t,
-                pal,
-            );
+            draw_death(alpha_batch, add_batch, [sx, sy], p, pal, reduce_motion);
             return;
         }
 
@@ -310,6 +389,19 @@ impl PlayerVisualState {
             let push = crate::sim::math::to_iso_vec(push_world);
             self.stagger.vel += push * (STAGGER_PX * 16.0);
         }
+        let absorbed = shield < self.last_shield;
+        if absorbed || (is_hit && !self.was_hit) {
+            self.hit = 1.0;
+            self.hit_on_hull = !absorbed;
+        } else {
+            self.hit = (self.hit - dt / HIT_RIPPLE_S).max(0.0);
+        }
+        self.shatter = if shield <= 0 && self.last_shield > 0 {
+            1.0
+        } else {
+            (self.shatter - dt / SHIELD_BREAK_S).max(0.0)
+        };
+        self.last_shield = shield;
         self.was_hit = is_hit;
         let stagger_off = if reduce_motion {
             Vec2::ZERO
@@ -328,8 +420,7 @@ impl PlayerVisualState {
             self.ghosts.push_back(GhostSnapshot {
                 sx: sx + bank_off.x,
                 sy: sy + bank_off.y,
-                scale_x: 1.18,
-                scale_y: 0.85,
+                yaw: self.model_yaw,
                 color: pal.trail,
                 born: real_t,
             });
@@ -344,16 +435,29 @@ impl PlayerVisualState {
             }
         }
 
-        // Draw dash ghosts behind pod
+        // Dash: a ribbon back to the oldest afterimage, then the ship-shaped ghosts on it.
+        if let (Some(oldest), Some(newest)) = (self.ghosts.front(), self.ghosts.back()) {
+            let strength = (1.0 - (real_t - newest.born) / GHOST_LIFE_S).clamp(0.0, 1.0);
+            alpha_batch.comet(
+                [sx, sy],
+                [oldest.sx, oldest.sy],
+                13.0,
+                CometStyle::Friendly,
+                motion_t,
+                0.37,
+                linear_rgba_f(newest.color, 0.75 * strength, 1.15),
+            );
+        }
         for g in &self.ghosts {
             let frac = (1.0 - (real_t - g.born) / GHOST_LIFE_S).clamp(0.0, 1.0);
-            add_batch.ellipse(
-                g.sx,
-                g.sy,
-                body_a * g.scale_x,
-                body_b * g.scale_y,
+            draw_pod_ghost(
+                alpha_batch,
+                [g.sx, g.sy],
+                Vec2::new(g.yaw.cos(), g.yaw.sin()),
+                PLAYER_ART_SCALE,
                 0.0,
-                linear_rgba_f(g.color, frac * GHOST_ALPHA, 1.5),
+                mix_rgb(g.color, [220, 250, 255], frac * 0.5),
+                frac * GHOST_ALPHA,
             );
         }
 
@@ -376,10 +480,13 @@ impl PlayerVisualState {
         // a damped angular spring, while banking and pitch respond to movement and boost.
         let model_facing = Vec2::new(self.model_yaw.cos(), self.model_yaw.sin());
         let lateral_speed = move_vel.dot(model_facing.perp());
+        let turn = (aim.y.atan2(aim.x) - self.model_yaw + std::f32::consts::PI).rem_euclid(TAU)
+            - std::f32::consts::PI;
         let roll = if reduce_motion {
             0.0
         } else {
-            (-lateral_speed / move_vel.length().max(1.0) * 0.24).clamp(-0.22, 0.22)
+            // Lean with sideways drift and into a turn still being caught up.
+            (-lateral_speed / move_vel.length().max(1.0) * 0.24 - turn * 0.55).clamp(-0.34, 0.34)
         };
         // Keep the face aligned to the model's +X front. Only movement adds pitch,
         // so aim direction controls when the real 3D face turns out of view.
@@ -401,7 +508,8 @@ impl PlayerVisualState {
         let mut model_palette = *pal;
         model_palette.body = model_body;
         let blink_phase = motion_t.rem_euclid(BLINK_PERIOD);
-        let model_scale = PLAYER_ART_SCALE * if is_dashing { 1.06 } else { 1.0 + breath };
+        let model_scale = PLAYER_ART_SCALE * if is_dashing { 1.0 } else { 1.0 + breath };
+        let first_face = alpha_batch.instances.len();
         draw_player_pod(
             alpha_batch,
             add_batch,
@@ -416,41 +524,200 @@ impl PlayerVisualState {
             !reduce_motion && blink_phase > BLINK_PERIOD - BLINK_CLOSED_S,
             hp_frac <= WORRY_HP_FRAC,
             is_boosting,
-            shield,
+            0,
             laser_active,
             reduce_motion,
             &model_palette,
         );
+
+        if is_dashing && !reduce_motion && dash_dir.length_squared() > 1e-4 {
+            let along = crate::sim::math::to_iso_vec(dash_dir.normalized()).normalized();
+            stretch(&mut alpha_batch.instances[first_face..], [px, py], along, 1.24, 0.84);
+        }
+        if hp_frac < WORRY_HP_FRAC {
+            draw_damage(alpha_batch, add_batch, px, py, motion_t, reduce_motion);
+        }
+        self.draw_shield(
+            alpha_batch,
+            add_batch,
+            [px, py],
+            aim,
+            shield,
+            motion_t,
+            flicker_alpha,
+            reduce_motion,
+        );
     }
 }
 
-fn draw_pod_thruster_glow(
-    add_batch: &mut SdfBatch,
-    px: f32,
-    py: f32,
-    aim: Vec2,
-    is_boosting: bool,
-    alpha: f32,
-    t: f32,
-    pal: &Palette,
-) {
-    let iso_aim = crate::sim::math::to_iso_vec(aim);
-    let rear_x = px - iso_aim.x * 13.0;
-    let rear_y = py - iso_aim.y * 9.0;
-    let col = if is_boosting {
-        [255, 165, 60]
-    } else {
-        pal.glow
+/// Squash and stretch the pod's mesh triangles along the dash direction.
+fn stretch(instances: &mut [SdfInstance], center: [f32; 2], axis: Vec2, along: f32, across: f32) {
+    let map = |p: [f32; 2]| {
+        let (dx, dy) = (p[0] - center[0], p[1] - center[1]);
+        let a = (dx * axis.x + dy * axis.y) * along;
+        let b = (dy * axis.x - dx * axis.y) * across;
+        [
+            center[0] + a * axis.x - b * axis.y,
+            center[1] + a * axis.y + b * axis.x,
+        ]
     };
-    let pulse = 0.88 + 0.12 * (t * 14.0).sin();
-    let r = (if is_boosting { 22.0 } else { 15.0 }) * pulse;
-    add_batch.glow(
-        rear_x,
-        rear_y,
-        r,
-        1.8,
-        linear_rgba_f(col, 0.55 * alpha, 1.8),
+    // Kind 4 is a triangle: its corners are p0, p1 and params.xy.
+    for i in instances.iter_mut().filter(|i| i.kind == 4) {
+        i.p0 = map(i.p0);
+        i.p1 = map(i.p1);
+        let c = map([i.params[0], i.params[1]]);
+        i.params[0] = c[0];
+        i.params[1] = c[1];
+    }
+}
+
+/// A badly damaged hull smokes and shorts out; reduced motion keeps a still wisp.
+fn draw_damage(
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    x: f32,
+    y: f32,
+    t: f32,
+    reduce_motion: bool,
+) {
+    for k in 0..3 {
+        let life = if reduce_motion {
+            0.2 + 0.25 * k as f32
+        } else {
+            (t * 0.75 + k as f32 / 3.0).fract()
+        };
+        let drift = (k as f32 - 1.0) * 6.0 - life * 16.0;
+        alpha.smoke(
+            [x - 4.0 + drift, y + 16.0 + life * 34.0],
+            11.0 + life * 14.0,
+            life,
+            k as f32 * 0.31,
+            linear_rgba_f([92, 82, 92], 1.0, 1.0),
+        );
+    }
+    alpha.flame(
+        [x - 13.0, y + 9.0],
+        7.0,
+        19.0,
+        1.0,
+        if reduce_motion { 0.0 } else { t },
+        0.42,
+        linear_rgba_f([255, 130, 45], 0.9, 1.0),
     );
+    if reduce_motion {
+        return;
+    }
+    for k in 0..2 {
+        let cycle = t * 1.9 + k as f32 * 0.47;
+        let window = cycle.fract() / 0.4;
+        if window >= 1.0 {
+            continue;
+        }
+        let a = (cycle.floor() + k as f32 * 3.0) * 2.4;
+        // Kinked in short links: one long chord reads as a straight stick at this size.
+        let mut from = [x + a.cos() * 6.0, y + a.sin() * 5.0];
+        for link in 1..=3 {
+            let reach = 6.0 + link as f32 * 8.0;
+            let kink = a + if link % 2 == 0 { -0.45 } else { 0.55 };
+            let to = [x + kink.cos() * reach, y + kink.sin() * reach * 0.8];
+            add.lightning(
+                from,
+                to,
+                0.8,
+                window * 0.6,
+                t,
+                k as f32 * 0.5 + link as f32 * 0.17,
+                linear_rgba_f([255, 170, 70], 0.95, 1.0),
+            );
+            from = to;
+        }
+    }
+}
+
+/// Death: flash, a main blast with two secondaries, a ground wave, flying hull and smoke.
+/// Everything has faded out by `p == 1`.
+fn draw_death(
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    [x, y]: [f32; 2],
+    p: f32,
+    pal: &Palette,
+    reduce_motion: bool,
+) {
+    let fade = 1.0 - p * p;
+    let floor = y - 14.0;
+    alpha.scorch([x, floor], 40.0, p * 0.6, 1.0, 0.63, linear_rgba_f([255, 150, 60], fade, 1.0));
+    add.blast_ring(
+        [x, floor],
+        22.0 + 96.0 * (1.0 - (1.0 - p).powi(3)),
+        p,
+        0.045,
+        0.21,
+        linear_rgba_f(pal.glow, 0.6, 1.0),
+    );
+    for k in 0..4 {
+        let born = 0.18 + 0.06 * k as f32;
+        let life = ((p - born) / (1.0 - born)).clamp(0.0, 1.0);
+        if life > 0.0 {
+            let a = k as f32 * 1.9;
+            alpha.smoke(
+                [x + a.cos() * 24.0 * life, y + a.sin() * 12.0 + 30.0 * life],
+                16.0 + 22.0 * life,
+                life,
+                k as f32 * 0.23,
+                linear_rgba_f([58, 50, 62], 0.85, 1.0),
+            );
+        }
+    }
+    for (k, (dx, dy, r, born, color)) in [
+        (0.0_f32, 0.0_f32, 44.0_f32, 0.0_f32, [255, 165, 60]),
+        (-24.0, 12.0, 24.0, 0.14, pal.glow),
+        (22.0, -5.0, 27.0, 0.28, [255, 120, 45]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let life = (p - born) / (0.92 - born);
+        if (0.0..1.0).contains(&life) && life + born > 0.0 {
+            alpha.fireball(
+                [x + dx, y + dy],
+                r,
+                life,
+                0.17 + 0.3 * k as f32,
+                linear_rgba_f(color, 1.0, 1.1),
+            );
+        }
+    }
+    let out = 1.0 - (1.0 - p) * (1.0 - p);
+    for k in 0..9 {
+        let a = k as f32 * TAU / 9.0 + 0.4;
+        let reach = (38.0 + 13.0 * (k % 4) as f32) * out;
+        let at = |q: f32| {
+            [
+                x + a.cos() * reach * q,
+                y + a.sin() * reach * 0.6 * q - 30.0 * p * p * q,
+            ]
+        };
+        alpha.comet(
+            at(1.0),
+            at(0.6),
+            if k % 3 == 0 { 4.6 } else { 3.0 },
+            CometStyle::Spark,
+            p,
+            k as f32 * 0.11,
+            linear_rgba_f(if k % 2 == 0 { pal.body } else { [255, 190, 90] }, fade, 1.2),
+        );
+    }
+    if !reduce_motion && p < 0.35 {
+        add.star_flash(
+            [x, y],
+            92.0,
+            p / 0.35,
+            0.2,
+            0.8,
+            linear_rgba_f([255, 205, 120], 1.0, 1.1),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -461,6 +728,7 @@ fn draw_legacy_ship(
     sy: f32,
     aim: Vec2,
     is_boosting: bool,
+    flame_t: f32,
     shield: i32,
     laser_active: bool,
     damage_flash: f32,
@@ -488,19 +756,22 @@ fn draw_legacy_ship(
         0.0,
         linear_rgba_f([4, 6, 12], 0.45 * fade, 1.0),
     );
-    alpha_batch.glow(
-        cx - fwd.x * 14.0,
-        cy - fwd.y * 14.0,
-        if is_boosting { 24.0 } else { 16.0 },
-        1.8,
+    let length = if is_boosting { 34.0 } else { 18.0 };
+    alpha_batch.comet(
+        [cx - fwd.x * 10.0, cy - fwd.y * 10.0],
+        [cx - fwd.x * (10.0 + length), cy - fwd.y * (10.0 + length)],
+        if is_boosting { 5.5 } else { 3.5 },
+        CometStyle::Plasma,
+        flame_t,
+        0.5,
         linear_rgba_f(
             if is_boosting {
-                [255, 165, 65]
+                [255, 140, 55]
             } else {
                 LEGACY_GLOW2
             },
-            0.65 * f,
-            1.8,
+            0.9 * f,
+            1.1,
         ),
     );
 
@@ -535,24 +806,28 @@ fn draw_legacy_ship(
     );
 
     if laser_active {
-        add_batch.ring(
-            cx,
-            cy,
-            19.0,
-            19.0,
-            2.0,
-            linear_rgba_f([255, 110, 255], 0.7 * f, 1.9),
-        );
+        for k in 0..2 {
+            let a = flame_t * 5.0 + k as f32 * std::f32::consts::PI;
+            add_batch.lightning(
+                [cx + a.cos() * 20.0, cy + a.sin() * 20.0],
+                [cx + (a + 1.9).cos() * 20.0, cy + (a + 1.9).sin() * 20.0],
+                1.3,
+                0.15,
+                flame_t,
+                k as f32 * 0.5,
+                linear_rgba_f([255, 110, 255], f, 1.1),
+            );
+        }
     }
     if shield > 0 {
-        alpha_batch.circle(cx, cy, 24.0, linear_rgba_f([80, 200, 255], 0.15 * f, 1.1));
-        add_batch.ring(
-            cx,
-            cy,
-            24.0,
-            24.0,
-            2.2,
-            linear_rgba_f([130, 230, 255], 0.8 * f, 1.8),
+        add_batch.bubble(
+            [cx, cy],
+            26.0,
+            (shield as f32 / SHIELD_MAX as f32).min(1.0),
+            0.0,
+            0.0,
+            flame_t,
+            linear_rgba_f(SHIELD_CYAN, 0.8 * f, 1.0),
         );
     }
 }
@@ -579,21 +854,6 @@ pub fn draw_character_preview(
         }
     };
 
-    // Halo under-glow
-    let halo_a = if locked {
-        18
-    } else if selected {
-        78
-    } else {
-        44
-    };
-    add_batch.glow(
-        cx,
-        py,
-        24.0 * scale,
-        1.8,
-        linear_rgba(tint(pal.glow), halo_a, if selected { 1.15 } else { 0.95 }),
-    );
     alpha_batch.ellipse(
         cx,
         cy - 17.5 * scale,
@@ -602,6 +862,27 @@ pub fn draw_character_preview(
         0.0,
         linear_rgba([4, 8, 16], if locked { 65 } else { 110 }, 1.0),
     );
+
+    // A turning pad under the ship, with a shaft of light on the chosen one.
+    let floor = [cx, cy - 17.5 * scale];
+    add_batch.sigil(
+        floor,
+        27.0 * scale,
+        if selected { 1.0 } else { 0.0 },
+        selected,
+        if locked { 0.0 } else { t },
+        linear_rgba(tint(pal.glow), if locked { 35 } else if selected { 105 } else { 70 }, 1.0),
+    );
+    if selected && !locked {
+        add_batch.light_pillar(
+            floor,
+            24.0 * scale,
+            56.0 * scale,
+            t,
+            0.4,
+            linear_rgba(pal.glow, 42, 1.0),
+        );
+    }
 
     let mut preview_palette = *pal;
     if locked {

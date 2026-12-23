@@ -2,7 +2,16 @@
 
 PLOUTO is a fast arcade survival game set in a neon-lit arena. The active desktop game is written in Rust and uses `wgpu` for rendering, with a deterministic simulation for combat, runs, and replays.
 
-## Run the game
+**Website and downloads: [plouto-game.aap16403.chatgpt.site](https://plouto-game.aap16403.chatgpt.site)**
+
+| Download | How to play |
+| --- | --- |
+| [Windows ZIP](https://github.com/AAP16403/work-kiro2/releases/latest/download/Plouto_for_friend.zip) | Extract the whole ZIP and open `Plouto.exe`. |
+| [Android preview APK](https://github.com/AAP16403/work-kiro2/releases/latest/download/app-debug.apk) | Install the debug-signed APK. |
+
+These links always point to the [latest release](https://github.com/AAP16403/work-kiro2/releases/latest). The [changelog](docs/reports/CHANGELOG.md) lists what changed.
+
+## Run from source
 
 Install the stable Rust toolchain, then run from the repository root:
 
@@ -14,7 +23,7 @@ On Windows, `run.bat` and `run_game.bat` launch the same game. `build_all.bat` c
 
 `run_game.bat` launches the packaged Rust game when a release build exists. Before the first package build, it falls back to `cargo run --bin plouto`. Each build refreshes both `Plouto.exe` and the compatibility name `Plouto-Open-Arena.exe` in the release folder. The archives include a SHA-256 manifest; the friend ZIP contains the game, assets, icon, player instructions, and a package-only manifest, but no progress or development reports.
 
-For a public update, bump the package version in `plouto_rs/Cargo.toml`, update `Cargo.lock`, and push to `main`. The [download release workflow](.github/workflows/release.yml) tests and builds Windows and Android from that commit, checks their shared assets, and publishes both files together. The website follows GitHub's latest release automatically. An interrupted release can be retried from the Actions tab.
+For a public update, bump the package version in `plouto_rs/Cargo.toml`, update `Cargo.lock`, and push to `main`. The [download release workflow](.github/workflows/release.yml) tests and builds Windows and Android from that commit, checks their shared assets, and publishes both files together. The [website](https://plouto-game.aap16403.chatgpt.site) follows GitHub's latest release automatically. An interrupted release can be retried from the Actions tab.
 
 ## Controls
 
@@ -39,27 +48,32 @@ For a public update, bump the package version in `plouto_rs/Cargo.toml`, update 
 
 The `android/` project packages the existing Rust game; it does not contain a second game build. Android uses the same deterministic simulation and adds landscape twin-stick controls, live Dash/Boost/Ultra rings, a density-aware touch HUD and menus, app-private saves, and silent audio. The control layout follows [`docs/design/ANDROID_LAYOUT_HYPOTHESIS.md`](docs/design/ANDROID_LAYOUT_HYPOTHESIS.md).
 
-Open `android/` in Android Studio, or run `android\gradlew.bat assembleDebug` after installing JDK 17, Android SDK API 37 and Build Tools 36, NDK `28.2.13676358`, the Rust Android targets, and `cargo-ndk`. The current debug APK builds for arm64 phones and x86_64 emulators at `android\app\build\outputs\apk\debug\app-debug.apk` and includes density-aware combat rendering. It could not be reinstalled because no Android device is currently connected to ADB; the game has not been launched. A store release still needs the owner's release signing key. See [`docs/reports/ANDROID_PORT_REPORT.md`](docs/reports/ANDROID_PORT_REPORT.md).
+Open `android/` in Android Studio, or run `android\gradlew.bat assembleDebug` after installing JDK 17, Android SDK API 37 and Build Tools 36, NDK `28.2.13676358`, the Rust Android targets, and `cargo-ndk`. The current debug APK builds for arm64 phones and x86_64 emulators at `android\app\build\outputs\apk\debug\app-debug.apk` and includes density-aware combat rendering. The release workflow builds the public APK; recent versions have not been tested on a physical phone. A store release still needs the owner's release signing key. See [`docs/reports/ANDROID_PORT_REPORT.md`](docs/reports/ANDROID_PORT_REPORT.md).
 
 ## What’s in the game
 
+- Dash through an attack for a Perfect Dodge: the dash is refunded and enemies slow down for a moment.
+- Keep hitting a boss to fill its break gauge, then punish it while it is stunned. Each boss also has a named signature attack in phases II and III.
+- Take a mutation to level 3 with its partner to unlock an evolution. Reroll a draft with R (Y on a gamepad).
+- Runs earn Stardust for permanent upgrades in the Hangar. Daily Challenge runs ignore them.
 - Between waves, hostile shots and floor hazards clear so you can collect salvage. The wave display counts down and previews scheduled bosses.
 - Four open arena shapes—Circle, Donut, Cross, and Diamond—with clear interior lanes and no cover obstacles blocking player or enemy fire. Every five-wave sector shifts the arena circuit colors and pulses the rim on entry.
-- 10 enemy roles with distinct movement, prediction, telegraphs, and attack cycles. Enemies use 12 deterministic squad tactics (Phalanx, Pincer, Crossfire, Stalker Ambush, Swarm Encircle, etc.) and coordinate through the threat-budget attack director. Active elite affixes—Volatile, Shielded, Berserker, and Teleporter—introduce dynamic combat pressure.
-- Ultra taps cycle between Beam, Tri and Shock. At one or two charges, pressing fires immediately. With at least three charges, hold for 0.3 seconds to spend three on Wave or four on Cataclysm.
+- 10 enemy roles, each with its own movement and signature move, from Chasers that blink beside you to Engineers that string electric fences between mines. Enemies use 12 deterministic squad tactics (Phalanx, Pincer, Crossfire, Stalker Ambush, Swarm Encircle, etc.) and coordinate through the threat-budget attack director. Active elite affixes—Volatile, Shielded, Berserker, and Teleporter—introduce dynamic combat pressure.
+- Ultra is rare: about one charge every three waves, mostly from bosses, elites and objectives. Taps cycle between Beam, Tri and Shock. At one or two charges, pressing fires immediately. With at least three charges, hold for 0.3 seconds to spend three on Wave or four on Cataclysm.
 - Arena events create tactical openings: telegraphed meteors and solar flares hit enemy ships too, ranged enemies dodge imminent meteor strikes, and nebula clouds shield enemies that remain inside.
-- Eight named bosses—Storm Sovereign, Prisma Overlord, Forge Warden, Brood Matriarch, Gorgon Juggernaut, Ocular Abyss, Origin Nexus, and Eclipse Archon—scaled monotonically across all difficulties (1,230 to 13,133 HP on Normal). Every boss features dedicated wave escorts, director-gated attack safety, distinct phase shifts, and telegraphed patterns. The in-game Field Guide explains each boss's counterplay.
+- Eight named bosses—Storm Sovereign, Prisma Overlord, Forge Warden, Brood Matriarch, Gorgon Juggernaut, Ocular Abyss, Origin Nexus, and Eclipse Archon—with health that rises with each boss wave and difficulty. Every boss features dedicated wave escorts, director-gated attack safety, distinct phase shifts, and telegraphed patterns. The in-game Field Guide explains each boss's counterplay.
 - Guns found during a run have base timers of 5–20 seconds. Wave milestones drop weapons into the arena. When a timer expires, the Basic Gun returns.
 - After every boss, pick a temporary boon and a run reward from two drafts of three cards. The pool has 18 boons, 10 upgrades and 14 unique relics.
 - Power-ups, boss-earned run relics, skins, mutators, daily runs, 35 achievements, replays, and persistent scores. Relics can pull salvage farther away, repair hull after a wave, or turn dash endings into a damaging phase pulse.
 - The Hangar has an Achievements tab that lists every achievement with its category, your completion percentage, progress bars, and secret entries shown as "???". Game-over screens show new unlocks and up to two "almost there" progress lines.
-- Animated menus and effects, keyboard-focused settings navigation, buff countdown rings, boss phase feedback, screen shake controls, reduced-motion options, color-aware enemy palettes, and configurable display settings.
+- Shader-drawn fire, smoke, lightning, plasma and shockwaves, with attack warnings that fill before they strike.
+- Animated menus, keyboard-focused settings navigation, buff countdown rings, boss phase feedback, screen shake controls, reduced-motion options, color-aware enemy palettes, and configurable display settings.
 
 ## Project layout
 
 - `Cargo.toml` and `Cargo.lock` define the Rust workspace.
 - `plouto_rs\src` contains the simulation (`sim`), rendering (`render`), audio, saves, interface (`ui`), and input (`input`: gamepad, button mapping, rumble, and button glyphs).
-- `plouto_rs\tests` holds the headless integration tests; `plouto_rs\examples` holds the profiling and enemy-review tools.
+- `plouto_rs\tests` holds the headless integration tests; `plouto_rs\examples` holds the profiling, enemy-review and screenshot tools.
 - `assets` holds the fonts and sound files shared with the game.
 - `docs` holds the plans, reports, and design notes for the Rust game. See [docs/README.md](docs/README.md).
 - `archive\python` preserves the earlier Python desktop game, browser version, tests, tools, and design notes.
@@ -76,7 +90,7 @@ cargo run --bin plouto -- --replay run.json
 
 Use `--help` to see command options. Replays verify the deterministic simulation result recorded in the file.
 
-- The replay file records `SIMULATION_RULES_VERSION` (currently 23, defined in `plouto_rs\src\sim\replay.rs`). Replays recorded under older rules versions are rejected and must be recorded again.
+- The replay file records `SIMULATION_RULES_VERSION` (currently 27, defined in `plouto_rs\src\sim\replay.rs`). Replays recorded under older rules versions are rejected and must be recorded again.
 - Recordings include the daily date, runtime settings, resizes, auto-fire changes and each boss reward pick. Recording skips progress and leaderboard submissions. Replay verification never grants achievements.
 
 ## Development

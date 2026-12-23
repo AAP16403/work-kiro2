@@ -203,7 +203,11 @@ pub fn enemy_stats(behavior: &str, wave: i32, difficulty: &str) -> (i32, f32, f3
     let mut hp = if is_boss {
         let w_quad = w.min(45.0);
         let w_endless = (w - 45.0).max(0.0);
-        let curve = 720.0 + 78.0 * w_quad + 4.8 * w_quad * w_quad + 460.0 * w_endless;
+        // Drafts, evolutions and boss breaks raise player damage over a run, so boss health climbs
+        // with them: 1.12x at wave 5 up to 1.4x from wave 25.
+        let build_scale = 1.05 + 0.35 * (w / 25.0).min(1.0);
+        let curve =
+            (720.0 + 78.0 * w_quad + 4.8 * w_quad * w_quad + 460.0 * w_endless) * build_scale;
         curve * prof.boss_hp_mult.unwrap_or(1.0)
     } else if behavior == "swarm" {
         (base_hp * prof.hp_mult + prof.hp_offset).max(8.0)

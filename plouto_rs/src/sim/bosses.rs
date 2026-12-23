@@ -15,11 +15,13 @@ use crate::sim::enemy::{
     TRAPMASTER_TELEGRAPH, WOMB_PULSE_TELEGRAPH,
 };
 use crate::sim::hazards::{
-    ArenaCage, BossMeteor, GravityField, LaserBeam, PhalanxSpear, RefractionNode, ThunderLine, Trap,
+    ArenaCage, BossMeteor, GravityField, LaserBeam, PhalanxSpear, RefractionNode, ShockRing,
+    ThunderLine, Trap,
 };
 use crate::sim::level::{difficulty_mods, make_summoned_enemy};
+use crate::sim::layout::resolve_circle_obstacles;
 use crate::sim::locomotion::route_point;
-use crate::sim::math::{clamp_entity_to_map, perp, Vec2};
+use crate::sim::math::{arena_inside, clamp_entity_to_map, perp, Vec2};
 use crate::sim::perception::Perception;
 use crate::sim::projectile::Projectile;
 use crate::sim::steer::safe_dir;
@@ -27,6 +29,29 @@ use crate::sim::steer::safe_dir;
 pub const BRUTE_CHARGE_TIME: f32 = 1.15;
 pub const BRUTE_FOLLOWUP_CHARGE_TIME: f32 = 0.68;
 pub const BRUTE_FOLLOWUP_TELEGRAPH_TIME: f32 = 0.56;
+pub const BRUTE_POUND_WINDUP: f32 = 0.55;
+/// Impact to impact within a combo: a stride, then the fists go up for `BRUTE_POUND_RAISE`.
+pub const BRUTE_POUND_GAP: f32 = 0.75;
+pub const BRUTE_POUND_RAISE: f32 = 0.4;
+pub const BRUTE_POUND_RADIUS: f32 = 95.0;
+const BRUTE_POUND_STEP: f32 = 50.0;
+pub const BRUTE_LEAP_RANGE: f32 = 250.0;
+pub const BRUTE_LEAP_WINDUP: f32 = 0.5;
+/// The landing marker stops following the player this long before takeoff.
+pub const BRUTE_LEAP_LOCK: f32 = 0.25;
+pub const BRUTE_LEAP_TIME: f32 = 0.65;
+pub const BRUTE_LEAP_RADIUS: f32 = 125.0;
+pub const BRUTE_STOMP_WINDUP: f32 = 0.5;
+pub const BRUTE_CRASH_STUN: f32 = 1.4;
+const BRUTE_CRASH_BREAK_FILL: f32 = 0.15;
+const BRUTE_RECOVER_TIME: f32 = 0.8;
+pub(crate) const BRUTE_MOLTEN: [u8; 3] = [255, 126, 34];
+const FAULT_METEORS: i32 = 8;
+pub const FAULT_RADIUS: f32 = 46.0;
+/// Rubble shaken loose by a wall crash; wider than a fault eruption, which the renderer reads.
+const CRASH_RUBBLE_RADIUS: f32 = 48.0;
+const FAULT_SPACING: f32 = 62.0;
+pub const MAX_SHOCK_RINGS: usize = 6;
 pub const TRAPMASTER_SPIKE_RADIUS: f32 = 26.0;
 const TRAPMASTER_SPIKE_PADDING: f32 = 32.0;
 pub const ECLIPSE_GAP_HALF_WIDTH: f32 = 0.42;
@@ -288,7 +313,7 @@ fn boss_phase(enemy: &Enemy) -> i32 {
     }
 }
 
-fn boss_damage(difficulty: &str, wave: i32, base: f32, wave_scale: f32, cap: i32) -> i32 {
+pub(crate) fn boss_damage(difficulty: &str, wave: i32, base: f32, wave_scale: f32, cap: i32) -> i32 {
     let mult = difficulty_mods(difficulty).hp;
     let dmg = (base + (wave as f32) * wave_scale) * mult;
     (dmg.round() as i32).clamp(1, cap)
@@ -319,7 +344,7 @@ fn boss_adds_cap(max_enemies: usize, bonus: usize) -> usize {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fire_fan(
+pub(crate) fn fire_fan(
     projectiles: &mut Vec<Projectile>,
     origin: Vec2,
     aim: Vec2,
@@ -349,7 +374,7 @@ fn fire_fan(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fire_ring(
+pub(crate) fn fire_ring(
     projectiles: &mut Vec<Projectile>,
     origin: Vec2,
     count: i32,
@@ -437,6 +462,7 @@ pub fn cancel_boss_hazards_on_interrupt(enemy: &Enemy, ctx: &mut BehaviorContext
     let oid = enemy.id;
     ctx.arena_cages.retain(|c| c.owner_id != oid);
     ctx.boss_meteors.retain(|m| m.owner_id != oid);
+    ctx.shock_rings.retain(|r| r.owner_id != oid);
     ctx.phalanx_spears
         .retain(|s| s.owner_id != oid || s.launched);
     ctx.refraction_nodes.retain(|n| n.owner_id != oid);
@@ -464,6 +490,9 @@ pub fn update_boss_enemy(
         enemy.ai.phase = new_phase;
         cancel_attack_for_interrupt(enemy, ctx.lasers, BOSS_PHASE_RECOVERY_SECONDS);
         cancel_boss_hazards_on_interrupt(enemy, ctx);
+        // The new phase opens with its own signature.
+        enemy.ai.signature = None;
+        enemy.ai.signature_cd = -1.0;
     }
     let rage_banner = update_boss_rage(enemy);
     let transition = BossTransition {
@@ -485,6 +514,10 @@ pub fn update_boss_enemy(
         if enemy.ai.boss_phase_recovery_left > 0.0 {
             return transition;
         }
+    }
+
+    if crate::sim::signature::update_signature(enemy, ctx, difficulty, thunders) {
+        return transition;
     }
 
     match enemy.behavior.as_str() {
@@ -509,7 +542,7 @@ pub fn update_boss_enemy(
             non_boss_count,
             egg_sac_count,
         ),
-        "boss_brute" => update_boss_brute(enemy, ctx, perception, skill, difficulty, thunders),
+        "boss_brute" => update_boss_brute(enemy, ctx, perception, skill, difficulty),
         "boss_abyss_gaze" => update_boss_abyss_gaze(enemy, ctx, perception, skill, difficulty),
         "boss_womb_core" => update_boss_womb_core(enemy, ctx, perception, skill, difficulty),
         "boss_eclipse_archon" => {
@@ -1751,24 +1784,198 @@ fn fire_swarmqueen_volley(
 
 // ============================================================================
 // WAVE 25 — GORGON JUGGERNAUT (`boss_brute`)
-// Rework: Donut/Cross Routing + Tighter Chain Bull-Rush (P2 2x / P3 3x) + Open-Arena Seismic Fissures + Slag Boulder Heave
+// A heavy melee titan whose weapon is the ground: pound combos, leap slams, fault lines and
+// wall-crashing bull rushes, with a walk and a recovery between them to punish.
 // ============================================================================
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BruteMove {
+    Pound = 1,
+    Leap = 2,
+    Fault = 3,
+    Rush = 4,
+    Boulder = 5,
+}
+
+/// `gun_idx` holds the brute's memory: the last two moves (4 bits each), whether it has roared,
+/// and above those the number of moves picked.
+const BRUTE_ROARED_BIT: usize = 1 << 8;
+
+fn brute_remember(enemy: &mut Enemy, mv: BruteMove) {
+    let history = ((enemy.ai.gun_idx << 4) | mv as usize) & 0xff;
+    let rest = enemy.ai.gun_idx & !0xff;
+    enemy.ai.gun_idx = (rest | history) + (BRUTE_ROARED_BIT << 1);
+}
+
+/// Distance picks the menu, the move counter walks it, and a move is never used three times running.
+fn brute_pick_move(enemy: &Enemy, dist: f32) -> BruteMove {
+    use BruteMove::*;
+    let menu: &[BruteMove] = if dist <= BRUTE_LEAP_RANGE {
+        &[Pound, Fault, Pound, Rush]
+    } else if enemy.ai.phase >= 1 && dist > 340.0 {
+        &[Leap, Rush, Leap, Fault, Leap, Boulder]
+    } else {
+        &[Leap, Rush, Leap, Fault]
+    };
+    let count = enemy.ai.gun_idx / (BRUTE_ROARED_BIT << 1);
+    let (last, before) = (enemy.ai.gun_idx & 0xf, (enemy.ai.gun_idx >> 4) & 0xf);
+    let mut i = count % menu.len();
+    while last == before && menu[i] as usize == last {
+        i = (i + 1) % menu.len();
+    }
+    menu[i]
+}
+
+/// How far the fists are raised, 0..1, in a pound windup. 0 while still stepping from the last one.
+pub fn brute_pound_ramp(enemy: &Enemy) -> f32 {
+    let raise = if enemy.ai.volley_mode == 0 {
+        BRUTE_POUND_WINDUP
+    } else {
+        BRUTE_POUND_RAISE
+    };
+    (1.0 - enemy.ai.sub_timer / raise).clamp(0.0, 1.0)
+}
+
+/// Radius of the current leap's landing slam; each leap of a chain is 10% smaller.
+pub fn brute_leap_radius(enemy: &Enemy) -> f32 {
+    BRUTE_LEAP_RADIUS * (1.0 - 0.1 * enemy.ai.volley_mode.clamp(0, 2) as f32)
+}
+
+/// Progress through a leap's arc, 0 at takeoff and 1 on landing.
+pub fn brute_leap_progress(enemy: &Enemy) -> f32 {
+    (1.0 - enemy.ai.sub_timer / BRUTE_LEAP_TIME).clamp(0.0, 1.0)
+}
+
+/// Ground position under a leaping brute, routed so it stays over the floor of every map.
+fn brute_leap_point(from: Vec2, to: Vec2, u: f32, ctx: &BehaviorContext<'_>) -> Vec2 {
+    if ctx.map_type == MAP_DONUT {
+        // Swing round the pit the short way.
+        let a0 = from.y.atan2(from.x);
+        let turn = (to.y.atan2(to.x) - a0 + PI).rem_euclid(TAU) - PI;
+        let r = from.length() + (to.length() - from.length()) * u;
+        let a = a0 + turn * u;
+        return Vec2::new(a.cos() * r, a.sin() * r);
+    }
+    let mid = (from + to) * 0.5;
+    if ctx.map_type == MAP_CROSS
+        && (clamp_entity_to_map(mid, ctx.room_radius, 0.0, ctx.map_type) - mid).length_squared()
+            > 1.0
+    {
+        // Between two arms of the cross: go by way of the centre.
+        return if u < 0.5 {
+            from * (1.0 - u * 2.0)
+        } else {
+            to * (u * 2.0 - 1.0)
+        };
+    }
+    from + (to - from) * u
+}
+
+/// Where a leap aimed at `target` can actually come down.
+fn brute_landing_spot(enemy: &Enemy, target: Vec2, ctx: &BehaviorContext<'_>) -> Vec2 {
+    let pad = enemy.radius + 6.0;
+    let spot = clamp_entity_to_map(target, ctx.room_radius, pad, ctx.map_type);
+    let spot = resolve_circle_obstacles(spot, enemy.radius, ctx.obstacles, 2);
+    clamp_entity_to_map(spot, ctx.room_radius, pad, ctx.map_type)
+}
+
+/// Damage of one Juggernaut hit: 9 to 16 before the difficulty multiplier. Combos land several.
+pub(crate) fn brute_damage(difficulty: &str, wave: i32, base: f32) -> i32 {
+    let raw = ((base + wave as f32 * 0.1) * 0.8).clamp(8.8, 16.0);
+    boss_damage(difficulty, 0, raw, 0.0, 40)
+}
+
+/// Adds a shockwave unless the arena already holds as many as a player can read.
+pub(crate) fn push_shock_ring(rings: &mut Vec<ShockRing>, ring: ShockRing) {
+    if rings.len() < MAX_SHOCK_RINGS {
+        rings.push(ring);
+    }
+}
+
+/// Warned ground slam at `pos`: the zone shows for `warn` seconds, then hits once.
+pub(crate) fn push_slam(
+    traps: &mut Vec<Trap>,
+    source: &str,
+    pos: Vec2,
+    radius: f32,
+    damage: i32,
+    warn: f32,
+) {
+    append_trap_pair_capped(
+        traps,
+        Trap::new(pos, radius, 0, warn, warn, "slam_warn").with_source(source),
+        Trap::new(pos, radius, damage, warn + 0.4, warn, "slam").with_source(source),
+    );
+}
+
+fn brute_rubble(enemy: &Enemy, pos: Vec2, radius: f32, damage: i32, warn: f32) -> BossMeteor {
+    BossMeteor {
+        owner_id: enemy.id,
+        source: enemy.behavior.clone(),
+        pos,
+        radius,
+        damage,
+        warn_total: warn,
+        warn_left: warn,
+        color: BRUTE_MOLTEN,
+    }
+}
+
+fn brute_start_pounds(enemy: &mut Enemy, ctx: &mut BehaviorContext<'_>, difficulty: &str, count: i32) {
+    brute_remember(enemy, BruteMove::Pound);
+    enemy.ai.burst_left = count;
+    enemy.ai.volley_mode = 0;
+    enemy.ai.sub_state = EnemySubState::BrutePoundWindup;
+    enemy.ai.sub_timer = BRUTE_POUND_WINDUP;
+    let dmg = brute_damage(difficulty, ctx.wave, 12.0);
+    push_slam(
+        ctx.traps,
+        &enemy.behavior,
+        enemy.pos,
+        BRUTE_POUND_RADIUS,
+        dmg,
+        BRUTE_POUND_WINDUP,
+    );
+}
+
+fn brute_start_leap_windup(enemy: &mut Enemy, ctx: &BehaviorContext<'_>, target: Vec2) {
+    enemy.ai.sub_state = EnemySubState::BruteLeapWindup;
+    enemy.ai.sub_timer = BRUTE_LEAP_WINDUP;
+    enemy.ai.move_target = brute_landing_spot(enemy, target, ctx);
+    enemy.ai.charge_dir = safe_dir(enemy.ai.move_target - enemy.pos, Vec2::new(1.0, 0.0));
+}
+
+fn brute_start_leaps(enemy: &mut Enemy, ctx: &BehaviorContext<'_>, target: Vec2) {
+    brute_remember(enemy, BruteMove::Leap);
+    enemy.ai.burst_left = if enemy.ai.phase >= 2 { 3 } else { 1 };
+    enemy.ai.volley_mode = 0;
+    brute_start_leap_windup(enemy, ctx, target);
+}
+
+fn brute_recover(enemy: &mut Enemy) {
+    enemy.ai.volley_mode = 0;
+    enemy.ai.burst_left = 0;
+    enemy.ai.sub_state = EnemySubState::BruteRecover;
+    enemy.ai.sub_timer = BRUTE_RECOVER_TIME;
+}
+
 fn update_boss_brute(
     enemy: &mut Enemy,
     ctx: &mut BehaviorContext<'_>,
     perception: &Perception,
     skill: &AiSkill,
     difficulty: &str,
-    thunders: &mut Vec<ThunderLine>,
 ) {
     let phase = enemy.ai.phase;
-    let persona = enemy.ai.persona;
 
     if enemy.ai.sub_state == EnemySubState::None {
+        // Spawning, an interrupt or a signature ended: walk before committing to anything.
         enemy.ai.sub_state = EnemySubState::BruteChase;
-        enemy.ai.sub_timer = 0.0;
+        enemy.ai.sub_timer = 0.9;
+        enemy.ai.volley_mode = 0;
+        enemy.ai.burst_left = 0;
     }
-    enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
+    let before = enemy.ai.sub_timer;
+    enemy.ai.sub_timer = (before - ctx.dt).max(0.0);
     let timer = enemy.ai.sub_timer;
     let dvec = perception.player_pos - enemy.pos;
     let dist = dvec.length();
@@ -1776,31 +1983,57 @@ fn update_boss_brute(
 
     match enemy.ai.sub_state {
         EnemySubState::BruteChase => {
-            let speed_mod = if persona == BossPersona::Aggressive {
-                0.92
+            if phase >= 2 && enemy.ai.gun_idx & BRUTE_ROARED_BIT == 0 {
+                // Berserk roar, once: a pound windup with no pounds in it.
+                enemy.ai.gun_idx |= BRUTE_ROARED_BIT;
+                enemy.vel = Vec2::ZERO;
+                enemy.ai.burst_left = 0;
+                enemy.ai.volley_mode = 0;
+                enemy.ai.sub_state = EnemySubState::BrutePoundWindup;
+                enemy.ai.sub_timer = BRUTE_POUND_WINDUP;
+                return;
+            }
+            let speed_mod = if enemy.ai.persona == BossPersona::Aggressive {
+                0.72
             } else {
-                0.82
+                0.62
             };
             boss_move_toward(enemy, perception.player_pos, speed_mod, ctx);
-            if timer <= 0.0 {
-                enemy.vel = Vec2::ZERO;
-                let pick = enemy.ai.gun_idx;
-                enemy.ai.gun_idx += 1;
-                if dist < 165.0 {
-                    // Anti-kite close-range Seismic Stomp + 3-Lane Fissures
+            if timer > 0.0 {
+                return;
+            }
+            enemy.vel = Vec2::ZERO;
+            match brute_pick_move(enemy, dist) {
+                BruteMove::Pound => {
+                    brute_start_pounds(enemy, ctx, difficulty, 2 + phase.clamp(0, 2))
+                }
+                BruteMove::Leap => brute_start_leaps(enemy, ctx, perception.player_pos),
+                BruteMove::Fault => {
+                    brute_remember(enemy, BruteMove::Fault);
                     enemy.ai.charge_dir = dir_to;
                     enemy.ai.sub_state = EnemySubState::BruteSeismicWindup;
-                    enemy.ai.sub_timer = 0.60;
-                } else if phase >= 1 && dist > 285.0 && pick % 2 == 1 {
-                    // Long-range Slag Boulder Heave
+                    enemy.ai.sub_timer = BRUTE_STOMP_WINDUP;
+                }
+                BruteMove::Boulder => {
+                    brute_remember(enemy, BruteMove::Boulder);
                     let pred =
                         boss_predict_target(enemy, 250.0, 0.50, 0.20, perception, skill, ctx);
-                    enemy.ai.move_target = pred;
                     enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
+                    let lat = perp(enemy.ai.charge_dir);
+                    for (slot, off) in [-85.0_f32, 0.0, 85.0].into_iter().enumerate() {
+                        enemy.ai.summon_targets[slot] = clamp_entity_to_map(
+                            pred + lat * off,
+                            ctx.room_radius,
+                            34.0,
+                            ctx.map_type,
+                        );
+                    }
+                    enemy.ai.summon_target_count = 3;
                     enemy.ai.sub_state = EnemySubState::BruteBoulderWindup;
                     enemy.ai.sub_timer = 0.62;
-                } else {
-                    // Chain Bull-Rush (P1: 1 rush, P2: 2-rush chain, P3: 3-rush chain)
+                }
+                BruteMove::Rush => {
+                    brute_remember(enemy, BruteMove::Rush);
                     let pred = boss_predict_target(
                         enemy,
                         brute_charge_speed(enemy.speed, phase),
@@ -1816,6 +2049,125 @@ fn update_boss_brute(
                     enemy.ai.sub_state = EnemySubState::BruteTelegraph;
                     enemy.ai.sub_timer = brute_charge_windup_time(enemy);
                 }
+            }
+        }
+        EnemySubState::BrutePoundWindup => {
+            let roar = enemy.ai.burst_left <= 0;
+            enemy.vel = Vec2::ZERO;
+            if enemy.ai.volley_mode == 1 {
+                // Stride in on the player between pounds, then raise the fists where it stops.
+                if before > BRUTE_POUND_RAISE {
+                    let reach = enemy.radius + 20.0;
+                    if dist > reach {
+                        let stride = BRUTE_POUND_STEP / (BRUTE_POUND_GAP - BRUTE_POUND_RAISE);
+                        boss_move_toward(
+                            enemy,
+                            perception.player_pos,
+                            stride / enemy.speed.max(1.0),
+                            ctx,
+                        );
+                    }
+                    if timer <= BRUTE_POUND_RAISE {
+                        let dmg = brute_damage(difficulty, ctx.wave, 12.0);
+                        push_slam(
+                            ctx.traps,
+                            &enemy.behavior,
+                            enemy.pos,
+                            BRUTE_POUND_RADIUS,
+                            dmg,
+                            BRUTE_POUND_RAISE,
+                        );
+                    }
+                }
+            }
+            if timer > 0.0 {
+                return;
+            }
+            if roar {
+                let mut ring = ShockRing::new(enemy.id, &enemy.behavior, enemy.pos, 420.0, 0)
+                    .with_speed(320.0)
+                    .with_color([255, 70, 50]);
+                // Already spent: it can neither hurt nor count as a dodge.
+                ring.hit_done = true;
+                push_shock_ring(ctx.shock_rings, ring);
+                brute_start_leaps(enemy, ctx, perception.player_pos);
+                return;
+            }
+            let dmg = brute_damage(difficulty, ctx.wave, 11.0);
+            let ring = ShockRing::new(enemy.id, &enemy.behavior, enemy.pos, 420.0, dmg);
+            let last = enemy.ai.burst_left == 1;
+            push_shock_ring(ctx.shock_rings, ring.clone());
+            if last && phase >= 2 {
+                push_shock_ring(ctx.shock_rings, ring.with_delay(0.35));
+            }
+            if last {
+                brute_recover(enemy);
+            } else {
+                enemy.ai.burst_left -= 1;
+                enemy.ai.volley_mode = 1;
+                enemy.ai.sub_timer = BRUTE_POUND_GAP;
+            }
+        }
+        EnemySubState::BruteLeapWindup => {
+            enemy.vel = Vec2::ZERO;
+            // The marker follows the player, then locks.
+            if timer > BRUTE_LEAP_LOCK {
+                enemy.ai.move_target = brute_landing_spot(enemy, perception.player_pos, ctx);
+                enemy.ai.charge_dir = safe_dir(enemy.ai.move_target - enemy.pos, dir_to);
+            }
+            if timer <= 0.0 {
+                enemy.ai.dash_target = enemy.pos;
+                enemy.ai.sub_state = EnemySubState::BruteLeap;
+                enemy.ai.sub_timer = BRUTE_LEAP_TIME;
+            }
+        }
+        EnemySubState::BruteLeap => {
+            let next = if timer <= 0.0 {
+                enemy.ai.move_target
+            } else {
+                brute_leap_point(
+                    enemy.ai.dash_target,
+                    enemy.ai.move_target,
+                    brute_leap_progress(enemy),
+                    ctx,
+                )
+            };
+            enemy.vel = (next - enemy.pos) / ctx.dt.max(1e-5);
+            enemy.pos = next;
+            if timer > 0.0 {
+                return;
+            }
+            enemy.vel = Vec2::ZERO;
+            // The marker has been on the ground since the crouch, so the slam lands at once.
+            let slam = brute_damage(difficulty, ctx.wave, 14.0);
+            append_trap_capped(
+                ctx.traps,
+                Trap::new(enemy.pos, brute_leap_radius(enemy), slam, 0.4, 0.0, "slam")
+                    .with_source(&enemy.behavior),
+            );
+            let dmg = brute_damage(difficulty, ctx.wave, 11.0);
+            push_shock_ring(
+                ctx.shock_rings,
+                ShockRing::new(enemy.id, &enemy.behavior, enemy.pos, 360.0, dmg),
+            );
+            let debris = brute_damage(difficulty, ctx.wave, 8.0);
+            fire_ring(
+                ctx.projectiles,
+                enemy.pos,
+                6,
+                190.0,
+                debris,
+                1.8,
+                dir_to.y.atan2(dir_to.x).to_degrees() + 30.0,
+                "plasma",
+                &enemy.behavior,
+            );
+            enemy.ai.burst_left -= 1;
+            if enemy.ai.burst_left > 0 {
+                enemy.ai.volley_mode += 1;
+                brute_start_leap_windup(enemy, ctx, perception.player_pos);
+            } else {
+                brute_recover(enemy);
             }
         }
         EnemySubState::BruteTelegraph => {
@@ -1835,130 +2187,87 @@ fn update_boss_brute(
             if (clamped - enemy.pos).length_squared() > 1e-4 {
                 enemy.pos = clamped;
                 enemy.vel = Vec2::ZERO;
-                let sw_dmg = boss_damage(difficulty, ctx.wave, 7.0, 0.13, 18);
-                fire_ring(
-                    ctx.projectiles,
-                    enemy.pos,
-                    rage_volley(enemy, 12 + phase * 3),
-                    240.0,
-                    sw_dmg,
-                    1.8,
-                    0.0,
-                    "plasma",
-                    &enemy.behavior,
+                let dmg = brute_damage(difficulty, ctx.wave, 11.0);
+                push_shock_ring(
+                    ctx.shock_rings,
+                    ShockRing::new(enemy.id, &enemy.behavior, enemy.pos, 300.0, dmg)
+                        .with_delay(0.35),
                 );
-                let has_followup = enemy.ai.burst_left > 0;
-                if has_followup {
+                // The impact shakes rubble loose behind the brute.
+                let rubble = brute_damage(difficulty, ctx.wave, 11.0);
+                for deg in [-55.0_f32, 0.0, 55.0] {
+                    let pos = clamp_entity_to_map(
+                        enemy.pos - charge_dir.rotated_deg(deg) * 115.0,
+                        ctx.room_radius,
+                        12.0,
+                        ctx.map_type,
+                    );
+                    let meteor = brute_rubble(enemy, pos, CRASH_RUBBLE_RADIUS, rubble, 0.9);
+                    ctx.boss_meteors.push(meteor);
+                }
+                // The crash is the punish window, and it rattles the break gauge.
+                let gauge = &mut enemy.ai.break_gauge;
+                gauge.fill = (gauge.fill + BRUTE_CRASH_BREAK_FILL).min(0.99);
+                gauge.idle = 0.0;
+                if enemy.ai.burst_left > 0 {
                     enemy.ai.burst_left -= 1;
                     enemy.ai.volley_mode = 1;
-                    enemy.ai.sub_state = EnemySubState::BruteStun;
-                    enemy.ai.sub_timer = 0.55;
                 } else {
-                    if phase >= 2 {
-                        let cross_dir = charge_dir.perp();
-                        let span = ctx.room_radius * 1.15;
-                        let shock_dmg = boss_damage(difficulty, ctx.wave, 8.5, 0.15, 19);
-                        for offset in [105.0_f32, 245.0] {
-                            let anchor = clamp_entity_to_map(
-                                enemy.pos - charge_dir * offset,
-                                ctx.room_radius,
-                                12.0,
-                                ctx.map_type,
-                            );
-                            ctx.lasers.push(
-                                LaserBeam::new(
-                                    anchor - cross_dir * span,
-                                    anchor + cross_dir * span,
-                                    shock_dmg,
-                                    10.0,
-                                    0.14,
-                                    0.72,
-                                    [105, 190, 255],
-                                    "enemy",
-                                )
-                                .with_source(&enemy.behavior),
-                            );
-                        }
-                    } else if phase == 1 {
-                        let pulse_damage = boss_damage(difficulty, ctx.wave, 10.0, 0.18, 22);
-                        append_trap_pair_capped(
-                            ctx.traps,
-                            Trap::new(enemy.pos, 78.0, 0, 0.62, 0.62, "slam_warn")
-                                .with_source(&enemy.behavior),
-                            Trap::new(enemy.pos, 78.0, pulse_damage, 1.1, 0.62, "slam")
-                                .with_source(&enemy.behavior),
-                        );
-                    }
                     enemy.ai.volley_mode = 0;
-                    enemy.ai.sub_state = EnemySubState::BruteStun;
-                    enemy.ai.sub_timer = 1.10;
                 }
+                enemy.ai.sub_state = EnemySubState::BruteStun;
+                enemy.ai.sub_timer = BRUTE_CRASH_STUN;
             } else if timer <= 0.0 {
-                // Open-arena charge expiry: instead of whiffing, transition straight into Seismic Stomp!
+                // A charge that runs out in the open skids into a single pound.
                 enemy.vel = Vec2::ZERO;
-                enemy.ai.volley_mode = 0;
-                enemy.ai.burst_left = 0;
-                enemy.ai.charge_dir = dir_to;
-                enemy.ai.sub_state = EnemySubState::BruteSeismicWindup;
-                enemy.ai.sub_timer = 0.55;
+                brute_start_pounds(enemy, ctx, difficulty, 1);
             }
         }
         EnemySubState::BruteSeismicWindup => {
             enemy.vel = Vec2::ZERO;
             if timer <= 0.0 {
                 let aim = safe_dir(enemy.ai.charge_dir, dir_to);
-                let quake_dmg = boss_damage(difficulty, ctx.wave, 11.0, 0.18, 24);
-                append_trap_pair_capped(
-                    ctx.traps,
-                    Trap::new(enemy.pos, 115.0, 0, 0.45, 0.45, "slam_warn")
-                        .with_source(&enemy.behavior),
-                    Trap::new(enemy.pos, 115.0, quake_dmg, 0.85, 0.45, "slam")
-                        .with_source(&enemy.behavior),
-                );
-                let fissure_dmg = boss_damage(difficulty, ctx.wave, 10.0, 0.17, 22);
-                let reach = (ctx.room_radius * 0.95).min(460.0);
-                for deg in [-26.0_f32, 0.0, 26.0] {
-                    let fdir = aim.rotated_deg(deg);
-                    thunders.push(
-                        ThunderLine::new(
-                            enemy.pos,
-                            enemy.pos + fdir * reach,
-                            fissure_dmg,
-                            14.0,
-                            0.18,
-                            0.68,
-                            [255, 130, 80],
-                            "enemy",
-                        )
-                        .with_source(&enemy.behavior),
-                    );
+                let dmg = brute_damage(difficulty, ctx.wave, 12.0);
+                let lines: &[f32] = if phase >= 1 {
+                    &[-28.0, 0.0, 28.0]
+                } else {
+                    &[0.0]
+                };
+                for &deg in lines {
+                    let dir = aim.rotated_deg(deg);
+                    for i in 0..FAULT_METEORS {
+                        let reach = enemy.radius + 30.0 + i as f32 * FAULT_SPACING;
+                        let pos = enemy.pos + dir * reach;
+                        if !arena_inside(pos, ctx.room_radius, ctx.map_type) {
+                            continue;
+                        }
+                        let warn = 0.7 + i as f32 * 0.09;
+                        let meteor = brute_rubble(enemy, pos, FAULT_RADIUS, dmg, warn);
+                        ctx.boss_meteors.push(meteor);
+                    }
                 }
-                enemy.ai.sub_state = EnemySubState::BruteRecover;
-                enemy.ai.sub_timer = 0.65;
+                brute_recover(enemy);
             }
         }
         EnemySubState::BruteBoulderWindup => {
             enemy.vel = Vec2::ZERO;
             if timer <= 0.0 {
                 let fuse = 1.05;
-                let dmg = boss_damage(difficulty, ctx.wave, 12.0, 0.18, 24);
-                let center = enemy.ai.move_target;
-                let lat = perp(safe_dir(enemy.ai.charge_dir, dir_to));
-                for off in [-85.0_f32, 0.0, 85.0] {
-                    let landing = clamp_entity_to_map(
-                        center + lat * off,
-                        ctx.room_radius,
-                        34.0,
-                        ctx.map_type,
-                    );
+                let dmg = brute_damage(difficulty, ctx.wave, 12.0);
+                for &landing in enemy
+                    .ai
+                    .summon_targets
+                    .iter()
+                    .take(enemy.ai.summon_target_count as usize)
+                {
                     let vel = (landing - enemy.pos) / fuse;
                     ctx.projectiles.push(
                         Projectile::new(enemy.pos, vel, dmg, fuse, "enemy", "slag_boulder")
                             .with_source(&enemy.behavior),
                     );
                 }
-                enemy.ai.sub_state = EnemySubState::BruteRecover;
-                enemy.ai.sub_timer = 0.55;
+                enemy.ai.summon_target_count = 0;
+                brute_recover(enemy);
             }
         }
         EnemySubState::BruteStun => {
@@ -1979,18 +2288,20 @@ fn update_boss_brute(
                     enemy.ai.sub_timer = BRUTE_FOLLOWUP_TELEGRAPH_TIME;
                     enemy.ai.charge_dir = safe_dir(pred - enemy.pos, dir_to);
                 } else {
-                    enemy.ai.volley_mode = 0;
-                    enemy.ai.sub_state = EnemySubState::BruteChase;
-                    enemy.ai.sub_timer = rage_cooldown(enemy, if phase == 0 { 2.2 } else { 1.7 });
+                    brute_recover(enemy);
                 }
             }
         }
         EnemySubState::BruteRecover => {
             enemy.vel = Vec2::ZERO;
             if timer <= 0.0 {
-                enemy.ai.volley_mode = 0;
-                enemy.ai.sub_state = EnemySubState::BruteChase;
-                enemy.ai.sub_timer = rage_cooldown(enemy, 1.85);
+                // A due signature needs a free frame to start on.
+                if phase >= 2 && enemy.ai.signature_cd <= 0.0 {
+                    enemy.ai.sub_state = EnemySubState::None;
+                } else {
+                    enemy.ai.sub_state = EnemySubState::BruteChase;
+                    enemy.ai.sub_timer = rage_cooldown(enemy, if phase == 0 { 1.3 } else { 0.9 });
+                }
             }
         }
         _ => {}
@@ -2087,8 +2398,8 @@ fn update_boss_abyss_gaze(
             // Move 1: Cast Abyssal Containment Cage + follow directly into 6-Tendril Salvo
             let cage_r = (match phase {
                 0 => 275.0_f32,
-                1 => 245.0,
-                _ => 220.0,
+                1 => 255.0,
+                _ => 240.0,
             })
             .min(ctx.room_radius * 0.62);
             let center = safe_abyss_cage_center(
@@ -2140,7 +2451,6 @@ fn update_boss_abyss_gaze(
         EnemySubState::AbyssCageWindup => {
             if enemy.ai.sub_timer <= 0.0 {
                 let cage_r = enemy.ai.laser_tick.max(180.0);
-                let contact_dmg = boss_damage(difficulty, ctx.wave, 8.0, 0.12, 16);
                 ctx.arena_cages.retain(|c| c.owner_id != enemy.id);
                 ctx.arena_cages.push(ArenaCage {
                     owner_id: enemy.id,
@@ -2149,10 +2459,10 @@ fn update_boss_abyss_gaze(
                     start_radius: (cage_r + 125.0).min(ctx.room_radius * 0.92),
                     target_radius: cage_r,
                     current_radius: (cage_r + 125.0).min(ctx.room_radius * 0.92),
-                    warn_total: 0.85,
-                    warn_left: 0.85,
-                    ttl: 8.8,
-                    contact_damage: contact_dmg,
+                    warn_total: 1.15,
+                    warn_left: 1.15,
+                    ttl: 5.5,
+                    escaped: false,
                 });
                 // Immediately follow cage setup with a crisp 6-Tendril Whip Salvo
                 let proj_speed = 224.0 + (ctx.wave as f32) * 1.5;

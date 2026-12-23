@@ -7,6 +7,7 @@ pub mod player_art;
 pub mod powerup_art;
 pub mod sdf;
 pub mod text;
+pub mod vfx;
 pub mod world;
 
 use std::sync::Arc;

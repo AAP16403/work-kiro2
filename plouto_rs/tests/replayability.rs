@@ -35,7 +35,7 @@ fn base_state(map_type: &str, archetype: &str, mutators: Vec<&str>) -> SimState 
 
 #[test]
 fn rules_version_bumped_for_replayability_overhaul() {
-    assert_eq!(SIMULATION_RULES_VERSION, 25);
+    assert_eq!(SIMULATION_RULES_VERSION, 27);
 }
 
 #[test]

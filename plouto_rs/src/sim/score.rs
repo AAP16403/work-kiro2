@@ -91,9 +91,9 @@ impl OverdriveTier {
     pub fn ultra_charge_mult(self) -> f32 {
         match self {
             OverdriveTier::None => 1.0,
-            OverdriveTier::Overdrive => 1.25,
-            OverdriveTier::Surge => 1.50,
-            OverdriveTier::Fever => 2.00,
+            OverdriveTier::Overdrive => 1.10,
+            OverdriveTier::Surge => 1.20,
+            OverdriveTier::Fever => 1.35,
         }
     }
 

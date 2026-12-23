@@ -191,27 +191,27 @@ pub const PERM_REWARD_POOL: &[PermRewardDef] = &[
     PermRewardDef {
         key: "perm_damage",
         title: "Core Damage",
-        desc: "+1 damage this run",
+        desc: "+1 base damage this run (about +10%)",
     },
     PermRewardDef {
         key: "perm_speed",
         title: "Servo Boost",
-        desc: "+6 move speed this run",
+        desc: "+12 move speed this run",
     },
     PermRewardDef {
         key: "perm_hp",
         title: "Hull Plating",
-        desc: "+6 max hull and restore up to 6 hull now",
+        desc: "+15 max hull and restore up to 15 hull now",
     },
     PermRewardDef {
         key: "perm_fire",
         title: "Trigger Tuning",
-        desc: "Improves firing cadence this run; explosive weapons keep their reload floors",
+        desc: "Fire 7% faster this run; explosive weapons keep their reload floors",
     },
     PermRewardDef {
         key: "perm_shield",
         title: "Shield Layer",
-        desc: "+18 shield now",
+        desc: "+40 shield now",
     },
     PermRewardDef {
         key: "perm_ultra",
@@ -221,7 +221,7 @@ pub const PERM_REWARD_POOL: &[PermRewardDef] = &[
     PermRewardDef {
         key: "perm_dash",
         title: "Quick Dash",
-        desc: "Dash cooldown reduced this run",
+        desc: "Dash recharges 15% faster this run",
     },
     PermRewardDef {
         key: "perm_double_dash",
@@ -236,7 +236,7 @@ pub const PERM_REWARD_POOL: &[PermRewardDef] = &[
     PermRewardDef {
         key: "perm_crit",
         title: "Precision Calibration",
-        desc: "+10% Crit Chance & +0.4x Crit Mult this run",
+        desc: "+8% Crit Chance & +0.25x Crit Mult this run",
     },
     PermRewardDef {
         key: "relic_graviton",
@@ -246,7 +246,7 @@ pub const PERM_REWARD_POOL: &[PermRewardDef] = &[
     PermRewardDef {
         key: "relic_soul_rivet",
         title: "Soul Rivet",
-        desc: "Recover 4 hull after every wave clear",
+        desc: "Recover 6 hull after every wave clear",
     },
     PermRewardDef {
         key: "relic_phase_shard",
@@ -256,7 +256,7 @@ pub const PERM_REWARD_POOL: &[PermRewardDef] = &[
     PermRewardDef {
         key: "relic_aegis_relay",
         title: "Aegis Relay",
-        desc: "Ultra strikes restore up to 14 shield",
+        desc: "Firing Ultra restores up to 35 shield",
     },
     PermRewardDef {
         key: "relic_deadeye",
@@ -286,12 +286,12 @@ pub const PERM_REWARD_POOL: &[PermRewardDef] = &[
     PermRewardDef {
         key: "relic_salvage_mesh",
         title: "Salvage Mesh",
-        desc: "Weapon pickups also restore up to 6 shield.",
+        desc: "Weapon pickups also restore up to 10 shield.",
     },
     PermRewardDef {
         key: "relic_pulse_capacitor",
         title: "Pulse Capacitor",
-        desc: "Firing Ultra completely refills your Boost energy.",
+        desc: "Firing Ultra refills your Boost energy and all Dash charges.",
     },
     PermRewardDef {
         key: "relic_rangefinder",
@@ -459,24 +459,24 @@ pub fn apply_perm_reward(
             true
         }
         "perm_speed" => {
-            player.speed += 6.0;
+            player.speed += 12.0;
             true
         }
         "perm_hp" => {
-            player.max_hp += 6;
-            player.hp = (player.hp + 6).min(player.max_hp);
+            player.max_hp += 15;
+            player.hp = (player.hp + 15).min(player.max_hp);
             true
         }
         "perm_fire" => {
             if player.fire_rate <= FIRE_RATE_FLOOR {
                 false
             } else {
-                player.fire_rate = (player.fire_rate - 0.006).max(FIRE_RATE_FLOOR);
+                player.fire_rate = (player.fire_rate * 0.93).max(FIRE_RATE_FLOOR);
                 true
             }
         }
         "perm_shield" => {
-            player.shield = (player.shield + 18).min(SHIELD_MAX);
+            player.shield = (player.shield + 40).min(SHIELD_MAX);
             true
         }
         "perm_ultra" => {
@@ -486,7 +486,7 @@ pub fn apply_perm_reward(
             true
         }
         "perm_dash" => {
-            *dash_cd_mult = (*dash_cd_mult * 0.90).max(DASH_CD_FLOOR);
+            *dash_cd_mult = (*dash_cd_mult * 0.85).max(DASH_CD_FLOOR);
             true
         }
         "perm_double_dash" => {
@@ -500,8 +500,8 @@ pub fn apply_perm_reward(
             true
         }
         "perm_crit" => {
-            player.crit_chance_bonus += 0.10;
-            player.crit_mult_bonus += 0.40;
+            player.crit_chance_bonus += 0.08;
+            player.crit_mult_bonus += 0.25;
             true
         }
         _ if PERM_REWARD_POOL.iter().any(|reward| reward.key == k)

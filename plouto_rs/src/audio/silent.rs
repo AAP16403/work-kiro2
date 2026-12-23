@@ -36,5 +36,6 @@ impl AudioManager {
     pub fn cue(&mut self, _name: &str, _scale: f32) {}
     pub fn play_music(&mut self, _name: Option<&str>, _fade: f32) {}
     pub fn update(&mut self, _dt: f32) {}
+    pub fn set_combat_state(&mut self, _boss_active: bool, _hp_frac: f32, _focus: bool) {}
     pub fn handle_sim_events(&mut self, _events: &[SimEvent]) {}
 }

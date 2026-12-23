@@ -18,15 +18,56 @@ pub struct ScreenUniform {
     pub _pad: [f32; 2],
 }
 
+const SRGB_TO_LINEAR_LUT: [f32; 256] = [
+    0.000000000e+00, 3.035269835e-04, 6.070539671e-04, 9.105809506e-04, 1.214107934e-03, 1.517634918e-03,
+    1.821161901e-03, 2.124688885e-03, 2.428215868e-03, 2.731742852e-03, 3.035269835e-03, 3.346535764e-03,
+    3.676507324e-03, 4.024717018e-03, 4.391442037e-03, 4.776953481e-03, 5.181516702e-03, 5.605391624e-03,
+    6.048833023e-03, 6.512090793e-03, 6.995410187e-03, 7.499032043e-03, 8.023192985e-03, 8.568125618e-03,
+    9.134058702e-03, 9.721217320e-03, 1.032982303e-02, 1.096009401e-02, 1.161224518e-02, 1.228648836e-02,
+    1.298303234e-02, 1.370208305e-02, 1.444384360e-02, 1.520851442e-02, 1.599629337e-02, 1.680737575e-02,
+    1.764195449e-02, 1.850022013e-02, 1.938236096e-02, 2.028856306e-02, 2.121901038e-02, 2.217388479e-02,
+    2.315336618e-02, 2.415763245e-02, 2.518685963e-02, 2.624122189e-02, 2.732089164e-02, 2.842603950e-02,
+    2.955683444e-02, 3.071344373e-02, 3.189603307e-02, 3.310476657e-02, 3.433980681e-02, 3.560131488e-02,
+    3.688945040e-02, 3.820437160e-02, 3.954623528e-02, 4.091519691e-02, 4.231141062e-02, 4.373502926e-02,
+    4.518620439e-02, 4.666508634e-02, 4.817182423e-02, 4.970656598e-02, 5.126945837e-02, 5.286064702e-02,
+    5.448027644e-02, 5.612849005e-02, 5.780543019e-02, 5.951123816e-02, 6.124605423e-02, 6.301001765e-02,
+    6.480326669e-02, 6.662593864e-02, 6.847816984e-02, 7.036009570e-02, 7.227185068e-02, 7.421356838e-02,
+    7.618538148e-02, 7.818742181e-02, 8.021982031e-02, 8.228270713e-02, 8.437621154e-02, 8.650046204e-02,
+    8.865558629e-02, 9.084171118e-02, 9.305896285e-02, 9.530746663e-02, 9.758734714e-02, 9.989872825e-02,
+    1.022417331e-01, 1.046164841e-01, 1.070231030e-01, 1.094617108e-01, 1.119324278e-01, 1.144353738e-01,
+    1.169706678e-01, 1.195384280e-01, 1.221387722e-01, 1.247718176e-01, 1.274376804e-01, 1.301364767e-01,
+    1.328683216e-01, 1.356333297e-01, 1.384316150e-01, 1.412632911e-01, 1.441284709e-01, 1.470272665e-01,
+    1.499597898e-01, 1.529261520e-01, 1.559264637e-01, 1.589608351e-01, 1.620293756e-01, 1.651321945e-01,
+    1.682694002e-01, 1.714411007e-01, 1.746474037e-01, 1.778884160e-01, 1.811642442e-01, 1.844749945e-01,
+    1.878207723e-01, 1.912016827e-01, 1.946178304e-01, 1.980693196e-01, 2.015562538e-01, 2.050787364e-01,
+    2.086368701e-01, 2.122307574e-01, 2.158605001e-01, 2.195261997e-01, 2.232279573e-01, 2.269658735e-01,
+    2.307400485e-01, 2.345505822e-01, 2.383975738e-01, 2.422811225e-01, 2.462013267e-01, 2.501582847e-01,
+    2.541520943e-01, 2.581828529e-01, 2.622506575e-01, 2.663556048e-01, 2.704977910e-01, 2.746773121e-01,
+    2.788942635e-01, 2.831487404e-01, 2.874408377e-01, 2.917706498e-01, 2.961382708e-01, 3.005437944e-01,
+    3.049873141e-01, 3.094689228e-01, 3.139887134e-01, 3.185467781e-01, 3.231432091e-01, 3.277780981e-01,
+    3.324515363e-01, 3.371636150e-01, 3.419144249e-01, 3.467040564e-01, 3.515325995e-01, 3.564001441e-01,
+    3.613067798e-01, 3.662525956e-01, 3.712376805e-01, 3.762621230e-01, 3.813260114e-01, 3.864294338e-01,
+    3.915724777e-01, 3.967552307e-01, 4.019777798e-01, 4.072402119e-01, 4.125426135e-01, 4.178850708e-01,
+    4.232676700e-01, 4.286904966e-01, 4.341536362e-01, 4.396571738e-01, 4.452011945e-01, 4.507857828e-01,
+    4.564110232e-01, 4.620769997e-01, 4.677837961e-01, 4.735314961e-01, 4.793201831e-01, 4.851499401e-01,
+    4.910208498e-01, 4.969329951e-01, 5.028864580e-01, 5.088813209e-01, 5.149176654e-01, 5.209955732e-01,
+    5.271151257e-01, 5.332764040e-01, 5.394794890e-01, 5.457244614e-01, 5.520114015e-01, 5.583403896e-01,
+    5.647115057e-01, 5.711248295e-01, 5.775804404e-01, 5.840784179e-01, 5.906188409e-01, 5.972017884e-01,
+    6.038273389e-01, 6.104955708e-01, 6.172065624e-01, 6.239603917e-01, 6.307571363e-01, 6.375968740e-01,
+    6.444796820e-01, 6.514056374e-01, 6.583748173e-01, 6.653872983e-01, 6.724431570e-01, 6.795424696e-01,
+    6.866853124e-01, 6.938717613e-01, 7.011018919e-01, 7.083757799e-01, 7.156935005e-01, 7.230551289e-01,
+    7.304607401e-01, 7.379104088e-01, 7.454042095e-01, 7.529422168e-01, 7.605245047e-01, 7.681511472e-01,
+    7.758222183e-01, 7.835377915e-01, 7.912979403e-01, 7.991027380e-01, 8.069522577e-01, 8.148465722e-01,
+    8.227857544e-01, 8.307698768e-01, 8.387990117e-01, 8.468732315e-01, 8.549926081e-01, 8.631572135e-01,
+    8.713671192e-01, 8.796223969e-01, 8.879231179e-01, 8.962693534e-01, 9.046611744e-01, 9.130986518e-01,
+    9.215818563e-01, 9.301108584e-01, 9.386857285e-01, 9.473065367e-01, 9.559733532e-01, 9.646862479e-01,
+    9.734452904e-01, 9.822505503e-01, 9.911020971e-01, 1.000000000e+00,
+];
+
 /// Convert sRGB channel byte `0..255` into linear optical brightness for HDR pipeline.
 #[inline]
 pub fn srgb_ch_to_linear(c: u8) -> f32 {
-    let x = (c as f32) / 255.0;
-    if x <= 0.04045 {
-        x / 12.92
-    } else {
-        ((x + 0.055) / 1.055).powf(2.4)
-    }
+    SRGB_TO_LINEAR_LUT[c as usize]
 }
 
 /// Pack sRGB RGB + alpha byte `0..255` into linear RGBA with optional HDR emission multiplier.
@@ -125,9 +166,80 @@ impl SdfBatch {
                     instance.params[0] = third[0];
                     instance.params[1] = third[1];
                 }
+                6 => {
+                    scale_point(&mut instance.p0);
+                    instance.p1[0] *= scale;
+                    instance.p1[1] *= scale;
+                }
+                12 | 13 => {
+                    scale_point(&mut instance.p0);
+                    scale_point(&mut instance.p1);
+                    instance.params[3] *= scale;
+                }
+                14 => {
+                    scale_point(&mut instance.p0);
+                    scale_point(&mut instance.p1);
+                    instance.params[2] *= scale;
+                }
+                // Remaining effect materials are centred quads.
+                kind if kind >= 10 => {
+                    scale_point(&mut instance.p0);
+                    instance.p1[0] *= scale;
+                    instance.p1[1] *= scale;
+                }
+                // The sky fills the view; only the floor cut-out follows the scene.
+                5 => {
+                    scale_point(&mut instance.p1);
+                    instance.color[3] *= scale;
+                }
                 _ => {}
             }
         }
+    }
+
+    /// Full-view sky with nebula, stars and planet. `cam_iso` is the camera offset in screen px.
+    /// `round_floor` is the centre and x radius of a circular floor that hides the sky behind it.
+    pub fn sky(
+        &mut self,
+        cam_iso: [f32; 2],
+        time: f32,
+        combat: f32,
+        stars: bool,
+        planet_size: f32,
+        round_floor: Option<([f32; 2], f32)>,
+        tint: [f32; 4],
+    ) {
+        let (center, radius) = round_floor.unwrap_or(([0.0; 2], 0.0));
+        self.instances.push(SdfInstance {
+            p0: cam_iso,
+            p1: center,
+            params: [time, combat, if stars { 1.0 } else { 0.0 }, planet_size],
+            color: [tint[0], tint[1], tint[2], radius],
+            kind: 5,
+            _pad: [0; 3],
+        });
+    }
+
+    /// Arena floor material. `shape`: 0 circle, 1 donut, 2 cross, 3 diamond.
+    #[allow(clippy::too_many_arguments)]
+    pub fn arena_floor(
+        &mut self,
+        center: [f32; 2],
+        radii: [f32; 2],
+        shape: f32,
+        time: f32,
+        rim_pulse: f32,
+        seed: f32,
+        accent: [f32; 4],
+    ) {
+        self.instances.push(SdfInstance {
+            p0: center,
+            p1: radii,
+            params: [time, shape, rim_pulse, seed],
+            color: accent,
+            kind: 6,
+            _pad: [0; 3],
+        });
     }
 
     #[inline]
@@ -410,6 +522,7 @@ pub struct SdfRenderer {
     ui_add_pipeline: wgpu::RenderPipeline,
     instance_buf: wgpu::Buffer,
     instance_cap: usize,
+    last_resolution: (u32, u32),
 }
 
 impl SdfRenderer {
@@ -422,7 +535,7 @@ impl SdfRenderer {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sdf_shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("sdf_shader.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("sdf_shader.wgsl"), "\n", include_str!("vfx.wgsl")).into()),
         });
 
         let uniform = ScreenUniform {
@@ -441,7 +554,7 @@ impl SdfRenderer {
             label: Some("sdf_bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -562,6 +675,7 @@ impl SdfRenderer {
             ui_add_pipeline,
             instance_buf,
             instance_cap: initial_cap,
+            last_resolution: (0, 0),
         }
     }
 
@@ -932,9 +1046,14 @@ impl SdfRenderer {
         }
     }
 
-    fn upload_resolution(&self, queue: &wgpu::Queue, width: u32, height: u32) {
+    fn upload_resolution(&mut self, queue: &wgpu::Queue, width: u32, height: u32) {
+        let key = (width.max(1), height.max(1));
+        if key == self.last_resolution {
+            return;
+        }
+        self.last_resolution = key;
         let uniform = ScreenUniform {
-            resolution: [width.max(1) as f32, height.max(1) as f32],
+            resolution: [key.0 as f32, key.1 as f32],
             _pad: [0.0; 2],
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniform));

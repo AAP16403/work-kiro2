@@ -1,5 +1,7 @@
 use crate::sim::config::enemy_radius;
 use crate::sim::math::Vec2;
+use crate::sim::signature::SignatureCast;
+use crate::sim::stagger::BreakGauge;
 use std::f32::consts::TAU;
 
 /// Player-facing identity shared by boss banners, the HUD, and the field guide.
@@ -174,6 +176,12 @@ pub enum EnemySubState {
     BruteRecover,
     BruteSeismicWindup,
     BruteBoulderWindup,
+    /// Raises both fists; each pound sends out a shockwave ring.
+    BrutePoundWindup,
+    /// Crouches while a landing marker locks on.
+    BruteLeapWindup,
+    /// Airborne; no contact damage until it lands.
+    BruteLeap,
     // Eclipse Archon
     EclipseOrbit,
     EclipseCharge,
@@ -319,6 +327,15 @@ pub struct EnemyAi {
     pub summon_targets: [Vec2; 3],
     pub summon_target_count: u8,
     pub laser_tick: f32,
+    pub break_gauge: BreakGauge,
+    pub signature: Option<SignatureCast>,
+    /// Enemy-time seconds until a phase III boss repeats its signature. Negative = not scheduled.
+    pub signature_cd: f32,
+
+    /// Unique role move (blink, carpet, fence and so on): cooldown, running timer and step count.
+    pub role_cd: f32,
+    pub role_t: f32,
+    pub role_n: u8,
 }
 
 impl Default for EnemyAi {
@@ -401,6 +418,12 @@ impl Default for EnemyAi {
             summon_targets: [Vec2::ZERO; 3],
             summon_target_count: 0,
             laser_tick: 0.0,
+            break_gauge: BreakGauge::default(),
+            signature: None,
+            signature_cd: -1.0,
+            role_cd: 0.0,
+            role_t: 0.0,
+            role_n: 0,
         }
     }
 }
@@ -544,6 +567,8 @@ impl Enemy {
                 | EnemySubState::BruteTelegraph
                 | EnemySubState::BruteSeismicWindup
                 | EnemySubState::BruteBoulderWindup
+                | EnemySubState::BrutePoundWindup
+                | EnemySubState::BruteLeapWindup
                 | EnemySubState::EclipseCharge
                 | EnemySubState::EclipseLanceWindup
                 | EnemySubState::EclipseTotalityWindup
@@ -563,6 +588,7 @@ impl Enemy {
                 | EnemySubState::ThunderSpiralAttack
                 | EnemySubState::LaserAttack
                 | EnemySubState::BruteCharge
+                | EnemySubState::BruteLeap
                 | EnemySubState::EclipseBurst
                 | EnemySubState::EclipseTotalityActive
                 | EnemySubState::QueenSwoopDash

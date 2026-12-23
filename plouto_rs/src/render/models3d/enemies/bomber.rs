@@ -123,6 +123,18 @@ pub(crate) fn build_mesh() -> Mesh {
         );
     }
     mesh.with_bias(f_start, -2.5);
+    // Contact horns: a sea-mine outline no other role has.
+    for (x, y) in [(1.0_f32, 0.0_f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        tapered_rod(
+            &mut mesh,
+            V3::new(x * 12.0, y * 12.0, 1.0),
+            V3::new(x * 22.0, y * 22.0, 4.0),
+            2.3,
+            0.4,
+            6,
+            Material::Bone,
+        );
+    }
     mesh
 }
 

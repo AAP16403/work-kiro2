@@ -16,7 +16,8 @@ struct PostFxUniform {
     threshold: f32,
     bloom_intensity: f32,
     is_srgb_output: f32,
-    _pad: f32,
+    focus: f32,
+    shocks: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0)
@@ -99,55 +100,92 @@ fn hash12(p: vec2<f32>) -> f32 {
     return fract((p3.x + p3.y) * p3.z);
 }
 
+// Soft shoulder above a 0.8 knee: identity for normal colours, rolls highlights
+// off towards 1.0. Every channel is scaled by the same factor, so hue and
+// saturation survive (no grey wash on bright neon).
+fn shoulder(m: f32) -> f32 {
+    let k = 0.8;
+    var f = m;
+    if (m > k) {
+        f = k + (1.0 - k) * (1.0 - exp(-(m - k) / (1.0 - k)));
+    }
+    return f / max(m, 1e-4);
+}
+
 @fragment
 fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
-    let scene = textureSampleLevel(t_src, s_linear, in.uv, 0.0).rgb;
+    // Edge distance from center (0 center, ~1.41 corners)
+    let center_d = in.uv * 2.0 - 1.0;
+    let edge = length(center_d * vec2<f32>(0.92, 1.05));
+    let radial = center_d / max(length(center_d), 1e-4);
+    let calm = u_fx.reduce_motion < 0.5;
+
+    // Shockwaves: a thin refracting ring around each explosion radius.
+    var shock_disp = vec2<f32>(0.0);
+    if (calm) {
+        for (var i = 0u; i < 4u; i = i + 1u) {
+            let s = u_fx.shocks[i];
+            if (s.w > 0.001) {
+                let delta = (in.uv - s.xy) * u_fx.resolution;
+                let d = length(delta);
+                let band = exp(-pow((d - s.z) / 14.0, 2.0));
+                let dir = delta / max(d, 1e-4);
+                shock_disp -= dir * band * s.w * 16.0 / u_fx.resolution;
+            }
+        }
+    }
+
+    // Hit flash: chromatic aberration that grows toward the edges.
+    var ca = vec2<f32>(0.0);
+    if (calm && u_fx.hit_flash > 0.001) {
+        ca = radial * smoothstep(0.35, 1.35, edge) * u_fx.hit_flash * 0.0045;
+    }
+
+    // Chromatic split: three taps, one per channel, shared by shock and hit flash.
+    let scene = vec3<f32>(
+        textureSampleLevel(t_src, s_linear, in.uv + shock_disp * 1.05 + ca, 0.0).r,
+        textureSampleLevel(t_src, s_linear, in.uv + shock_disp, 0.0).g,
+        textureSampleLevel(t_src, s_linear, in.uv + shock_disp * 0.95 - ca, 0.0).b,
+    );
     let bloom = textureSampleLevel(t_bloom, s_linear, in.uv, 0.0).rgb;
 
     var col = scene + bloom * (u_fx.bloom_intensity * u_fx.fx_strength);
 
-    // Highlight soft-shoulder tone map preserving mid-tone indie palette fidelity
+    // Hue-preserving filmic curve: scale all channels by the brightest one.
     let mx = max(col.r, max(col.g, col.b));
-    let mapped = col * (1.08 / (1.0 + mx * 0.16));
-    let white_bleed = clamp((mx - 1.3) * 0.18, 0.0, 0.45);
-    col = mix(mapped, vec3<f32>(max(mapped.r, max(mapped.g, mapped.b))), white_bleed);
+    col = col * shoulder(mx);
 
-    // Edge distance from center (0 center, ~1.41 corners)
-    let center_d = in.uv * 2.0 - 1.0;
-    let edge = length(center_d * vec2<f32>(0.92, 1.05));
+    // Light vignette
+    let vig_base = 0.10 + 0.08 * u_fx.combat_intensity * u_fx.fx_strength;
+    col *= 1.0 - smoothstep(0.66, 1.46, edge) * vig_base;
 
-    // Dynamic atmospheric vignette & AdvancedFX overlays
-    let vig_base = 0.14 + 0.12 * u_fx.combat_intensity * u_fx.fx_strength;
-    let vig = 1.0 - smoothstep(0.62, 1.48, edge) * vig_base;
-    col *= vig;
-
-    // Subtle scanlines & film grain when advanced_fx enabled
-    if (u_fx.fx_strength > 0.01) {
-        let px_y = in.uv.y * u_fx.resolution.y;
-        let scan = 1.0 - 0.025 * u_fx.fx_strength * (0.5 + 0.5 * sin(px_y * 1.5708));
-        col *= scan;
-
-        let t_seed = select(floor(u_fx.time * 24.0) * 0.07, 0.0, u_fx.reduce_motion > 0.5);
-        let grain = (hash12(in.uv * u_fx.resolution + t_seed * 131.0) - 0.5) * 0.014 * u_fx.fx_strength;
-        col += vec3<f32>(grain);
+    // Perfect Dodge Focus: cool silver desaturation at the edges, brighter lights.
+    if (u_fx.focus > 0.001) {
+        let lum = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let silver = vec3<f32>(lum * 0.90, lum * 0.97, lum * 1.10);
+        let fm = smoothstep(0.25, 1.2, edge) * u_fx.focus;
+        col = mix(col, silver, clamp(fm * 0.6, 0.0, 0.6));
+        // Lift the brights only; a pivoted contrast curve would crush the dark floor to black.
+        col *= 1.0 + 0.18 * u_fx.focus * smoothstep(0.05, 0.5, lum);
+        col *= 1.0 - 0.16 * u_fx.focus * smoothstep(0.55, 1.4, edge);
     }
 
-    // Low HP danger edge tint
+    // Low HP danger: soft red pulse at the screen edges only.
     if (u_fx.low_hp_danger > 0.001) {
-        let danger_mask = smoothstep(0.55, 1.35, edge) * u_fx.low_hp_danger;
-        col = mix(col, vec3<f32>(0.72, 0.04, 0.10), clamp(danger_mask * 0.52, 0.0, 0.65));
+        let danger_mask = smoothstep(0.7, 1.4, edge) * u_fx.low_hp_danger;
+        col = mix(col, vec3<f32>(0.72, 0.04, 0.10), clamp(danger_mask * 0.5, 0.0, 0.6));
     }
 
-    // Boss atmosphere top/bottom pressure tint
+    // Boss mood: warm edge vignette instead of bands.
     if (u_fx.boss_active > 0.001) {
-        let band = smoothstep(0.58, 1.0, abs(center_d.y)) * u_fx.boss_active;
-        col = mix(col, vec3<f32>(0.22, 0.03, 0.14), clamp(band * 0.22 * u_fx.fx_strength, 0.0, 0.35));
+        let warm = smoothstep(0.7, 1.4, edge) * u_fx.boss_active * u_fx.fx_strength;
+        col = mix(col, col * vec3<f32>(1.10, 0.96, 0.80) + vec3<f32>(0.012, 0.004, 0.0), clamp(warm * 0.6, 0.0, 0.5));
     }
 
     // Gameplay reaction flashes
     if (u_fx.hit_flash > 0.001) {
-        let edge_hit = smoothstep(0.35, 1.35, edge) * u_fx.hit_flash;
-        col = mix(col, vec3<f32>(0.90, 0.10, 0.16), clamp(edge_hit * 0.55, 0.0, 0.65));
+        let edge_hit = smoothstep(0.80, 1.50, edge) * u_fx.hit_flash;
+        col = mix(col, vec3<f32>(0.70, 0.04, 0.08), clamp(edge_hit * 0.45, 0.0, 0.45));
     }
     if (u_fx.dash_pulse > 0.001) {
         let edge_d = smoothstep(0.50, 1.35, edge) * u_fx.dash_pulse;
@@ -158,18 +196,27 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
         col += vec3<f32>(0.85, 0.38, 0.08) * edge_b * 0.40;
     }
     if (u_fx.ultra_flash > 0.001) {
-        col += vec3<f32>(0.95, 0.80, 0.48) * (u_fx.ultra_flash * 0.32);
+        // Short radial glow centred on the arena.
+        let g = exp(-dot(center_d, center_d) * 1.8);
+        col += vec3<f32>(0.95, 0.80, 0.48) * (u_fx.ultra_flash * (0.10 + 0.30 * g));
     }
     if (u_fx.boss_flash > 0.001) {
-        col += vec3<f32>(1.0, 0.92, 0.78) * (u_fx.boss_flash * 0.42);
+        // Squared, so the white-out is brief and the scene is readable again at once.
+        col += vec3<f32>(1.0, 0.92, 0.78) * (u_fx.boss_flash * u_fx.boss_flash * 0.30);
     }
 
     // Screen transition curtain fade
     col *= (1.0 - clamp(u_fx.fade_alpha, 0.0, 1.0));
     col = max(col, vec3<f32>(0.0));
 
+    // Triangular dither of one 8-bit step. Output is linear, so scale the step by the slope of
+    // the sRGB curve; a constant step would show as grain in dark areas.
+    let px = in.uv * u_fx.resolution;
+    let dither = hash12(px) + hash12(px + 17.0) - 1.0;
+    col += dither / 255.0 * (2.2 * pow(max(col, vec3<f32>(1e-4)), vec3<f32>(0.55)));
+
     if (u_fx.is_srgb_output < 0.5) {
-        col = pow(col, vec3<f32>(1.0 / 2.2));
+        col = pow(max(col, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
     }
     return vec4<f32>(col, 1.0);
 }

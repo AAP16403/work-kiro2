@@ -16,7 +16,7 @@ use crate::sim::config::{
     PLAYER_HIT_GRACE_SECONDS, SHAKE_CRIT_IMPULSE, SHAKE_DECAY, SHAKE_HIT_CEILING,
     SHAKE_HIT_FRAME_MAX, SHAKE_HIT_IMPULSE, SHAKE_PLAYER_HIT_BASE, SHAKE_PLAYER_HIT_MAX,
     SHAKE_PLAYER_HIT_PER_HP, TANK_DEATH_BLAST_DAMAGE, TANK_DEATH_BLAST_RADIUS, ULTRA_BEAM_COLOR,
-    ULTRA_BEAM_THICKNESS, ULTRA_BEAM_TTL, ULTRA_BLAST_RADIUS, ULTRA_BOSS_TIER1_FRAC,
+    ULTRA_BEAM_THICKNESS, ULTRA_BEAM_TTL, ULTRA_BLAST_RADIUS, ULTRA_BOSS_TIER1_FRAC, ULTRA_CAPACITOR_COST, ULTRA_CHARGE_BOSS, ULTRA_CHARGE_ELITE, ULTRA_CHARGE_KILL, ULTRA_CHARGE_LOOT_DRONE, ULTRA_CHARGE_MAXED_LEVEL, ULTRA_CHARGE_MULT_CAP, ULTRA_CHARGE_RING, ULTRA_CHARGE_SWARM,
     ULTRA_BOSS_TIER3_FRAC, ULTRA_BOSS_TIER4_FRAC, ULTRA_COOLDOWN, ULTRA_DAMAGE_BASE,
     ULTRA_DAMAGE_MULT, ULTRA_HOLD_SECONDS, ULTRA_WAVE_HALF_WIDTH, ULTRA_WAVE_SPEED, ULTRA_WAVE_TTL,
 };
@@ -39,7 +39,7 @@ use crate::sim::math::{
     clamp_entity_to_map, dist, dist_sq, mortar_landing_target, point_segment_distance_sq,
     segment_circle_first_hit_t, Vec2,
 };
-use crate::sim::mutations::{enemy_xp_value, roll_mutation_offer, ultra_capacitor_cost};
+use crate::sim::mutations::{enemy_xp_value, roll_mutation_offer};
 use crate::sim::mutators::{shape_enemy_volley, steer_velocity, tick_shield_regen};
 use crate::sim::objectives::{
     diamond_ricochet_bonus, spawn_wave_objective, step_objective, ArenaObjective,
@@ -94,6 +94,8 @@ fn trigger_dash(state: &mut SimState, direction: Vec2, events: &mut Vec<SimEvent
                 (state.player.boost_energy + 16.0).min(state.player.boost_max_energy);
         }
         trigger_dash_missiles(state, events);
+        state.focus.armed = true;
+        crate::sim::evolution::on_dash(state, events);
         state.run_stats.on_dash();
         events.push(SimEvent::Audio {
             clip: "dash",
@@ -343,7 +345,7 @@ fn resolve_pending_player_damage(state: &mut SimState, events: &mut Vec<SimEvent
     state.pending_player_damage = candidates;
 }
 
-fn damage_enemy_idx(
+pub(crate) fn damage_enemy_idx(
     state: &mut SimState,
     idx: usize,
     mut amount: i32,
@@ -431,6 +433,9 @@ fn damage_enemy_idx(
             events.push(SimEvent::WardAbsorb { pos });
         }
     }
+    if state.enemies[idx].ai.break_gauge.is_broken(state.time) && source != "ultra" {
+        amount = ((amount as f32) * crate::sim::stagger::BREAK_DAMAGE_MULT).round() as i32;
+    }
     state.enemies[idx].hit_flash_timer = 0.12;
     state.enemies[idx].ai.shield_regen_idle = 0.0;
     state.enemies[idx].ai.shield_channel_left = 0.0;
@@ -470,6 +475,15 @@ fn damage_enemy_idx(
     };
     if amount > 0 {
         state.enemies[idx].hp -= amount;
+        let now = state.time;
+        if crate::sim::stagger::add_break_damage(
+            &mut state.enemies[idx],
+            amount,
+            source == "ultra",
+            now,
+        ) {
+            break_boss(state, idx, events);
+        }
     }
     let result = DamageResult {
         source,
@@ -483,6 +497,46 @@ fn damage_enemy_idx(
     };
     events.push(SimEvent::DamageResolved(result));
     result
+}
+
+/// Temporary owner that marks the shot being resolved while other code may edit the list.
+const ACTIVE_PLAYER_SHOT: &str = "__active_player__";
+
+/// Finds the marked shot again and returns it to the player.
+fn reclaim_active_shot(state: &mut SimState) -> Option<usize> {
+    let i = state
+        .projectiles
+        .iter()
+        .position(|p| p.owner == ACTIVE_PLAYER_SHOT)?;
+    state.projectiles[i].owner = "player".to_string();
+    Some(i)
+}
+
+/// Cancels everything the boss is doing and leaves it open for `BREAK_SECONDS`.
+fn break_boss(state: &mut SimState, idx: usize, events: &mut Vec<SimEvent>) {
+    let boss = &mut state.enemies[idx];
+    let (id, pos, color) = (boss.id, boss.pos, enemy_color(&boss.behavior, false));
+    boss.stun_until = boss.stun_until.max(boss.ai.break_gauge.broken_until);
+    boss.ai.signature = None;
+    boss.vel = Vec2::ZERO;
+    cancel_attack_for_interrupt(boss, &mut state.lasers, 0.8);
+    state.arena_cages.retain(|c| c.owner_id != id);
+    state.boss_meteors.retain(|m| m.owner_id != id);
+    state.shock_rings.retain(|r| r.owner_id != id);
+    state
+        .phalanx_spears
+        .retain(|s| s.owner_id != id || s.launched);
+    state.gravity_fields.retain(|g| g.owner_id != id);
+    state.hitstop = state.hitstop.max(0.10);
+    state.add_shake(12.0, None);
+    events.push(SimEvent::BossBroken { pos, color });
+    events.push(SimEvent::AudioCue("boss_break"));
+    events.push(SimEvent::Popup {
+        pos: pos + Vec2::new(0.0, -40.0),
+        text: "BREAK!".to_string(),
+        color: [255, 235, 130],
+        big: true,
+    });
 }
 
 /// Earliest contact along this projectile's actual per-step path. A ricochet
@@ -702,7 +756,7 @@ fn reflect_back(
     true
 }
 
-fn kill_enemy_by_id(
+pub(crate) fn kill_enemy_by_id(
     state: &mut SimState,
     enemy_id: u64,
     death_particles: bool,
@@ -764,6 +818,7 @@ fn kill_enemy_inner(
         state
             .boss_meteors
             .retain(|m| m.owner_id != enemy_id && m.source != behavior);
+        state.shock_rings.retain(|r| r.owner_id != enemy_id);
         state
             .phalanx_spears
             .retain(|s| s.owner_id != enemy_id && s.source != behavior);
@@ -936,13 +991,13 @@ fn kill_enemy_inner(
         let xp_gain = enemy_xp_value(&behavior, e.is_elite, double_elites);
         grant_xp(state, xp_gain, events);
         let cap_gain = if behavior.starts_with("boss_") {
-            18.0
+            ULTRA_CHARGE_BOSS
         } else if e.is_elite {
-            10.0
+            ULTRA_CHARGE_ELITE
         } else if behavior == "swarm" {
-            1.2
+            ULTRA_CHARGE_SWARM
         } else {
-            2.6
+            ULTRA_CHARGE_KILL
         };
         charge_ultra_capacitor(state, cap_gain, events);
 
@@ -1399,6 +1454,7 @@ fn trigger_ultra_tier(
         state.traps.clear();
         state.arena_cages.clear();
         state.boss_meteors.clear();
+        state.shock_rings.clear();
         state.phalanx_spears.clear();
         state.refraction_nodes.clear();
         state.gravity_fields.clear();
@@ -1642,10 +1698,11 @@ fn trigger_ultra_tier(
     }
 
     if has_relic(&state.run_permanent_rewards, "relic_aegis_relay") {
-        restore_reward_shield(state, 14, events);
+        restore_reward_shield(state, 35, events);
     }
     if has_relic(&state.run_permanent_rewards, "relic_pulse_capacitor") {
         state.player.boost_energy = state.player.boost_max_energy;
+        state.player.dash_charges = state.player.dash_max_charges;
     }
     state.player.invincibility_timer = state
         .player
@@ -1879,11 +1936,25 @@ pub fn apply_mutation_choice(state: &mut SimState, key: &str) -> Vec<SimEvent> {
     events
 }
 
+/// Spends one reroll to replace the open mutation draft. Returns true when a new offer is shown.
+pub fn reroll_mutation_offer(state: &mut SimState) -> bool {
+    if state.rerolls_left == 0 || state.pending_mutation_offer.is_none() {
+        return false;
+    }
+    let Some(offer) = roll_mutation_offer(&state.mutations, state.level, &mut state.rng) else {
+        return false;
+    };
+    state.rerolls_left -= 1;
+    state.pending_mutation_offer = Some(offer);
+    true
+}
+
 fn grant_xp(state: &mut SimState, raw_xp: i32, events: &mut Vec<SimEvent>) {
     if raw_xp <= 0 || state.player.hp <= 0 {
         return;
     }
-    let mult = state.current_archetype().xp_mult * state.mutations.xp_mult();
+    let mult = 
+        state.current_archetype().xp_mult * state.mutations.xp_mult() * state.meta.xp_mult();
     let gained = ((raw_xp as f32) * mult).round().max(1.0) as i32;
     state.xp += gained;
     while state.xp >= state.xp_next {
@@ -1914,15 +1985,16 @@ fn charge_ultra_capacitor(state: &mut SimState, amount: f32, events: &mut Vec<Si
     if amount <= 0.0 || state.player.ultra_charges >= state.player.ultra_max_charges {
         return;
     }
-    let mult = state.current_archetype().ultra_charge_mult
+    let mult = (state.current_archetype().ultra_charge_mult
         * state.mutations.ultra_charge_mult()
-        * state.score.overdrive_tier().ultra_charge_mult();
+        * state.meta.ultra_charge_mult()
+        * state.score.overdrive_tier().ultra_charge_mult())
+    .min(ULTRA_CHARGE_MULT_CAP);
     state.ultra_capacitor += amount * mult;
-    let cost = ultra_capacitor_cost(state.mutations.stacks_of("ultra_dynamo"));
-    while state.ultra_capacitor >= cost
+    while state.ultra_capacitor >= ULTRA_CAPACITOR_COST
         && state.player.ultra_charges < state.player.ultra_max_charges
     {
-        state.ultra_capacitor -= cost;
+        state.ultra_capacitor -= ULTRA_CAPACITOR_COST;
         state.player.ultra_charges += 1;
         events.push(SimEvent::Popup {
             pos: state.player.pos + Vec2::new(0.0, -44.0),
@@ -1959,8 +2031,7 @@ fn maybe_open_pending_mutation_draft(state: &mut SimState, events: &mut Vec<SimE
         let heal = (state.player.max_hp - state.player.hp).clamp(0, 20);
         state.player.hp += heal;
         restore_reward_shield(state, 20, events);
-        state.player.ultra_charges =
-            (state.player.ultra_charges + 1).min(state.player.ultra_max_charges);
+        charge_ultra_capacitor(state, ULTRA_CHARGE_MAXED_LEVEL, events);
         events.push(SimEvent::Popup {
             pos: state.player.pos,
             text: "MAXED BONUS!".to_string(),
@@ -2017,7 +2088,7 @@ fn trigger_shock_nova(state: &mut SimState, origin: Vec2, events: &mut Vec<SimEv
         max_radius: radius,
         ttl: 0.34,
     });
-    events.push(SimEvent::AudioCue("repulsor_wave"));
+    events.push(SimEvent::AudioCue("meteor_impact"));
     state.add_shake(7.0, Some(9.0));
     let r2 = radius * radius;
     for p in &mut state.projectiles {
@@ -2143,7 +2214,7 @@ fn complete_loot_drone(state: &mut SimState, pos: Vec2, events: &mut Vec<SimEven
     let bonus_score = 500 * state.wave.max(1);
     state.score.score += ((bonus_score as f32) * state.score.score_mult) as i32;
     grant_xp(state, LOOT_DRONE_XP, events);
-    charge_ultra_capacitor(state, 14.0, events);
+    charge_ultra_capacitor(state, ULTRA_CHARGE_LOOT_DRONE, events);
     if state.rules.pickups_enabled {
         let wkey = crate::sim::weapons::get_upgrade_key_for_wave(
             state.wave + 1,
@@ -2179,7 +2250,7 @@ fn complete_loot_drone(state: &mut SimState, pos: Vec2, events: &mut Vec<SimEven
     events.push(SimEvent::AudioCue("pickup_rare"));
     events.push(SimEvent::Popup {
         pos,
-        text: format!("+{LOOT_DRONE_XP} XP · +{bonus_score}"),
+        text: format!("+{LOOT_DRONE_XP} XP  +{bonus_score}"),
         color: [255, 224, 110],
         big: true,
     });
@@ -2452,6 +2523,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     state.time_slow_was_on = slow_on;
     let enemy_dt = dt
         * enemy_time_scale(&state.player, state.time)
+        * state.focus.enemy_time_scale(state.time)
         * state.temp_mods.hostile_speed
         * state.rules.overclock_mult;
     state.enemy_time += enemy_dt;
@@ -2501,6 +2573,9 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     for e in &mut state.enemies {
         if e.hit_flash_timer > 0.0 {
             e.hit_flash_timer = (e.hit_flash_timer - dt).max(0.0);
+        }
+        if e.is_boss() {
+            crate::sim::stagger::tick_break_gauge(e, dt);
         }
         if e.is_elite {
             events.push(SimEvent::EliteAura {
@@ -2699,9 +2774,15 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             let hit_r = state.traps[ti].radius + player_radius;
             if dist_sq(state.traps[ti].pos, state.player.pos) <= hit_r * hit_r {
                 let dmg = state.traps[ti].damage;
-                if state.traps[ti].kind == "molten_pool" {
+                let persistent = match state.traps[ti].kind.as_str() {
+                    "molten_pool" => Some("molten pool"),
+                    "acid_pool" => Some("acid pool"),
+                    "fire_trail" => Some("fire trail"),
+                    _ => None,
+                };
+                if let Some(name) = persistent {
                     // Persistent area hazard: damages player on grace without disappearing.
-                    damage_player(state, dmg, "molten pool", PLAYER_HIT_GRACE_SECONDS);
+                    damage_player(state, dmg, name, PLAYER_HIT_GRACE_SECONDS);
                     ti += 1;
                     continue;
                 }
@@ -2843,8 +2924,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         match outcome {
             ObjectiveStepOutcome::CaptureCompleted(pos) => {
                 grant_xp(state, CAPTURE_RING_XP, &mut events);
-                state.player.ultra_charges =
-                    (state.player.ultra_charges + 1).min(state.player.ultra_max_charges);
+                charge_ultra_capacitor(state, ULTRA_CHARGE_RING, &mut events);
                 restore_reward_shield(state, 20, &mut events);
                 state.score.combo = (state.score.combo + 2.0).min(crate::sim::score::COMBO_MAX);
                 state.score.best_combo = state.score.best_combo.max(state.score.combo);
@@ -2862,7 +2942,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 events.push(SimEvent::AudioCue("pickup_rare"));
                 events.push(SimEvent::Popup {
                     pos,
-                    text: format!("+{CAPTURE_RING_XP} XP · +1 ULTRA"),
+                    text: format!("+{CAPTURE_RING_XP} XP  ULTRA CHARGE"),
                     color: [115, 250, 215],
                     big: true,
                 });
@@ -2948,26 +3028,49 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             clamp_entity_to_map(state.player.pos, state.room_radius, p_pad, &state.map_type);
     }
 
+    if crate::sim::dodge::update_perfect_dodge(state, old_pos, &mut events) {
+        charge_ultra_capacitor(
+            state,
+            crate::sim::dodge::PERFECT_DODGE_ULTRA_CHARGE,
+            &mut events,
+        );
+    }
+
     // Ocular Abyss Containment Cage: constrains ONLY player movement; player shots pass freely through.
-    let mut cage_shock_dmg = 0_i32;
-    for cage in &state.arena_cages {
-        if cage.warn_left <= 0.0 {
+    // It never drags in a player who is already out, and a dash through the wall breaks free.
+    for cage in &mut state.arena_cages {
+        if cage.warn_left <= 0.0 && !cage.escaped {
+            if (old_pos - cage.center).length() > cage.current_radius + player_radius {
+                cage.escaped = true;
+                continue;
+            }
             let max_r = (cage.current_radius - player_radius - 2.0).max(40.0);
             let offset = state.player.pos - cage.center;
             let d = offset.length();
-            if d > max_r && d > 1e-4 {
+            if d > max_r && state.player.is_dashing {
+                cage.escaped = true;
+                events.push(SimEvent::Popup {
+                    pos: state.player.pos,
+                    text: "BREAKOUT".to_string(),
+                    color: [175, 235, 255],
+                    big: true,
+                });
+                events.push(SimEvent::Shockwave {
+                    pos: state.player.pos,
+                    color: [155, 118, 255],
+                    max_radius: 70.0,
+                    ttl: 0.3,
+                });
+                events.push(SimEvent::AudioCue("reflect"));
+            } else if d > max_r && d > 1e-4 {
                 state.player.pos = clamp_entity_to_map(
                     cage.center + (offset / d) * max_r,
                     state.room_radius,
                     p_pad,
                     &state.map_type,
                 );
-                cage_shock_dmg = cage_shock_dmg.max(cage.contact_damage);
             }
         }
-    }
-    if cage_shock_dmg > 0 {
-        damage_player(state, cage_shock_dmg, "abyss cage", 0.55);
     }
 
     if dash_ended && state.runtime.enable_echo {
@@ -3123,6 +3226,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 shot.vel *= spd_mult;
                 shot.pierce_left += extra_pierce;
             }
+            crate::sim::evolution::on_player_shots(state, muzzle, aim, &mut shots, &mut events);
             if weapon.projectile_type == "mortar" {
                 let landing = mortar_landing_target(
                     state.player.pos,
@@ -3294,6 +3398,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         }
     }
 
+    crate::sim::evolution::tick(state, dt, &mut events);
+
     // Repulsor tick
     if state.repulsor.poll_ready(state.time) {
         trigger_repulsor_shockwave(state, &mut events);
@@ -3422,6 +3528,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             lasers: &mut state.lasers,
             arena_cages: &mut state.arena_cages,
             boss_meteors: &mut state.boss_meteors,
+            shock_rings: &mut state.shock_rings,
             phalanx_spears: &mut state.phalanx_spears,
             refraction_nodes: &mut state.refraction_nodes,
             gravity_fields: &mut state.gravity_fields,
@@ -3432,6 +3539,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         if is_boss {
             let prev_sub_state = state.enemies[idx].ai.sub_state;
             let from_pos = state.enemies[idx].pos;
+            let was_casting = state.enemies[idx].ai.signature.is_some();
             let boss_transition = update_boss_enemy(
                 &mut state.enemies[idx],
                 &mut bctx,
@@ -3455,6 +3563,23 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                         state.runtime.colorblind_palette,
                     ),
                 });
+            }
+            if !was_casting && state.enemies[idx].ai.signature.is_some() {
+                let boss = &state.enemies[idx];
+                let name = crate::sim::signature::signature_name(&boss.behavior);
+                let color = enemy_color(&boss.behavior, state.runtime.colorblind_palette);
+                events.push(SimEvent::BossSignature {
+                    pos: boss.pos,
+                    name,
+                    color,
+                });
+                events.push(SimEvent::Banner {
+                    title: name.to_string(),
+                    subtitle: "SIGNATURE ATTACK  -  FIND THE OPENING".to_string(),
+                    color,
+                    duration: 1.8,
+                });
+                events.push(SimEvent::AudioCue("signature_cast"));
             }
             let phase_after = boss_transition.phase;
             if boss_transition.phase_changed && boss_transition.rage_banner.is_none() {
@@ -3628,6 +3753,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         let Some(idx) = state.enemies.iter().position(|e| e.id == eid) else {
             continue;
         };
+        // A leaping Juggernaut is overhead until it lands.
+        let airborne = state.enemies[idx].ai.sub_state == EnemySubState::BruteLeap;
         let rad = state.enemies[idx].radius;
         let enemy_pad = rad + 6.0;
         state.enemies[idx].pos = clamp_entity_to_map(
@@ -3650,7 +3777,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         let epos = state.enemies[idx].pos;
         let hit_r = rad + player_radius;
         let d2 = dist_sq(epos, state.player.pos);
-        if d2 <= hit_r * hit_r {
+        if !airborne && d2 <= hit_r * hit_r {
             let is_boss = state.enemies[idx].is_boss();
             let stunned = state.enemies[idx].is_stunned(state.time);
             if state.player.is_boosting {
@@ -4064,12 +4191,15 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 });
 
                 if state.mutations.stacks_of("chain_arc") > 0 {
+                    // An arc can kill a boss, which clears that boss's shots and shifts this list.
+                    state.projectiles[i].owner = ACTIVE_PLAYER_SHOT.to_string();
                     chain_from_chance(state, epos, pcrit, &mut events);
+                    let Some(new_i) = reclaim_active_shot(state) else {
+                        projectile_retired = true;
+                        break;
+                    };
+                    i = new_i;
                 }
-                if pcrit && state.mutations.stacks_of("ultra_dynamo") > 0 {
-                    charge_ultra_capacitor(state, 1.5, &mut events);
-                }
-
                 if state.runtime.enable_shards && can_split_crit(&state.projectiles[i]) {
                     let shard_col = state
                         .run_skin
@@ -4085,25 +4215,20 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                     );
                 }
 
-                if state.enemies.get(ei).is_some_and(|enemy| enemy.hp <= 0) {
-                    state.projectiles[i].owner = "__active_player__".to_string();
+                // Looked up by id: the arc may have removed enemies ahead of this one.
+                if state.enemies.iter().any(|e| e.id == eid && e.hp <= 0) {
+                    state.projectiles[i].owner = ACTIVE_PLAYER_SHOT.to_string();
                     if state.runtime.enable_powerup_edges {
                         kill_enemy_by_id(state, eid, true, true, &mut events);
                     } else {
                         kill_enemy_by_id(state, eid, true, false, &mut events);
                         chain_from(state, epos, &mut events);
                     }
-                    if let Some(new_i) = state
-                        .projectiles
-                        .iter()
-                        .position(|p| p.owner == "__active_player__")
-                    {
-                        i = new_i;
-                        state.projectiles[i].owner = "player".to_string();
-                    } else {
+                    let Some(new_i) = reclaim_active_shot(state) else {
                         projectile_retired = true;
                         break;
-                    }
+                    };
+                    i = new_i;
                 }
 
                 if state.projectiles[i].pierce_left > 0 {
@@ -4372,6 +4497,44 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         } else {
             wi += 1;
         }
+    }
+
+    // Ground shockwaves: only the moving front hurts, and only once.
+    let mut ri = 0;
+    while ri < state.shock_rings.len() {
+        let ring = &mut state.shock_rings[ri];
+        if ring.delay > 0.0 {
+            ring.delay -= enemy_dt;
+            ri += 1;
+            continue;
+        }
+        let impact = ring.radius <= crate::sim::hazards::SHOCK_RING_START;
+        ring.radius += ring.speed * enemy_dt;
+        if impact {
+            // The blow that raised the ring: weight scales with its reach.
+            let heavy = ring.max_radius >= 280.0;
+            events.push(SimEvent::Audio {
+                clip: if heavy { "explode" } else { "meteor_impact" },
+                volume: if heavy { 0.9 } else { 0.5 },
+                pitch_jitter: 0.05,
+                min_gap: 0.08,
+            });
+            state.add_shake(if heavy { 11.0 } else { 4.0 }, None);
+        }
+        let ring = &mut state.shock_rings[ri];
+        if ring.radius >= ring.max_radius {
+            state.shock_rings.swap_remove(ri);
+            continue;
+        }
+        if !ring.hit_done && ring.front_touches(state.player.pos, player_radius) {
+            // Rolling through the front spends it, so it cannot catch the end of the dash.
+            ring.hit_done = true;
+            if !state.player.is_dashing && ring.damage > 0 {
+                let damage = ring.damage;
+                damage_player(state, damage, "ground shockwave", PLAYER_HIT_GRACE_SECONDS);
+            }
+        }
+        ri += 1;
     }
 
     // Tick ArenaCages (Ocular Abyss movement-only boundary, enemy_dt)
@@ -4715,7 +4878,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                         state.time + duration * state.temp_mods.weapon_time_mult;
                 }
                 if has_relic(&state.run_permanent_rewards, "relic_salvage_mesh") {
-                    restore_reward_shield(state, 6, &mut events);
+                    restore_reward_shield(state, 10, &mut events);
                 }
             }
             shorten_pending_fire_cooldown(state, previous_fire_rate);
@@ -4801,6 +4964,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         state.traps.clear();
         state.arena_cages.clear();
         state.boss_meteors.clear();
+        state.shock_rings.clear();
         state.phalanx_spears.clear();
         state.refraction_nodes.clear();
         state.gravity_fields.clear();
@@ -4811,7 +4975,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         state.last_wave_clear = state.time;
         state.wave += 1;
         let relic_repair = if has_relic(&state.run_permanent_rewards, "relic_soul_rivet") {
-            4
+            6
         } else {
             0
         };

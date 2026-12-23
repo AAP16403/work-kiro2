@@ -1,5 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, SQRT_2, TAU};
+
+use rayon::prelude::*;
 
 use crate::render::floor::{FloorGeometryCache, ParallaxStarfield};
 use crate::render::models3d::{
@@ -7,29 +9,28 @@ use crate::render::models3d::{
 };
 use crate::render::particles::ParticleSystem;
 use crate::render::player_art::PlayerVisualState;
-use crate::render::powerup_art::{draw_powerup_pickup, powerup_meta};
+use crate::render::powerup_art::draw_powerup_pickup;
 use crate::render::sdf::{linear_rgba, linear_rgba_f, mix_rgb, SdfBatch};
 use crate::render::text::TextBatch;
+use crate::render::vfx::CometStyle;
 use crate::sim::behaviors::{SwarmMode, BOMBER_WINDUP_SECONDS, SWARM_SURGE_TELEGRAPH_SECONDS};
 use crate::sim::bosses::{
-    abyss_fan_half_angle, brute_charge_lane, brute_charge_windup_time, eclipse_safe_angle,
-    is_raged, thunder_cage_fan, thunder_cage_lanes, thunder_tripwire_segments,
+    abyss_fan_half_angle, brute_charge_lane, brute_charge_windup_time, brute_leap_progress,
+    brute_leap_radius, brute_pound_ramp, eclipse_safe_angle, is_raged, thunder_cage_fan, thunder_cage_lanes, thunder_tripwire_segments,
     trapmaster_sculpted_spike_position, ECLIPSE_GAP_HALF_WIDTH, TRAPMASTER_SPIKE_RADIUS,
+    BRUTE_LEAP_TIME, BRUTE_LEAP_WINDUP, BRUTE_STOMP_WINDUP, FAULT_RADIUS,
 };
 use crate::sim::config::{
     elite_affix_color, enemy_color, powerup_color, AFTERBURN_COLOR, AFTERBURN_CORE_OPACITY,
-    AFTERBURN_CORE_RADIUS, AFTERBURN_CORE_SHADE, AFTERBURN_FLICKER_DEPTH, AFTERBURN_FLICKER_HZ,
+    AFTERBURN_CORE_RADIUS, AFTERBURN_FLICKER_DEPTH, AFTERBURN_FLICKER_HZ,
     AFTERBURN_GLOW_OPACITY, BOSS_LASER_SWEEP_BASE_DEG, BOSS_LASER_SWEEP_PER_PHASE_DEG, BOSS_RADIUS,
-    CHAIN_ARC_COLOR, CHAIN_ARC_CORE_WIDTH, CHAIN_ARC_GLOW_OPACITY, CHAIN_ARC_GLOW_WIDTH,
-    CHAIN_ARC_JITTER, CHAIN_ARC_SEGMENTS, CHAIN_COLOR, ECHO_COLOR, ELITE_MENDER_RADIUS,
-    ELITE_REFLECTOR_COLOR, ELITE_REFLECT_COOLDOWN, ELITE_VOLATILE_BLAST_RADIUS, ELITE_WARD_RADIUS,
-    EVENT_FLARE_SECTOR_DEG, EVENT_FLARE_SWEEP, EVENT_FLARE_THICKNESS, EVENT_FLARE_WARN,
-    EVENT_METEOR_RADIUS, ISO_SCALE_X, ISO_SCALE_Y, REPULSOR_COLOR, SHARD_SHIMMER_DEPTH,
-    SHARD_SHIMMER_RATE, SHARD_STREAK_PX, SHARD_WIDTH_PX, SIG_BOMBER_COLOR, SIG_BOMBER_CORE,
-    SIG_BOMBER_RING, SIG_BOSS_COLOR, SIG_BOSS_CORE, SIG_BOSS_RING, SIG_GLOW_OPACITY,
-    SIG_PULSE_RATE, SIG_RANGED_COLOR, SIG_RANGED_CORE, SIG_RANGED_LENGTH, SIG_RING_PULSE,
-    SIG_SPITTER_COLOR, SIG_SPITTER_CORE, SIG_SPITTER_RADIUS, SIG_SPITTER_TRAIL, SNIPER_AIM_SECONDS,
-    SNIPER_LOCK_SECONDS, TANK_DEATH_BLAST_RADIUS, ULTRA_BEAM_COLOR, ULTRA_HOLD_SECONDS,
+    CHAIN_COLOR, ECHO_COLOR, ELITE_MENDER_RADIUS,
+    ELITE_VOLATILE_BLAST_RADIUS, ELITE_WARD_RADIUS, EVENT_FLARE_SECTOR_DEG, EVENT_FLARE_SWEEP,
+    EVENT_FLARE_THICKNESS, EVENT_FLARE_WARN, EVENT_METEOR_LIVE, EVENT_METEOR_RADIUS, ISO_SCALE_X, ISO_SCALE_Y,
+    REPULSOR_COLOR, SHARD_SHIMMER_DEPTH, SHARD_SHIMMER_RATE, SHARD_STREAK_PX, SHARD_WIDTH_PX,
+    SIG_BOMBER_COLOR, SIG_BOSS_COLOR, SIG_BOSS_CORE, SIG_RANGED_COLOR, SIG_SPITTER_COLOR,
+    SIG_SPITTER_RADIUS, SNIPER_AIM_SECONDS, SNIPER_LOCK_SECONDS, TANK_DEATH_BLAST_RADIUS,
+    ULTRA_BEAM_COLOR, ULTRA_HOLD_SECONDS,
 };
 use crate::sim::drone::{DroneState, DRONE_RANGE};
 use crate::sim::enemy::{
@@ -37,6 +38,8 @@ use crate::sim::enemy::{
     SWARMQUEEN_TELEGRAPH, TRAPMASTER_TELEGRAPH, WOMB_PULSE_TELEGRAPH,
 };
 use crate::sim::events::ArenaEvent;
+use crate::sim::hazards::{GravityField, SHOCK_RING_START};
+use crate::sim::signature::worldbreaker_raise;
 use crate::sim::math::{iso_to_world_cam, mortar_landing_target, to_iso_cam, Vec2};
 use crate::sim::powerup::{is_rare_powerup, timed_active};
 use crate::sim::projectile::Projectile;
@@ -47,6 +50,13 @@ use crate::sim::weapons::get_weapon_color;
 use crate::ui::theme::{ui_density, ui_world_scale};
 
 const FLAK_LIFT_PX: f32 = 16.0;
+/// Screen height of the Juggernaut's leap at the top of its arc.
+const BRUTE_LEAP_HEIGHT: f32 = 150.0;
+/// Seconds the cracks under a slam take to fade.
+const CRACK_SECONDS: f32 = 1.2;
+const FOCUS_TRAIL_STEPS: usize = 20;
+/// Share of the way the camera leans toward a boss that is entering or broken.
+const BOSS_CAMERA_DRIFT: f32 = 0.18;
 const ENEMY_HEAD: [u8; 3] = [255, 85, 45];
 const GOLD_TRAIL: [u8; 3] = [255, 212, 64];
 #[derive(Clone)]
@@ -57,7 +67,17 @@ struct TrackedEnemy {
     is_boss: bool,
 }
 
+/// Scratch output of one enemy, filled on a worker thread and appended in depth order.
+#[derive(Default)]
+struct ActorScratch {
+    alpha: SdfBatch,
+    add: SdfBatch,
+    facing: HashMap<u64, Vec2>,
+    windup: HashMap<u64, f32>,
+}
+
 pub struct WorldRenderer {
+    actor_scratch: Vec<ActorScratch>,
     pub stars: ParallaxStarfield,
     pub floor: FloorGeometryCache,
     pub player_art: PlayerVisualState,
@@ -71,11 +91,21 @@ pub struct WorldRenderer {
     // Eased windup strength per enemy id, so the windup tell fades in and out
     // instead of snapping. Same keying and lifetime as model_facing.
     model_windup: HashMap<u64, f32>,
+    warden_positions_scratch: Vec<(u64, Vec2)>,
+    draw_order_scratch: Vec<(f32, usize)>,
     last_model_turn_at: f32,
     last_player_engine_trail_at: f32,
     rim_pulse: f32,
     last_layout_segment: Option<i32>,
     real_time: f32,
+    /// Recent player positions while Focus is active, newest last.
+    focus_trail: VecDeque<Vec2>,
+    /// Screen-space camera kick from heavy shots, decaying to zero.
+    recoil_kick: Vec2,
+    /// Broken ground under recent Juggernaut slams: centre and sim time of the blow.
+    slam_cracks: Vec<(Vec2, f32)>,
+    /// Burn marks of eruptions: centre, sim time of the blow, world radius and tint.
+    ground_scars: Vec<(Vec2, f32, f32, [u8; 3])>,
 }
 
 impl Default for WorldRenderer {
@@ -96,13 +126,20 @@ impl WorldRenderer {
             prev_drone_pos: Vec2::ZERO,
             prev_enemy_map: HashMap::new(),
             last_model_trail_at: HashMap::new(),
+            actor_scratch: Vec::new(),
             model_facing: HashMap::new(),
             model_windup: HashMap::new(),
+            warden_positions_scratch: Vec::with_capacity(16),
+            draw_order_scratch: Vec::with_capacity(128),
             last_model_turn_at: 0.0,
             last_player_engine_trail_at: -1.0,
             rim_pulse: 0.0,
             last_layout_segment: None,
             real_time: 0.0,
+            focus_trail: VecDeque::with_capacity(FOCUS_TRAIL_STEPS),
+            recoil_kick: Vec2::ZERO,
+            slam_cracks: Vec::new(),
+            ground_scars: Vec::new(),
         }
     }
 
@@ -116,9 +153,15 @@ impl WorldRenderer {
         self.last_model_trail_at.clear();
         self.model_facing.clear();
         self.model_windup.clear();
+        self.warden_positions_scratch.clear();
+        self.draw_order_scratch.clear();
         self.last_model_turn_at = self.real_time;
         self.last_player_engine_trail_at = -1.0;
         self.rim_pulse = 0.0;
+        self.focus_trail.clear();
+        self.recoil_kick = Vec2::ZERO;
+        self.slam_cracks.clear();
+        self.ground_scars.clear();
         self.last_layout_segment = Some(state.layout_segment);
     }
 
@@ -156,7 +199,23 @@ impl WorldRenderer {
         } else {
             move_dir * (move_speed * 0.22).clamp(0.0, 58.0) * movement_gain
         };
-        let mut target = state.player.pos * 0.62 + look * 48.0 + movement_look;
+        // Boosting pushes the frame further ahead so the burst has room to read.
+        let boost_look = if state.player.is_boosting && !state.runtime.reduce_motion {
+            move_dir * 26.0
+        } else {
+            Vec2::ZERO
+        };
+        let mut target = state.player.pos * 0.62 + look * 48.0 + movement_look + boost_look;
+        if !state.runtime.reduce_motion {
+            let spotlight = state.enemies.iter().find(|e| {
+                !e.is_dead
+                    && e.is_boss()
+                    && (e.t < BOSS_ENTRY_SECONDS || e.ai.break_gauge.is_broken(state.time))
+            });
+            if let Some(boss) = spotlight {
+                target = target + (boss.pos - target) * BOSS_CAMERA_DRIFT;
+            }
+        }
         let max_cam = (state.room_radius * 0.56).max(80.0);
         let len_sq = target.length_squared();
         if len_sq > max_cam * max_cam {
@@ -185,6 +244,31 @@ impl WorldRenderer {
     ) {
         let rm = state.runtime.reduce_motion;
         self.particles.handle_sim_events(events, rm);
+        if state.focus.is_active(state.time) {
+            if self.focus_trail.len() == FOCUS_TRAIL_STEPS {
+                self.focus_trail.pop_front();
+            }
+            self.focus_trail.push_back(state.player.pos);
+        } else {
+            self.focus_trail.clear();
+        }
+        // A heavy shot that left the barrel this step shoves the view backwards.
+        let shot = state.projectiles.iter().rev().find_map(|p| {
+            let strength = match p.weapon_name.as_str() {
+                "Heavy Cannon" => 4.0,
+                "Hyper Railgun" => 7.0,
+                "Siege Mortar" => 5.5,
+                _ => return None,
+            };
+            (p.owner == "player" && p.flight_duration - p.ttl < 0.025)
+                .then(|| (p.vel.normalized(), strength))
+        });
+        if let Some((dir, strength)) = shot.filter(|_| !rm) {
+            let back = screen_dir(-dir);
+            self.recoil_kick = Vec2::new(back[0], back[1]) * strength;
+        }
+
+        self.track_slam_cracks(state);
 
         // Add restrained engine and ability motes. Reduced-motion mode uses a sparse, slower plume.
         for enemy in state.enemies.iter().filter(|enemy| {
@@ -382,7 +466,64 @@ impl WorldRenderer {
         );
     }
 
+    /// A damaging ring that has just left the Juggernaut's blow cracks the floor and kicks up dust.
+    fn track_slam_cracks(&mut self, state: &SimState) {
+        let now = state.time;
+        self.slam_cracks
+            .retain(|&(_, at)| now >= at && now - at < CRACK_SECONDS);
+        self.ground_scars
+            .retain(|&(_, at, _, _)| now >= at && now - at < SCAR_SECONDS);
+        for tr in &state.traps {
+            let tint = match tr.kind.as_str() {
+                "slam" => [255, 96, 44],
+                "womb_pulse" => [206, 84, 232],
+                _ => continue,
+            };
+            let at = now - (tr.t - tr.armed_delay);
+            if tr.t >= tr.armed_delay
+                && !self.ground_scars.iter().any(|&(pos, born, _, _)| {
+                    (pos - tr.pos).length_squared() < 25.0 && (born - at).abs() < 0.3
+                })
+            {
+                self.ground_scars.push((tr.pos, at, tr.radius, tint));
+            }
+        }
+        let fresh = SHOCK_RING_START + 10.0;
+        for ring in state.shock_rings.iter().filter(|r| {
+            r.source == "boss_brute"
+                && r.damage > 0
+                && r.delay <= 0.0
+                && r.radius > SHOCK_RING_START
+                && r.radius <= fresh
+        }) {
+            // Twin rings and slow time report one blow several times.
+            if self.slam_cracks.iter().any(|&(at_pos, at)| {
+                (at_pos - ring.center).length_squared() < 25.0 && now - at < 0.5
+            }) {
+                continue;
+            }
+            self.slam_cracks.push((ring.center, now));
+            if !state.runtime.reduce_motion {
+                for (color, count, speed, size) in
+                    [([168, 132, 102], 30, 170.0, 4.0), ([255, 150, 60], 14, 250.0, 2.2)]
+                {
+                    self.particles.emit_sparks(
+                        ring.center,
+                        color,
+                        count,
+                        speed,
+                        0.5,
+                        size,
+                        None,
+                        TAU,
+                    );
+                }
+            }
+        }
+    }
+
     pub fn tick_visual_dt(&mut self, dt: f32) {
+        self.recoil_kick = self.recoil_kick * (-14.0 * dt).exp();
         self.real_time += dt;
         self.particles.tick(dt);
         self.rim_pulse = (self.rim_pulse - dt * 2.4).max(0.0);
@@ -428,14 +569,17 @@ impl WorldRenderer {
 
         // Compute deterministic shake offset for this render instant
         let shake_amp = state.shake * state.runtime.shake_scale;
+        // Decaying value noise rather than a sine: impacts read as rattle, not a metronome.
         let shake = if shake_amp > 0.05 && !rm {
-            let sx = (self.real_time * 47.0).sin() * shake_amp;
-            let sy = (self.real_time * 59.0 + 1.3).cos() * shake_amp * 0.7;
+            let t = self.real_time * 31.0;
+            let sx = (value_noise_1d(t, 0x51) * 2.0 - 1.0) * shake_amp;
+            let sy = (value_noise_1d(t, 0xA3) * 2.0 - 1.0) * shake_amp * 0.7;
             Vec2::new(sx, sy)
         } else {
             Vec2::ZERO
         };
 
+        let shake = if rm { shake } else { shake + self.recoil_kick };
         let player_pos = lerp_v2(self.prev_player_pos, state.player.pos, interp);
         let boss_alive = state
             .enemies
@@ -447,6 +591,11 @@ impl WorldRenderer {
 
         let cam = self.cam_world;
         // 1. Background & Starfield
+        self.stars.sector = state.layout_segment;
+        self.stars.round_floor = (state.map_type == crate::sim::config::MAP_CIRCLE).then(|| {
+            let (x, y) = to_iso_cam(Vec2::ZERO, cam, view_w, view_h, shake);
+            ([x, y], state.room_radius * SQRT_2 * ISO_SCALE_X)
+        });
         self.stars.draw(
             world_alpha,
             world_add,
@@ -486,6 +635,7 @@ impl WorldRenderer {
                 view_h,
                 shake,
                 motion_t,
+                rm,
                 world_alpha,
                 world_add,
             );
@@ -507,15 +657,10 @@ impl WorldRenderer {
                         * (crate::sim::config::DONUT_INNER_RATIO + frac * 0.42)
                         * SQRT_2
                         * ISO_SCALE_X;
-                    let aspect = ISO_SCALE_Y / ISO_SCALE_X;
-                    world_add.ring(
-                        ox,
-                        oy,
-                        pr,
-                        pr * aspect,
-                        3.0 + frac * 3.0,
-                        linear_rgba_f([110, 232, 255], 0.14 + frac * 0.25, 1.0),
-                    );
+                    // The core gathers energy, then the front rolls out.
+                    let core = ground_px(state.room_radius * crate::sim::config::DONUT_INNER_RATIO);
+                    world_alpha.vortex([ox, oy], core, 2.4, motion_t, linear_rgba_f([92, 214, 255], 0.55 * frac, 1.0));
+                    world_add.blast_ring([ox, oy], pr, 0.45 - 0.4 * frac, 0.018 + 0.02 * frac, 0.4, linear_rgba_f([110, 232, 255], 0.3 + 0.4 * frac, 1.0));
                 }
             }
             crate::sim::config::MAP_CROSS => {
@@ -523,21 +668,42 @@ impl WorldRenderer {
                     crate::sim::objectives::cross_surge_active_arm(state.arena_mechanic_timer);
                 let half_w = state.room_radius * crate::sim::config::CROSS_ARM_RATIO * 0.72;
                 let span = state.room_radius * 0.94;
-                let (p0, p1) = if active_arm == 0 {
-                    (Vec2::new(-span, 0.0), Vec2::new(span, 0.0))
+                let (along, across) = if active_arm == 0 {
+                    (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0))
                 } else {
-                    (Vec2::new(0.0, -span), Vec2::new(0.0, span))
+                    (Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0))
                 };
-                let (x0, y0) = to_iso_cam(p0, cam, view_w, view_h, shake);
-                let (x1, y1) = to_iso_cam(p1, cam, view_w, view_h, shake);
-                world_add.line(
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    half_w * 0.55,
-                    linear_rgba_f([100, 235, 255], 0.045, 1.0),
+                let at = |u: f32, v: f32| {
+                    let (x, y) = to_iso_cam(along * u + across * v, cam, view_w, view_h, shake);
+                    [x, y]
+                };
+                world_alpha.quad(
+                    at(-span, half_w),
+                    at(span, half_w),
+                    at(span, -half_w),
+                    at(-span, -half_w),
+                    linear_rgba_f([60, 170, 220], 0.05, 1.0),
                 );
+                // Energy runs along both edges of the lane, with sparks streaming between.
+                let cyan = [96, 224, 255];
+                for side in [-1.0_f32, 1.0] {
+                    world_add.energy_beam(at(-span, half_w * side), at(span, half_w * side), 5.0, 0.5, motion_t, 0.2 + 0.3 * side, linear_rgba_f(cyan, 0.8, 1.0));
+                }
+                for i in 0..16 {
+                    let h = hash_u32(i * 2741 + 5);
+                    let u = (h * 7.0 + motion_t * (0.22 + 0.12 * h)).fract() * 2.0 - 1.0;
+                    let v = (hash_u32(i * 911 + 3) * 2.0 - 1.0) * half_w * 0.85;
+                    let fade = 1.0 - u * u;
+                    world_add.comet(
+                        at(u * span, v),
+                        at(u * span - 70.0, v),
+                        2.2,
+                        CometStyle::Spark,
+                        motion_t,
+                        h,
+                        linear_rgba_f(cyan, 0.65 * fade, 1.0),
+                    );
+                }
             }
             _ => {}
         }
@@ -548,40 +714,15 @@ impl WorldRenderer {
                 crate::sim::objectives::ArenaObjective::CaptureRing(c) => {
                     let (cx, cy) = to_iso_cam(c.pos, cam, view_w, view_h, shake);
                     let r = c.radius * SQRT_2 * ISO_SCALE_X;
-                    let aspect = ISO_SCALE_Y / ISO_SCALE_X;
-                    let pulse = 0.85 + 0.15 * (motion_t * 5.0).sin();
                     let tone = if c.progress > 0.02 {
                         [115, 255, 210]
                     } else {
                         [255, 216, 108]
                     };
-                    world_alpha.ellipse(
-                        cx,
-                        cy,
-                        r,
-                        r * aspect,
-                        0.0,
-                        linear_rgba_f(tone, 0.06 + c.progress * 0.16, 1.0),
-                    );
-                    world_add.ring(
-                        cx,
-                        cy,
-                        r * pulse,
-                        r * aspect * pulse,
-                        2.8,
-                        linear_rgba_f(tone, 0.45, 1.0),
-                    );
-                    if c.progress > 0.01 {
-                        let fill_r = (r * c.progress).max(4.0);
-                        world_add.ring(
-                            cx,
-                            cy,
-                            fill_r,
-                            fill_r * aspect,
-                            4.0,
-                            linear_rgba_f([145, 255, 224], 0.65, 1.0),
-                        );
-                    }
+                    // Rune circle whose outer band lights up with the capture.
+                    world_alpha.ellipse_glow(cx, cy, r, r * GROUND_SQUASH, 0.9, linear_rgba_f([4, 10, 14], 0.45, 1.0));
+                    world_add.sigil([cx, cy], r / 0.94, c.progress, true, motion_t, linear_rgba_f(tone, 0.55 + 0.3 * c.progress, 1.0));
+                    world_add.light_pillar([cx, cy], r * 0.34, 46.0 + 90.0 * c.progress, motion_t, 0.6, linear_rgba_f(tone, 0.45 + 0.55 * c.progress, 1.0));
                 }
                 crate::sim::objectives::ArenaObjective::LootDrone(d) => {
                     let (dx, dy) = to_iso_cam(d.pos, cam, view_w, view_h, shake);
@@ -591,14 +732,10 @@ impl WorldRenderer {
                     } else {
                         [255, 216, 88]
                     };
-                    world_add.ellipse_glow(
-                        dx,
-                        dy,
-                        r * 1.9,
-                        r * 1.4,
-                        2.2,
-                        linear_rgba_f([255, 200, 60], 0.30, 1.0),
-                    );
+                    let gold = [255, 200, 60];
+                    world_add.sigil([dx, dy - r * 0.9], r * 1.8, 1.0, false, motion_t * 2.0, linear_rgba_f(gold, 0.6, 1.0));
+                    world_add.light_pillar([dx, dy - r * 0.9], r * 0.9, r * 4.2, motion_t, 0.3, linear_rgba_f(gold, 0.85, 1.1));
+                    world_add.glow(dx, dy, r * 2.0, 1.8, linear_rgba_f(gold, 0.35, 1.0));
                     let a = motion_t * 3.2;
                     let pts = [
                         [dx + a.cos() * r, dy + a.sin() * r * 0.72],
@@ -648,84 +785,58 @@ impl WorldRenderer {
             );
             let (lx, ly) = to_iso_cam(landing, cam, view_w, view_h, shake);
             let radius = crate::sim::config::PLAYER_MORTAR_BLAST_RADIUS * SQRT_2 * ISO_SCALE_X;
+            // The player's own landing marker: empty and cool so it never reads as danger.
+            let own = get_weapon_color("mortar");
             let aspect = ISO_SCALE_Y / ISO_SCALE_X;
-            world_alpha.ellipse(
-                lx,
-                ly,
-                radius,
-                radius * aspect,
-                0.0,
-                linear_rgba_f([255, 116, 52], 0.018, 1.0),
-            );
-            world_add.ring(
-                lx,
-                ly,
-                radius,
-                radius * aspect,
-                1.35,
-                linear_rgba_f([255, 132, 62], 0.28, 1.15),
-            );
-            world_add.circle(lx, ly, 3.4, linear_rgba_f([255, 226, 175], 0.76, 1.25));
-            world_add.line(
-                lx - 8.0,
-                ly,
-                lx + 8.0,
-                ly,
-                1.2,
-                linear_rgba_f([255, 226, 175], 0.62, 1.1),
-            );
-            world_add.line(
-                lx,
-                ly - 4.5,
-                lx,
-                ly + 4.5,
-                1.2,
-                linear_rgba_f([255, 226, 175], 0.62, 1.1),
-            );
+            world_alpha.ring(lx, ly, radius, radius * aspect, 1.6, linear_rgba_f(own, 0.6, 1.0));
+            for (dx, dy) in [(1.0_f32, 0.0_f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                world_alpha.line(
+                    lx + dx * 5.0,
+                    ly + dy * 5.0 * aspect,
+                    lx + dx * 11.0,
+                    ly + dy * 11.0 * aspect,
+                    1.8,
+                    linear_rgba_f([255, 236, 200], 0.85, 1.0),
+                );
+            }
         }
+
+        // 3d. Burn marks left by explosions
+        self.particles.draw_floor(world_alpha, cam, view_w, view_h, shake);
 
         // 4. Afterburn Fire Trail
         if state.runtime.enable_afterburn && !state.afterburn.segments.is_empty() {
             let trail_col = state.run_skin.dash_color().unwrap_or(AFTERBURN_COLOR);
-            let core_col = mix_rgb(trail_col, [255, 255, 255], AFTERBURN_CORE_SHADE);
             let flicker = if rm {
                 1.0
             } else {
                 1.0 - AFTERBURN_FLICKER_DEPTH
                     * (0.5 + 0.5 * (motion_t * TAU * AFTERBURN_FLICKER_HZ).sin())
             };
-            for (idx, seg) in state.afterburn.segments.iter().enumerate() {
-                let life_left =
-                    (1.0 - (state.time - seg.born_at) / seg.ttl.max(0.01)).clamp(0.0, 1.0);
-                if life_left <= 0.01 {
+            let rx = ground_px(AFTERBURN_CORE_RADIUS);
+            let life = |born: f32, ttl: f32| (1.0 - (state.time - born) / ttl.max(0.01)).clamp(0.0, 1.0);
+            // Scorch under every segment first, so the flames merge into one trail.
+            for seg in &state.afterburn.segments {
+                let left = life(seg.born_at, seg.ttl);
+                if left <= 0.01 {
                     continue;
                 }
                 let (sx, sy) = to_iso_cam(seg.pos, cam, view_w, view_h, shake);
-                let phase_f = 0.88 + 0.12 * (idx as f32 * 0.9 + motion_t * 10.0).sin();
-                let r = AFTERBURN_CORE_RADIUS * (0.55 + 0.45 * life_left) * phase_f;
-                world_add.glow(
-                    sx,
-                    sy,
-                    r * 2.2,
-                    1.8,
-                    linear_rgba_f(
-                        trail_col,
-                        (AFTERBURN_GLOW_OPACITY as f32 / 255.0) * life_left * flicker,
-                        1.45,
-                    ),
-                );
-                world_add.ellipse(
-                    sx,
-                    sy,
-                    r,
-                    r * 0.62,
-                    0.0,
-                    linear_rgba_f(
-                        core_col,
-                        (AFTERBURN_CORE_OPACITY as f32 / 255.0) * life_left * flicker,
-                        1.8,
-                    ),
-                );
+                world_alpha.scorch([sx, sy], rx * 1.5, 1.0 - left, 1.0, seed_at(seg.pos), linear_rgba_f(trail_col, 0.8 * left.sqrt(), 1.0));
+                world_add.ellipse_glow(sx, sy + 4.0, rx * 2.0, rx * 1.3, 1.8, linear_rgba_f(trail_col, (AFTERBURN_GLOW_OPACITY as f32 / 255.0) * 0.35 * left * flicker, 1.0));
+            }
+            for seg in &state.afterburn.segments {
+                let left = life(seg.born_at, seg.ttl);
+                if left <= 0.01 {
+                    continue;
+                }
+                let (sx, sy) = to_iso_cam(seg.pos, cam, view_w, view_h, shake);
+                let seed = seed_at(seg.pos);
+                let grown = left.sqrt();
+                let tint = linear_rgba_f(trail_col, AFTERBURN_CORE_OPACITY as f32 / 255.0, 1.05);
+                for (dx, s) in [(-0.35, 0.75), (0.3, 1.0)] {
+                    world_alpha.flame([sx + dx * rx, sy - 5.0], rx * 0.95 * s, rx * (2.0 + seed) * s * grown, grown * flicker, motion_t, (seed + dx).fract(), tint);
+                }
             }
         }
 
@@ -733,427 +844,186 @@ impl WorldRenderer {
         for rr in &state.repulsor.rings {
             let p = ((state.time - rr.started_at) / rr.ttl.max(0.01)).clamp(0.0, 1.0);
             let (sx, sy) = to_iso_cam(rr.pos, cam, view_w, view_h, shake);
-            let rx = (220.0 * (0.15 + 0.85 * p)) * SQRT_2 * ISO_SCALE_X;
-            let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
-            world_add.ring(
-                sx,
-                sy,
-                rx,
-                ry,
-                4.0 * (1.0 - p) + 1.2,
-                linear_rgba_f(REPULSOR_COLOR, 1.0 - p, 1.9),
-            );
+            let rx = ground_px(220.0 * (0.15 + 0.85 * p));
+            let seed = seed_at(rr.pos);
+            // A pressure wave: heavy front, a thinner echo behind it and a little lifted dust.
+            world_add.blast_ring([sx, sy], rx, 0.2 + 0.65 * p, 0.035, seed, linear_rgba_f(REPULSOR_COLOR, 0.8, 1.0));
+            world_add.blast_ring([sx, sy], rx * 0.76, 0.35 + 0.65 * p, 0.022, seed + 0.5, linear_rgba_f([96, 170, 255], 0.7, 1.0));
+            for i in 0..10 {
+                let at = on_ground([sx, sy], rx * 0.86, i as f32 * (TAU / 10.0) + seed * TAU);
+                world_alpha.smoke(at, 10.0 + 10.0 * p, 0.2 + 0.7 * p, (seed + i as f32 * 0.13).fract(), linear_rgba_f([92, 118, 146], 0.55, 1.0));
+            }
+            if !rm && p < 0.3 {
+                world_add.star_flash([sx, sy + 10.0], 46.0, p / 0.3, 0.3, 0.5, linear_rgba_f(REPULSOR_COLOR, 0.8, 1.0));
+            }
         }
         for er in &state.echo_rings {
             let p = ((state.time - er.started_at) / er.ttl.max(0.01)).clamp(0.0, 1.0);
             let (sx, sy) = to_iso_cam(er.pos, cam, view_w, view_h, shake);
-            let rx = (34.0 * (0.25 + 0.75 * p)) * SQRT_2 * ISO_SCALE_X;
-            let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
-            world_add.ring(
-                sx,
-                sy,
-                rx,
-                ry,
-                2.5 * (1.0 - p) + 0.8,
-                linear_rgba_f(ECHO_COLOR, (1.0 - p) * 0.9, 1.8),
-            );
+            let rx = ground_px(34.0 * (0.25 + 0.75 * p));
+            world_add.blast_ring([sx, sy], rx, 0.6 * p, 0.07, seed_at(er.pos), linear_rgba_f(ECHO_COLOR, 0.95, 1.1));
+            if !rm && p < 0.6 {
+                world_add.star_flash([sx, sy + 6.0], rx * 0.8, p / 0.6, 0.8, 0.3, linear_rgba_f(ECHO_COLOR, 0.8, 1.0));
+            }
+        }
+
+        // Burn marks that outlive an eruption.
+        for &(pos, at, radius, tint) in &self.ground_scars {
+            let age = state.time - at;
+            if age < ERUPTION_SECONDS {
+                continue;
+            }
+            let u = (age / SCAR_SECONDS).clamp(0.0, 1.0);
+            let (sx, sy) = to_iso_cam(pos, cam, view_w, view_h, shake);
+            let rx = ground_px(radius);
+            let seed = seed_at(pos);
+            world_alpha.scorch([sx, sy], rx * 1.08, u, 1.0, seed, linear_rgba_f(tint, 0.9, 1.0));
+            for i in 0..4 {
+                let p = on_ground([sx, sy], rx * 0.5, i as f32 * FRAC_PI_2 + seed * TAU);
+                world_alpha.smoke([p[0], p[1] + 30.0 * u], rx * 0.25, 0.3 + 0.7 * u, (seed + 0.21 * i as f32).fract(), linear_rgba_f(SMOKE_DARK, 0.55, 1.0));
+            }
+        }
+
+        // Cracked floor under slams: jagged dark splits with an ember core.
+        for &(pos, at) in &self.slam_cracks {
+            let fade = (1.0 - (state.time - at) / CRACK_SECONDS).clamp(0.0, 1.0);
+            // The blow itself: a burst of fire and dust over in a quarter second.
+            let burst = ((state.time - at) / 0.25).clamp(0.0, 1.0);
+            draw_slam_cracks(world_alpha, pos, fade, |p| {
+                to_iso_cam(p, cam, view_w, view_h, shake)
+            });
+            if burst < 1.0 {
+                let (bx, by) = to_iso_cam(pos, cam, view_w, view_h, shake);
+                world_alpha.fireball([bx, by + 8.0], ground_px(46.0), 0.15 + 0.8 * burst, seed_at(pos), linear_rgba_f([255, 132, 54], 0.9, 1.0));
+                if !rm {
+                    world_add.blast_ring([bx, by], ground_px(40.0 + 70.0 * burst), burst, 0.09, seed_at(pos), linear_rgba_f([255, 176, 104], 0.8, 1.1));
+                }
+            }
+        }
+
+        // Ground shockwaves: a rolling wall of dust with a hot leading edge.
+        for ring in state.shock_rings.iter().filter(|r| r.delay <= 0.0) {
+            let (cx, cy) = to_iso_cam(ring.center, cam, view_w, view_h, shake);
+            let life = 1.0 - (ring.radius / ring.max_radius.max(1.0)).clamp(0.0, 1.0);
+            let spent = if ring.hit_done { 0.45 } else { 1.0 };
+            draw_shock_ring(world_alpha, world_add, [cx, cy], ring.radius, ring.band, life, spent, ring.color);
         }
 
         // 6. Traps
+        let fire_road: Vec<([f32; 2], f32, f32, f32)> = state
+            .traps
+            .iter()
+            .filter(|tr| tr.kind == "fire_trail")
+            .map(|tr| {
+                let (sx, sy) = to_iso_cam(tr.pos, cam, view_w, view_h, shake);
+                let rx = ground_px(tr.radius) * (tr.t / 0.18).clamp(0.0, 1.0);
+                ([sx, sy], rx, (tr.ttl / 0.6).clamp(0.0, 1.0), seed_at(tr.pos))
+            })
+            .collect();
+        draw_fire_road(world_alpha, world_add, &fire_road, motion_t);
         for (tr_i, tr) in state.traps.iter().enumerate() {
             let (sx, sy) = to_iso_cam(tr.pos, cam, view_w, view_h, shake);
+            let at = [sx, sy];
             let tr_clock = if rm { 0.0 } else { tr.t };
-            let pulse = 0.6 + 0.4 * (tr_clock * 16.0).sin();
+            let rx = ground_px(tr.radius);
+            let seed = seed_at(tr.pos);
+            let armed = tr.t >= tr.armed_delay;
+            let prog = (tr.t / tr.armed_delay.max(0.01)).clamp(0.0, 1.0);
+            // Stakes show who they are chained to while they count down.
+            if tr.kind == "nexus_stake" {
+                for other in state.traps.iter().skip(tr_i + 1) {
+                    if other.kind == "nexus_stake" && (other.pos - tr.pos).length_squared() <= 180.0 * 180.0 {
+                        let (ox, oy) = to_iso_cam(other.pos, cam, view_w, view_h, shake);
+                        world_add.lightning([sx, sy + 18.0], [ox, oy + 18.0], 1.4, 0.0, motion_t, seed, linear_rgba_f([255, 78, 125], 0.6, 1.1));
+                    }
+                }
+            }
+            if !armed
+                && matches!(
+                    tr.kind.as_str(),
+                    "mine" | "molten_pool" | "acid_pool" | "spore_pod" | "nexus_stake" | "spike"
+                )
+            {
+                let tint = match tr.kind.as_str() {
+                    "mine" => [255, 150, 70],
+                    "molten_pool" => [255, 120, 40],
+                    "acid_pool" => [150, 230, 70],
+                    "spore_pod" => [180, 235, 90],
+                    "nexus_stake" => [255, 90, 140],
+                    _ => [235, 170, 90],
+                };
+                draw_ground_warning(
+                    world_alpha,
+                    at,
+                    rx,
+                    prog,
+                    tint,
+                    tr.armed_delay - tr.t,
+                    motion_t,
+                    rm,
+                );
+                draw_trap_device(&tr.kind, world_alpha, world_add, at, rx, prog, false, seed, tr_clock);
+                continue;
+            }
             match tr.kind.as_str() {
                 "slam" | "slam_warn" | "womb_pulse" | "womb_warn" | "meteor" => {
-                    if matches!(tr.kind.as_str(), "slam" | "womb_pulse") && tr.t < tr.armed_delay {
+                    let is_warn = matches!(tr.kind.as_str(), "slam_warn" | "womb_warn");
+                    let is_hit = matches!(tr.kind.as_str(), "slam" | "womb_pulse");
+                    if (is_hit && !armed) || (is_warn && armed) {
                         continue;
                     }
-                    if matches!(tr.kind.as_str(), "slam_warn" | "womb_warn")
-                        && tr.t >= tr.armed_delay
-                    {
-                        continue;
-                    }
-                    let (tint, core_tint) = match tr.kind.as_str() {
-                        "womb_warn" => ([150, 110, 255], [235, 215, 255]),
-                        "womb_pulse" => ([220, 85, 225], [255, 215, 250]),
-                        "meteor" => ([255, 150, 60], [255, 240, 200]),
-                        _ => ([255, 80, 80], [255, 220, 200]),
+                    let tint = match tr.kind.as_str() {
+                        "womb_warn" => [150, 110, 255],
+                        "womb_pulse" => [206, 84, 232],
+                        "meteor" => [255, 140, 50],
+                        "slam_warn" => [255, 80, 64],
+                        _ => [255, 96, 44],
                     };
-                    let rx = tr.radius * SQRT_2 * ISO_SCALE_X;
-                    let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
-                    let live = tr.t >= tr.armed_delay;
-                    let base_alpha = if tr.kind == "meteor" && live {
-                        190.0 / 255.0
-                    } else if matches!(tr.kind.as_str(), "slam" | "womb_pulse") {
-                        0.26
-                    } else {
-                        (40.0 + 55.0 * pulse) / 255.0
-                    };
-                    world_alpha.ellipse(sx, sy, rx, ry, 0.0, linear_rgba_f(tint, base_alpha, 1.05));
-                    world_add.ring(
-                        sx,
-                        sy,
-                        rx * 1.03,
-                        ry * 1.03,
-                        3.2,
-                        linear_rgba_f([255, 255, 255], 0.45 + 0.45 * pulse, 1.7),
-                    );
-                    world_add.circle(
-                        sx,
-                        sy,
-                        (tr.radius * 0.22).max(8.0),
-                        linear_rgba_f(core_tint, 0.78, 1.6),
-                    );
-                }
-                "mine" => {
-                    let armed = tr.t >= tr.armed_delay;
-                    let col = if armed { [255, 78, 92] } else { [255, 151, 78] };
-                    let pulse_amt = if rm { 0.0 } else { pulse };
-                    let rx = tr.radius * SQRT_2 * ISO_SCALE_X;
-                    let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
-                    let expand = 1.0 + pulse_amt * if armed { 0.07 } else { 0.035 };
-                    world_alpha.ellipse(
-                        sx,
-                        sy,
-                        rx * expand,
-                        ry * expand,
-                        0.0,
-                        linear_rgba_f(col, if armed { 0.2 } else { 0.1 }, 1.0),
-                    );
-                    world_add.ring(
-                        sx,
-                        sy,
-                        rx * expand,
-                        ry * expand,
-                        if armed { 3.0 } else { 2.2 },
-                        linear_rgba_f(col, if armed { 0.74 + pulse_amt * 0.18 } else { 0.48 }, 1.6),
-                    );
-                    world_add.ellipse(
-                        sx,
-                        sy,
-                        rx * 0.28,
-                        ry * 0.28,
-                        0.0,
-                        linear_rgba_f(
-                            if armed {
-                                [255, 228, 194]
-                            } else {
-                                [255, 210, 170]
-                            },
-                            if armed { 0.92 } else { 0.7 },
-                            1.8,
-                        ),
-                    );
-                    for side in [-1.0_f32, 1.0] {
-                        for cross in [-1.0_f32, 1.0] {
-                            world_add.circle(
-                                sx + side * rx * 0.56,
-                                sy + cross * ry * 0.56,
-                                2.4,
-                                linear_rgba_f(col, if armed { 0.9 } else { 0.65 }, 1.5),
-                            );
-                        }
-                    }
-                    if armed {
-                        world_add.ring(
-                            sx,
-                            sy,
-                            rx * 0.72,
-                            ry * 0.72,
-                            1.5,
-                            linear_rgba_f([255, 224, 194], 0.42 + pulse_amt * 0.25, 1.4),
+                    if !armed {
+                        draw_ground_warning(
+                            world_alpha,
+                            at,
+                            rx,
+                            prog,
+                            tint,
+                            tr.armed_delay - tr.t,
+                            motion_t,
+                            rm,
                         );
+                        continue;
+                    }
+                    let age = tr.t - tr.armed_delay;
+                    let u = (age / (age + tr.ttl).max(0.01)).clamp(0.0, 1.0);
+                    draw_eruption(world_alpha, world_add, at, rx, u, seed, tint, tr.kind == "womb_pulse", tr_clock, rm);
+                }
+                "mine" | "spike" | "spore_pod" | "nexus_stake" => {
+                    draw_trap_device(&tr.kind, world_alpha, world_add, at, rx, prog, armed, seed, tr_clock);
+                }
+                // Drawn together before this loop.
+                "fire_trail" => {}
+                "acid_pool" => {
+                    let fade = (tr.ttl / 0.6).clamp(0.0, 1.0);
+                    let grow = (tr.t / 0.18).clamp(0.0, 1.0);
+                    world_alpha.acid_pool(at, rx / 0.92, grow, tr_clock, seed, linear_rgba_f([140, 236, 56], fade, 1.05));
+                    for i in 0..3 {
+                        let cycle = (tr_clock * 0.55 + i as f32 / 3.0 + seed).fract();
+                        let p = on_ground(at, rx * 0.5, i as f32 * 2.3 + seed * TAU);
+                        world_alpha.smoke([p[0], p[1] + 8.0 + 26.0 * cycle], rx * 0.22, 0.1 + 0.85 * cycle, (seed + i as f32 * 0.29).fract(), linear_rgba_f([102, 164, 52], 0.5 * fade * grow, 1.0));
                     }
                 }
                 "molten_pool" => {
-                    let armed = tr.t >= tr.armed_delay;
-                    let fade = (1.0 - tr.t / tr.ttl.max(0.01)).clamp(0.0, 1.0);
-                    let rx = tr.radius * SQRT_2 * ISO_SCALE_X;
-                    let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
-                    world_alpha.ellipse(
-                        sx,
-                        sy,
-                        rx,
-                        ry,
-                        0.0,
-                        linear_rgba_f([255, 92, 32], (if armed { 0.24 } else { 0.11 }) * fade, 1.1),
-                    );
-                    world_add.ring(
-                        sx,
-                        sy,
-                        rx * (0.96 + 0.04 * pulse),
-                        ry * (0.96 + 0.04 * pulse),
-                        2.6,
-                        linear_rgba_f(
-                            [255, 165, 58],
-                            (if armed { 0.72 } else { 0.42 }) * fade,
-                            1.65,
-                        ),
-                    );
-                    world_add.ellipse(
-                        sx,
-                        sy,
-                        rx * 0.45,
-                        ry * 0.45,
-                        0.0,
-                        linear_rgba_f(
-                            [255, 224, 140],
-                            (if armed { 0.42 } else { 0.2 }) * fade,
-                            1.5,
-                        ),
-                    );
-                    // Three drifting magma hot-spots (static under reduced motion).
+                    let fade = (tr.ttl / 0.6).clamp(0.0, 1.0);
+                    let grow = ((tr.t - tr.armed_delay) / 0.2 + 0.4).clamp(0.0, 1.0);
+                    world_alpha.scorch(at, rx * 1.25, 0.1, 0.8, seed, linear_rgba_f([255, 100, 30], fade, 1.0));
+                    world_alpha.molten_pool(at, rx / 0.9, grow, tr_clock, seed, linear_rgba_f([255, 100, 32], fade, 1.1));
                     for i in 0..3 {
-                        let ang = i as f32 * (TAU / 3.0) + if rm { 0.0 } else { tr_clock * 0.9 };
-                        let orbit = if rm {
-                            0.5
-                        } else {
-                            0.36 + 0.22 * (tr_clock * 2.1 + i as f32 * 1.9).sin()
-                        };
-                        let hx = sx + ang.cos() * rx * orbit;
-                        let hy = sy + ang.sin() * ry * orbit;
-                        let br = (2.8 + if rm { 0.0 } else { 1.6 * (tr_clock * 6.0 + i as f32).sin().abs() })
-                            * fade.max(0.4);
-                        world_add.circle(
-                            hx,
-                            hy,
-                            br,
-                            linear_rgba_f([255, 232, 138], 0.72 * fade, 1.7),
-                        );
+                        let h = (seed + i as f32 * 0.31).fract();
+                        let p = on_ground(at, rx * (0.25 + 0.4 * h), i as f32 * 2.2 + seed * TAU);
+                        world_alpha.flame(p, rx * 0.14, rx * (0.35 + 0.3 * h), 0.85 * fade * grow, tr_clock, h, linear_rgba_f([255, 120, 32], 0.9, 1.05));
                     }
-                }
-                "spore_pod" => {
-                    let armed = tr.t >= tr.armed_delay;
-                    let prog = (tr.t / tr.armed_delay.max(0.01)).clamp(0.0, 1.0);
-                    let rx = tr.radius * SQRT_2 * ISO_SCALE_X;
-                    let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
-                    let col = if armed {
-                        [225, 92, 255]
-                    } else {
-                        [185, 245, 95]
-                    };
-                    world_alpha.ellipse(
-                        sx,
-                        sy,
-                        rx,
-                        ry,
-                        0.0,
-                        linear_rgba_f(col, if armed { 0.22 } else { 0.09 }, 1.0),
-                    );
-                    world_add.ring(
-                        sx,
-                        sy,
-                        rx,
-                        ry,
-                        if armed { 3.0 } else { 2.0 },
-                        linear_rgba_f(col, if armed { 0.85 } else { 0.55 }, 1.7),
-                    );
-                    if !armed {
-                        world_add.arc_aspect(
-                            sx,
-                            sy,
-                            rx * 0.82,
-                            2.5,
-                            -FRAC_PI_2,
-                            TAU * prog,
-                            ISO_SCALE_Y / ISO_SCALE_X,
-                            linear_rgba_f([245, 255, 195], 0.78, 1.7),
-                        );
-                    }
-                    world_add.circle(
-                        sx,
-                        sy + 4.0,
-                        5.5 + pulse * 1.6,
-                        linear_rgba_f(col, 0.9, 1.8),
-                    );
-                }
-                "nexus_stake" => {
-                    let armed = tr.t >= tr.armed_delay;
-                    let prog = (tr.t / tr.armed_delay.max(0.01)).clamp(0.0, 1.0);
-                    let rx = tr.radius * SQRT_2 * ISO_SCALE_X;
-                    let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
-                    world_alpha.ellipse(
-                        sx,
-                        sy,
-                        rx,
-                        ry,
-                        0.0,
-                        linear_rgba_f(
-                            [255, 68, 118],
-                            if armed { 0.28 } else { 0.08 + prog * 0.1 },
-                            1.05,
-                        ),
-                    );
-                    world_add.ring(
-                        sx,
-                        sy,
-                        rx,
-                        ry,
-                        if armed { 3.4 } else { 2.1 },
-                        linear_rgba_f(
-                            [255, 105, 155],
-                            if armed { 0.92 } else { 0.52 + prog * 0.32 },
-                            1.85,
-                        ),
-                    );
-                    if !armed {
-                        world_add.arc_aspect(
-                            sx,
-                            sy,
-                            rx * 0.78,
-                            2.6,
-                            -FRAC_PI_2,
-                            TAU * prog,
-                            ISO_SCALE_Y / ISO_SCALE_X,
-                            linear_rgba_f([255, 224, 240], 0.85, 1.9),
-                        );
-                    }
-                    // Implanted crimson lance pylon rising out of the floor with crystal crown.
-                    world_add.line(
-                        sx,
-                        sy,
-                        sx,
-                        sy + 22.0,
-                        3.8,
-                        linear_rgba_f([255, 92, 138], 0.92, 2.0),
-                    );
-                    world_add.line(
-                        sx,
-                        sy + 2.0,
-                        sx,
-                        sy + 24.0,
-                        1.7,
-                        linear_rgba_f([255, 238, 245], 0.96, 2.3),
-                    );
-                    let crown = [
-                        [sx, sy + 28.0],
-                        [sx + 5.0, sy + 22.0],
-                        [sx, sy + 16.0],
-                        [sx - 5.0, sy + 22.0],
-                    ];
-                    world_add.polyline_closed(
-                        &crown,
-                        1.8,
-                        linear_rgba_f([255, 195, 225], 0.92, 2.2),
-                    );
-                    // Subtle crimson chain-link warning lines to nearby active stakes (<= 180u).
-                    for (other_i, other) in state.traps.iter().enumerate() {
-                        if other.kind == "nexus_stake" && other_i > tr_i {
-                            let d_sq = (other.pos - tr.pos).length_squared();
-                            if d_sq <= 180.0 * 180.0 {
-                                let (ox, oy) = to_iso_cam(other.pos, cam, view_w, view_h, shake);
-                                world_add.line(
-                                    sx,
-                                    sy + 14.0,
-                                    ox,
-                                    oy + 14.0,
-                                    1.6,
-                                    linear_rgba_f([255, 78, 125], 0.34 + pulse * 0.22, 1.7),
-                                );
-                            }
-                        }
-                    }
-                }
-                "spike" => {
-                    let armed = tr.t >= tr.armed_delay;
-                    let prog = (tr.t / tr.armed_delay.max(0.01)).clamp(0.0, 1.0);
-                    let rx = tr.radius * SQRT_2 * ISO_SCALE_X;
-                    let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
-                    let col = if armed {
-                        [255, 138, 56]
-                    } else {
-                        [215, 165, 92]
-                    };
-                    world_alpha.ellipse(
-                        sx,
-                        sy,
-                        rx,
-                        ry,
-                        0.0,
-                        linear_rgba_f([38, 22, 14], if armed { 0.38 } else { 0.18 }, 1.0),
-                    );
-                    world_add.ring(
-                        sx,
-                        sy,
-                        rx,
-                        ry,
-                        if armed { 2.6 } else { 1.9 },
-                        linear_rgba_f(col, if armed { 0.85 } else { 0.52 + prog * 0.28 }, 1.65),
-                    );
-                    if !armed {
-                        world_add.arc_aspect(
-                            sx,
-                            sy,
-                            rx * 0.78,
-                            2.4,
-                            -FRAC_PI_2,
-                            TAU * prog,
-                            ISO_SCALE_Y / ISO_SCALE_X,
-                            linear_rgba_f([255, 228, 175], 0.82, 1.7),
-                        );
-                    }
-                    // Four radiating forged bronze/molten blade spikes.
-                    let spike_len = tr.radius * (if armed { 0.92 } else { 0.45 + 0.4 * prog });
-                    for i in 0..4 {
-                        let ang = i as f32 * FRAC_PI_2 + FRAC_PI_4;
-                        let tip_w = tr.pos + Vec2::new(ang.cos(), ang.sin()) * spike_len;
-                        let (tx, ty) = to_iso_cam(tip_w, cam, view_w, view_h, shake);
-                        world_add.line(
-                            sx,
-                            sy + 2.0,
-                            tx,
-                            ty + if armed { 4.0 } else { 1.0 },
-                            if armed { 3.2 } else { 2.1 },
-                            linear_rgba_f(col, if armed { 0.92 } else { 0.65 }, 1.8),
-                        );
-                    }
-                    world_add.circle(
-                        sx,
-                        sy + 2.0,
-                        if armed { 4.6 + pulse * 1.4 } else { 3.2 },
-                        linear_rgba_f(
-                            if armed { [255, 215, 138] } else { [180, 128, 72] },
-                            if armed { 0.95 } else { 0.72 },
-                            1.85,
-                        ),
-                    );
                 }
                 _ => {
-                    let armed = tr.t >= tr.armed_delay;
-                    let base_op = if armed { 95 } else { 42 };
-                    let core_op = if armed { 210 } else { 125 };
-                    world_alpha.circle(
-                        sx,
-                        sy,
-                        tr.radius,
-                        linear_rgba([220, 120, 60], base_op, 1.0),
-                    );
-                    world_add.circle(
-                        sx,
-                        sy,
-                        (tr.radius * 0.28).max(6.0),
-                        linear_rgba([255, 220, 180], core_op, 1.4),
-                    );
-                    if armed {
-                        let arm = tr.radius * 0.75;
-                        world_alpha.line(
-                            sx - arm,
-                            sy - 2.0,
-                            sx + arm,
-                            sy + 2.0,
-                            2.8,
-                            linear_rgba([255, 210, 170], 220, 1.2),
-                        );
-                        world_alpha.line(
-                            sx - 2.0,
-                            sy - arm,
-                            sx + 2.0,
-                            sy + arm,
-                            2.8,
-                            linear_rgba([255, 210, 170], 220, 1.2),
-                        );
-                    }
+                    world_alpha.danger_zone(at, rx / 0.965, prog, 0.0, motion_t, linear_rgba_f([236, 128, 58], if armed { 0.9 } else { 0.6 }, 1.0));
                 }
             }
         }
@@ -1174,326 +1044,82 @@ impl WorldRenderer {
                 let pb = lerp_v2(eb.prev_pos, eb.pos, interp);
                 let (ax, ay) = to_iso_cam(pa, cam, view_w, view_h, shake);
                 let (bx, by) = to_iso_cam(pb, cam, view_w, view_h, shake);
-                let segs = 4usize;
-                for s in 0..segs {
-                    let t0 = s as f32 / segs as f32 + 0.05;
-                    let t1 = t0 + 0.14;
-                    let p0x = ax + (bx - ax) * t0;
-                    let p0y = ay - 3.0 + (by - ay) * t0;
-                    let p1x = ax + (bx - ax) * t1;
-                    let p1y = ay - 3.0 + (by - ay) * t1;
-                    world_add.line(
-                        p0x,
-                        p0y,
-                        p1x,
-                        p1y,
-                        1.6,
-                        linear_rgba_f(link_col, 0.24, 1.35),
-                    );
-                }
-                let mx = (ax + bx) * 0.5;
-                let my = (ay + by) * 0.5 - 3.0;
-                let node = [
-                    [mx, my + 3.5],
-                    [mx + 3.5, my],
-                    [mx, my - 3.5],
-                    [mx - 3.5, my],
-                ];
-                world_add.polyline_closed(&node, 1.3, linear_rgba_f(link_col, 0.36, 1.5));
+                let seed = hash_u32(aid.wrapping_mul(31).wrapping_add(bid) as u32);
+                world_add.lightning(
+                    [ax, ay - 3.0],
+                    [bx, by - 3.0],
+                    0.7,
+                    0.0,
+                    motion_t * 0.5,
+                    seed,
+                    // A faint link: it must never pass for an attack.
+                    linear_rgba_f(link_col, 0.22, 1.0),
+                );
             }
         }
 
-        for cage in &state.arena_cages {
+        // A cage the player has left no longer matters, so it is not drawn.
+        for cage in state.arena_cages.iter().filter(|c| !c.escaped) {
             let (cx, cy) = to_iso_cam(cage.center, cam, view_w, view_h, shake);
             let rx = cage.current_radius * SQRT_2 * ISO_SCALE_X;
-            let ry = rx * iso_aspect;
-            if cage.warn_left > 0.0 {
-                let prog = (1.0 - cage.warn_left / cage.warn_total.max(0.01)).clamp(0.0, 1.0);
-                let shrink = 1.22 - 0.22 * prog;
-                let segs = 12usize;
-                for i in 0..segs {
-                    let a = i as f32 * (TAU / segs as f32) + motion_t * 0.65;
-                    world_add.arc_aspect(
-                        cx,
-                        cy,
-                        rx * shrink,
-                        2.6,
-                        a,
-                        0.32,
-                        iso_aspect,
-                        linear_rgba_f([155, 118, 255], 0.42 + 0.42 * prog, 1.65),
-                    );
-                }
-            } else {
-                let pulse = if rm { 0.0 } else { (motion_t * 6.0).sin() };
-                world_alpha.ellipse(
-                    cx,
-                    cy,
-                    rx,
-                    ry,
-                    0.0,
-                    linear_rgba_f([112, 74, 215], 0.035, 1.0),
-                );
-                world_add.ring(
-                    cx,
-                    cy,
-                    rx,
-                    ry,
-                    4.2 + 0.7 * pulse,
-                    linear_rgba_f([145, 108, 255], 0.78, 1.95),
-                );
-                world_add.ring(
-                    cx,
-                    cy,
-                    rx * 0.985,
-                    ry * 0.985,
-                    1.8,
-                    linear_rgba_f([135, 245, 255], 0.88, 2.2),
-                );
-                // Orbiting vertical energy pylons + upper crown ring signal movement-only containment cage.
-                let crown_lift = 26.0;
-                let mut prev_top: Option<[f32; 2]> = None;
-                let mut first_top: Option<[f32; 2]> = None;
-                for i in 0..8 {
-                    let a = (if rm { 0.0 } else { motion_t * 0.85 }) + i as f32 * (TAU / 8.0);
-                    let rx_p = cx + a.cos() * rx;
-                    let ry_p = cy + a.sin() * ry;
-                    let top = [rx_p, ry_p + crown_lift];
-                    world_add.line(
-                        rx_p,
-                        ry_p,
-                        top[0],
-                        top[1],
-                        2.1,
-                        linear_rgba_f([135, 118, 255], 0.44, 1.7),
-                    );
-                    world_add.circle(rx_p, ry_p, 3.6, linear_rgba_f([165, 245, 255], 0.85, 2.0));
-                    world_add.circle(top[0], top[1], 2.2, linear_rgba_f([165, 245, 255], 0.72, 1.9));
-                    if let Some(pt) = prev_top {
-                        world_add.line(
-                            pt[0],
-                            pt[1],
-                            top[0],
-                            top[1],
-                            1.4,
-                            linear_rgba_f([135, 232, 255], 0.36, 1.65),
-                        );
-                    } else {
-                        first_top = Some(top);
-                    }
-                    prev_top = Some(top);
-                }
-                if let (Some(pt), Some(ft)) = (prev_top, first_top) {
-                    world_add.line(
-                        pt[0],
-                        pt[1],
-                        ft[0],
-                        ft[1],
-                        1.4,
-                        linear_rgba_f([135, 232, 255], 0.36, 1.65),
-                    );
-                }
-            }
+            let warning = (cage.warn_left > 0.0)
+                .then(|| (1.0 - cage.warn_left / cage.warn_total.max(0.01)).clamp(0.0, 1.0));
+            draw_cage(world_alpha, world_add, [cx, cy], rx, warning, motion_t);
         }
 
         for gf in &state.gravity_fields {
-            let (gx, gy) = to_iso_cam(gf.center, cam, view_w, view_h, shake);
-            let outer_r = state.room_radius * 1.45 * SQRT_2 * ISO_SCALE_X;
-            let live = gf.warn_left <= 0.0;
-            let warn_prog = (1.0 - gf.warn_left / gf.warn_total.max(0.01)).clamp(0.0, 1.0);
-            // Darkened Totality shadow disc
-            world_alpha.ellipse(
-                gx,
-                gy,
-                outer_r,
-                outer_r * iso_aspect,
-                0.0,
-                linear_rgba_f(
-                    [12, 8, 28],
-                    if live { 0.34 } else { 0.14 + 0.14 * warn_prog },
-                    1.0,
-                ),
-            );
-            // Bright Safe-Corona wedge where player takes zero Totality pulse damage
-            let half_w = gf.safe_half_arc_rad;
-            world_alpha.sector(
-                gx,
-                gy,
-                outer_r,
-                gf.safe_angle_rad - half_w + FRAC_PI_4,
-                half_w * 2.0,
-                iso_aspect,
-                linear_rgba_f(
-                    [68, 255, 210],
-                    if live { 0.15 } else { 0.08 + 0.06 * warn_prog },
-                    1.25,
-                ),
-            );
-            // Accretion swirl ring around the boss center.
-            let acc_r = 68.0 * SQRT_2 * ISO_SCALE_X;
-            world_add.arc_aspect(
-                gx,
-                gy,
-                acc_r,
-                4.2,
-                if rm { 0.0 } else { -motion_t * 1.6 },
-                TAU * 0.72,
-                iso_aspect,
-                linear_rgba_f([182, 108, 255], if live { 0.52 } else { 0.32 }, 1.9),
-            );
-            world_add.arc_aspect(
-                gx,
-                gy,
-                acc_r * 0.78,
-                2.4,
-                if rm { PI } else { motion_t * 2.4 },
-                TAU * 0.6,
-                iso_aspect,
-                linear_rgba_f([85, 255, 224], if live { 0.68 } else { 0.42 }, 2.1),
-            );
-            for sign in [-1.0_f32, 1.0] {
-                let ea = gf.safe_angle_rad + sign * half_w;
-                let dir = Vec2::new(ea.cos(), ea.sin());
-                let (x0, y0) = to_iso_cam(gf.center + dir * 28.0, cam, view_w, view_h, shake);
-                let (x1, y1) = to_iso_cam(
-                    gf.center + dir * (state.room_radius * 1.4),
-                    cam,
-                    view_w,
-                    view_h,
-                    shake,
-                );
-                world_add.line(
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    5.2,
-                    linear_rgba_f([78, 255, 224], 0.38, 1.7),
-                );
-                world_add.line(
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    2.0,
-                    linear_rgba_f([210, 255, 246], 0.88, 2.0),
-                );
-                // Inward-pointing safe-corona chevrons along the wedge edges.
-                let inward = dir.perp() * (-sign);
-                for frac in [0.35_f32, 0.68] {
-                    let base = gf.center + dir * (state.room_radius * frac);
-                    let tip = base + inward * 18.0;
-                    let (bx0, by0) = to_iso_cam(base, cam, view_w, view_h, shake);
-                    let (tx0, ty0) = to_iso_cam(tip, cam, view_w, view_h, shake);
-                    world_add.line(
-                        bx0,
-                        by0,
-                        tx0,
-                        ty0,
-                        2.0,
-                        linear_rgba_f([135, 255, 232], 0.72, 1.9),
-                    );
-                }
-            }
-            // Inward gravity pull streaks around the Event Horizon
-            for i in 0..12 {
-                let ang = i as f32 * (TAU / 12.0) + motion_t * 0.4;
-                let phase_r = if rm {
-                    0.5
-                } else {
-                    1.0 - ((motion_t * 1.3 + i as f32 * 0.19).fract())
-                };
-                let r_far = 75.0 + phase_r * 210.0;
-                let r_near = (r_far - 38.0).max(40.0);
-                let d = Vec2::new(ang.cos(), ang.sin());
-                let (ax, ay) = to_iso_cam(gf.center + d * r_far, cam, view_w, view_h, shake);
-                let (bx, by) = to_iso_cam(gf.center + d * r_near, cam, view_w, view_h, shake);
-                world_add.line(
-                    ax,
-                    ay,
-                    bx,
-                    by,
-                    1.8,
-                    linear_rgba_f([175, 130, 255], 0.32 * (1.0 - phase_r * 0.5), 1.5),
-                );
-            }
+            let project = |p: Vec2| to_iso_cam(p, cam, view_w, view_h, shake);
+            draw_gravity_field(world_alpha, world_add, gf, state.room_radius, project, motion_t, rm);
         }
 
         for m in &state.boss_meteors {
             let (mx, my) = to_iso_cam(m.pos, cam, view_w, view_h, shake);
             let prog = (1.0 - m.warn_left / m.warn_total.max(0.01)).clamp(0.0, 1.0);
             let rx = m.radius * SQRT_2 * ISO_SCALE_X;
-            let ry = rx * iso_aspect;
-            world_alpha.ellipse(
-                mx,
-                my,
-                rx,
-                ry,
-                0.0,
-                linear_rgba_f([155, 92, 255], 0.06 + prog * 0.14, 1.1),
-            );
-            world_add.ring(
-                mx,
-                my,
-                rx,
-                ry,
-                2.0 + prog * 1.6,
-                linear_rgba_f([180, 125, 255], 0.48 + prog * 0.45, 1.8),
-            );
-            world_add.arc_aspect(
-                mx,
-                my,
-                rx * 0.84,
-                2.8,
-                -FRAC_PI_2,
-                TAU * prog,
-                iso_aspect,
-                linear_rgba_f([145, 245, 255], 0.85, 2.0),
-            );
-            // Growing dark ground shadow ellipse scaling up as impact approaches.
-            let sh_scale = 0.28 + 0.72 * prog;
-            world_alpha.ellipse(
-                mx,
-                my,
-                rx * sh_scale,
-                ry * sh_scale,
-                0.0,
-                linear_rgba_f([10, 6, 22], 0.22 + prog * 0.38, 1.0),
-            );
-            // Descending angled void comet streak with layered tail.
+            let tint = if state.runtime.colorblind_palette {
+                m.color
+            } else {
+                mix_rgb(m.color, TELEGRAPH_RED, 0.35)
+            };
+            if m.source == "boss_brute" && m.radius <= FAULT_RADIUS {
+                // Fault chains overlap, so each link is drawn lighter to keep the chain legible.
+                let hot = warn_flash(m.warn_left, motion_t, rm);
+                world_alpha.danger_zone([mx, my], rx / 0.965, prog, if hot { 0.6 } else { 0.0 }, motion_t, linear_rgba_f(tint, 0.55, 1.0));
+            } else {
+                draw_ground_warning(
+                    world_alpha,
+                    [mx, my],
+                    rx,
+                    prog,
+                    tint,
+                    m.warn_left,
+                    motion_t,
+                    rm,
+                );
+            }
+            if m.source == "boss_brute" {
+                draw_rubble(world_alpha, world_add, [mx, my], rx, m.radius, prog);
+                continue;
+            }
+            // A burning rock of the boss's element falls onto a growing shadow.
+            let shade = rx * (0.2 + 0.5 * prog);
+            world_alpha.ellipse_glow(mx, my, shade, shade * GROUND_SQUASH, 1.3, linear_rgba_f([0, 0, 0], 0.8 * prog, 1.0));
             let rem = 1.0 - prog;
-            let comet_x = mx + rem * 110.0;
-            let comet_y = my + rem * 220.0;
-            world_add.line(
-                comet_x + 28.0,
-                comet_y + 56.0,
-                comet_x,
-                comet_y,
-                8.2,
-                linear_rgba_f([125, 78, 255], 0.35, 1.8),
-            );
-            world_add.line(
-                comet_x + 18.0,
-                comet_y + 36.0,
-                comet_x,
-                comet_y,
-                5.4,
-                linear_rgba_f([155, 110, 255], 0.72, 2.0),
-            );
-            world_add.line(
-                comet_x + 10.0,
-                comet_y + 20.0,
-                comet_x,
-                comet_y,
-                2.4,
-                linear_rgba_f([145, 245, 255], 0.88, 2.2),
-            );
-            world_add.circle(
-                comet_x,
-                comet_y,
-                5.5 + prog * 3.0,
-                linear_rgba_f([210, 250, 255], 0.95, 2.4),
-            );
+            let head = [mx + rem * 110.0, my + rem * 220.0 + 6.0];
+            let size = 8.0 + 6.0 * prog;
+            let seed = seed_at(m.pos);
+            for i in 1..=3 {
+                let back = i as f32 * 0.09;
+                world_alpha.smoke(
+                    [head[0] + back * 110.0, head[1] + back * 220.0],
+                    size * (1.0 + 0.35 * i as f32),
+                    0.18 * i as f32 + 0.1,
+                    (seed + 0.3 * i as f32).fract(),
+                    linear_rgba_f(mix_rgb(m.color, [40, 30, 50], 0.7), 0.75, 1.0),
+                );
+            }
+            world_alpha.comet(head, [head[0] + 40.0, head[1] + 80.0], size, CometStyle::Plasma, motion_t, seed, linear_rgba_f(m.color, 1.0, 1.15));
+            world_add.glow(head[0], head[1], size * 2.6, 1.8, linear_rgba_f(m.color, 0.45, 1.1));
         }
 
         for node in &state.refraction_nodes {
@@ -1504,13 +1130,14 @@ impl WorldRenderer {
                 .find(|e| e.id == node.owner_id && !e.is_dead && e.hp > 0)
             {
                 let (ox, oy) = to_iso_cam(owner.pos, cam, view_w, view_h, shake);
-                world_add.line(
-                    ox,
-                    oy + 6.0,
-                    nx,
-                    ny + 6.0,
-                    2.2,
-                    linear_rgba_f([255, 115, 225], 0.35, 1.6),
+                world_add.lightning(
+                    [ox, oy + 6.0],
+                    [nx, ny + 6.0],
+                    1.3,
+                    0.0,
+                    motion_t,
+                    hash_u32(node.id as u32),
+                    linear_rgba_f([255, 115, 225], 0.6, 1.0),
                 );
             }
             let rot = if rm { 0.0 } else { motion_t * 2.4 };
@@ -1551,7 +1178,15 @@ impl WorldRenderer {
                 let td = Vec2::new(rad.cos(), rad.sin());
                 let (t0x, t0y) = to_iso_cam(node.pos + td * (node.radius + 6.0), cam, view_w, view_h, shake);
                 let (t1x, t1y) = to_iso_cam(node.pos + td * (node.radius + 26.0), cam, view_w, view_h, shake);
-                world_add.line(t0x, t0y + 6.0, t1x, t1y + 6.0, 1.5, linear_rgba_f([145, 245, 255], 0.45, 1.7));
+                world_add.comet(
+                    [t1x, t1y + 6.0],
+                    [t0x, t0y + 6.0],
+                    3.2,
+                    CometStyle::Spark,
+                    motion_t,
+                    0.0,
+                    linear_rgba_f([145, 245, 255], 0.7, 1.0),
+                );
             }
             // Destructible HP arc under the prism
             let hp_f = (node.hp as f32 / node.max_hp.max(1) as f32).clamp(0.0, 1.0);
@@ -1596,26 +1231,20 @@ impl WorldRenderer {
         // 7. Player Vortex Swirl ring
         if timed_active(state.player.vortex_until, state.time) {
             let (px, py) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
-            let rx = state.player.vortex_radius * SQRT_2 * ISO_SCALE_X;
-            let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
-            world_add.ring(
-                px,
-                py,
-                rx,
-                ry,
-                2.4,
-                linear_rgba_f([180, 130, 255], 0.45, 1.55),
-            );
-            world_add.arc_aspect(
-                px,
-                py,
-                rx * 0.82,
-                2.5,
-                motion_t * 3.8,
-                2.2,
-                ISO_SCALE_Y / ISO_SCALE_X,
-                linear_rgba_f([210, 175, 255], 0.65, 1.8),
-            );
+            let rx = ground_px(state.player.vortex_radius);
+            world_alpha.vortex([px, py], rx / 0.93, 3.4, motion_t, linear_rgba_f([166, 112, 255], 0.5, 1.0));
+            for i in 0..3 {
+                let a = motion_t * 3.8 + i as f32 * (TAU / 3.0);
+                world_add.comet(
+                    on_ground([px, py], rx * 0.82, a),
+                    on_ground([px, py], rx * 0.82, a - 0.7),
+                    3.2,
+                    CometStyle::Friendly,
+                    motion_t,
+                    0.3 * i as f32,
+                    linear_rgba_f([200, 160, 255], 0.75, 1.0),
+                );
+            }
         }
 
         // 7b. Player Hold-Charge Ultra Overdrive Ring (3-4 charges held)
@@ -1657,38 +1286,174 @@ impl WorldRenderer {
             );
         }
 
+        // 7c. Telegraph lanes lie on the floor, under every actor.
+        let colorblind = state.runtime.colorblind_palette;
+        for lb in &state.lasers {
+            if lb.damage > 0 && lb.t >= lb.warn {
+                continue;
+            }
+            // Spitter fans are drawn by their owner, one lane per shot.
+            let owner = state.enemies.iter().find(|e| {
+                !e.is_dead && e.hp > 0 && e.ai.telegraph_beam_id == Some(lb.id)
+            });
+            if lb.owner == "telegraph"
+                && owner.is_some_and(|e| {
+                    e.behavior == "spitter" && e.ai.sub_state == EnemySubState::SpitterWindup
+                })
+            {
+                continue;
+            }
+            let (x1, y1) = to_iso_cam(lb.start, cam, view_w, view_h, shake);
+            let (x2, y2) = to_iso_cam(lb.end, cam, view_w, view_h, shake);
+            let locked = owner.is_some_and(|e| {
+                e.behavior == "sniper"
+                    && e.ai.sub_state == EnemySubState::SniperWindup
+                    && e.ai.sub_timer <= SNIPER_LOCK_SECONDS
+            });
+            if locked && lb.owner == "telegraph" {
+                let red = if colorblind { lb.color } else { SNIPER_LOCK_RED };
+                world_alpha.line(x1, y1, x2, y2, 3.0, linear_rgba_f(red, 0.95, 1.0));
+                continue;
+            }
+            draw_aim_lane(
+                world_alpha,
+                [x1, y1],
+                [x2, y2],
+                lb.thickness * 1.1,
+                telegraph_color(lb.color, colorblind),
+                lb.t / lb.warn.max(0.01),
+                lb.warn - lb.t,
+                motion_t,
+                rm,
+            );
+        }
+        for th in &state.thunders {
+            // The second perpendicular cut only lights up for its own warning.
+            if th.t < th.warning_start || th.t >= th.warn {
+                continue;
+            }
+            let (x1, y1) = to_iso_cam(th.start, cam, view_w, view_h, shake);
+            let (x2, y2) = to_iso_cam(th.end, cam, view_w, view_h, shake);
+            draw_aim_lane(
+                world_alpha,
+                [x1, y1],
+                [x2, y2],
+                th.thickness,
+                telegraph_color(th.color, colorblind),
+                (th.t - th.warning_start) / (th.warn - th.warning_start).max(0.01),
+                th.warn - th.t,
+                motion_t,
+                rm,
+            );
+        }
+
+        // 7d. Overdrive aura: flames of energy rising around the ship, taller each tier.
+        let tier = state.score.overdrive_tier();
+        if tier != crate::sim::score::OverdriveTier::None {
+            let (px, py) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
+            let level = tier as u8 as f32;
+            let tc = tier.color();
+            let rx = 26.0 + level * 5.0;
+            world_add.sigil([px, py - 4.0], rx * 1.35, 1.0, false, motion_t * (1.0 + level * 0.5), linear_rgba_f(tc, 0.12 + 0.06 * level, 0.9));
+            world_alpha.ellipse_glow(px, py - 4.0, rx * 2.0, rx * 1.3, 1.8, linear_rgba_f(tc, 0.08 + 0.04 * level, 1.0));
+            let tongues = 6 + tier as usize * 2;
+            for i in 0..tongues {
+                let h = hash_u32(i as u32 * 577 + 9);
+                let p = on_ground([px, py - 4.0], rx, i as f32 * (TAU / tongues as f32) + motion_t * 0.9);
+                world_alpha.flame(
+                    p,
+                    6.0 + level * 1.4,
+                    (20.0 + level * 11.0) * (0.75 + 0.5 * h),
+                    0.4 + 0.1 * level,
+                    motion_t,
+                    h,
+                    linear_rgba_f(tc, 0.7, 0.9),
+                );
+            }
+        }
+
         // 8. Depth-sorted Actors: Enemies + Player + Drone
-        let warden_positions: Vec<(u64, Vec2)> = state
-            .enemies
-            .iter()
-            .filter(|e| !e.is_dead && e.hp > 0 && e.is_elite && e.elite_affix == "warden")
-            .map(|e| (e.id, lerp_v2(e.prev_pos, e.pos, interp)))
-            .collect();
-        let mut draw_order: Vec<(f32, usize)> = state
-            .enemies
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| !e.is_dead)
-            .map(|(i, e)| {
+        let mut warden_positions = std::mem::take(&mut self.warden_positions_scratch);
+        warden_positions.clear();
+        for e in &state.enemies {
+            if !e.is_dead && e.hp > 0 && e.is_elite && e.elite_affix == "warden" {
+                warden_positions.push((e.id, lerp_v2(e.prev_pos, e.pos, interp)));
+            }
+        }
+        let mut draw_order = std::mem::take(&mut self.draw_order_scratch);
+        draw_order.clear();
+        for (i, e) in state.enemies.iter().enumerate() {
+            if !e.is_dead {
                 let p = lerp_v2(e.prev_pos, e.pos, interp);
                 let (_, sy) = to_iso_cam(p, cam, view_w, view_h, Vec2::ZERO);
-                (sy, i)
-            })
-            .collect();
+                draw_order.push((sy, i));
+            }
+        }
         // Top of screen (larger sy) draws first -> bottom (smaller sy) draws on top!
         draw_order.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
         let (_, player_raw_sy) = to_iso_cam(player_pos, cam, view_w, view_h, Vec2::ZERO);
         let mut player_drawn = false;
 
+        // Screen offsets of the Focus ghosts, oldest first.
+        let ghosts: Vec<[f32; 2]> = {
+            let (px, py) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
+            self.focus_trail
+                .iter()
+                .step_by(4)
+                .map(|&at| {
+                    let (x, y) = to_iso_cam(at, cam, view_w, view_h, shake);
+                    [x - px, y - py]
+                })
+                .filter(|off| off[0].hypot(off[1]) > 8.0)
+                .collect()
+        };
         let pal = state.run_skin.palette;
         let ship_pal = state.run_skin.ship_palette();
         let hp_frac = state.player.hp as f32 / state.player.max_hp.max(1) as f32;
         let player_alive = state.player.hp > 0 && !state.game_over;
 
-        for (esy, idx) in draw_order {
+        // Building the meshes is the heaviest CPU work of a frame, so enemies are built in parallel.
+        let mut scratch = std::mem::take(&mut self.actor_scratch);
+        if scratch.len() < draw_order.len() {
+            scratch.resize_with(draw_order.len(), ActorScratch::default);
+        }
+        for (slot, &(_, idx)) in scratch.iter_mut().zip(&draw_order) {
+            let id = state.enemies[idx].id;
+            slot.alpha.clear();
+            slot.add.clear();
+            slot.facing.clear();
+            slot.windup.clear();
+            slot.facing.extend(self.model_facing.get(&id).map(|v| (id, *v)));
+            slot.windup.extend(self.model_windup.get(&id).map(|v| (id, *v)));
+        }
+        scratch
+            .par_iter_mut()
+            .zip(draw_order.par_iter())
+            .for_each(|(slot, &(_, idx))| {
+                draw_enemy(
+                    &state.enemies[idx],
+                    state,
+                    &warden_positions,
+                    interp,
+                    player_pos,
+                    cam,
+                    view_w,
+                    view_h,
+                    shake,
+                    rm,
+                    &mut slot.facing,
+                    &mut slot.windup,
+                    model_turn_dt,
+                    &mut slot.alpha,
+                    &mut slot.add,
+                );
+            });
+
+        for (slot, &(esy, _)) in scratch.iter().zip(&draw_order) {
             if !player_drawn && player_raw_sy >= esy {
                 let (psx, psy) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
+                let ghost_from = (world_alpha.instances.len(), world_add.instances.len());
                 self.player_art.draw(
                     world_alpha,
                     world_add,
@@ -1713,6 +1478,7 @@ impl WorldRenderer {
                     &pal,
                     &ship_pal,
                 );
+                add_focus_ghosts(world_alpha, world_add, ghost_from, &ghosts);
                 if state.drone.active {
                     draw_drone(
                         &state.drone,
@@ -1729,76 +1495,55 @@ impl WorldRenderer {
                 }
                 player_drawn = true;
             }
-            let e = &state.enemies[idx];
-            draw_enemy(
-                e,
-                state,
-                &warden_positions,
-                interp,
-                player_pos,
-                cam,
-                view_w,
-                view_h,
-                shake,
-                rm,
-                &mut self.model_facing,
-                &mut self.model_windup,
-                model_turn_dt,
-                world_alpha,
-                world_add,
-            );
+            world_alpha.instances.extend_from_slice(&slot.alpha.instances);
+            world_add.instances.extend_from_slice(&slot.add.instances);
+            self.model_facing.extend(&slot.facing);
+            self.model_windup.extend(&slot.windup);
         }
+        self.actor_scratch = scratch;
+        self.warden_positions_scratch = warden_positions;
+        self.draw_order_scratch = draw_order;
 
-        // Always draw Overdrive Fever aura + Orbital Blades + Wingman Pod around the ship.
+        // Orbital blades and the wingman pod circle above the ship.
         {
-            let (psx, psy) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
-            let tier = state.score.overdrive_tier();
-            if tier != crate::sim::score::OverdriveTier::None {
-                let tc = tier.color();
-                let pulse = 1.0 + 0.10 * (motion_t * (6.0 + tier as u8 as f32 * 2.5)).sin();
-                let rad = (34.0 + tier as u8 as f32 * 6.0) * pulse;
-                world_add.ring(
-                    psx,
-                    psy,
-                    rad,
-                    rad * (ISO_SCALE_Y / ISO_SCALE_X),
-                    2.2 + tier as u8 as f32 * 0.6,
-                    linear_rgba_f(tc, 0.28 + tier as u8 as f32 * 0.10, 1.0),
-                );
-            }
-            for bp in state.mutations.orbit_blade_positions(player_pos) {
+            for (i, bp) in state.mutations.orbit_blade_positions(player_pos).into_iter().enumerate() {
                 let (bx, by) = to_iso_cam(bp, cam, view_w, view_h, shake);
-                world_add.ellipse_glow(
-                    bx,
-                    by,
-                    18.0,
-                    14.0,
-                    2.0,
-                    linear_rgba_f([145, 255, 155], 0.42, 1.0),
-                );
-                world_add.circle(bx, by, 7.5, linear_rgba_f([210, 255, 200], 0.92, 1.0));
+                // Trail along the orbit just travelled.
+                let arm = bp - player_pos;
+                let past = |angle: f32| {
+                    let (s, c) = angle.sin_cos();
+                    let p = player_pos + Vec2::new(arm.x * c + arm.y * s, arm.y * c - arm.x * s);
+                    let (x, y) = to_iso_cam(p, cam, view_w, view_h, shake);
+                    [x, y]
+                };
+                let mut from = [bx, by];
+                for k in 1..=6 {
+                    let to = past(k as f32 * 0.14);
+                    let fade = 1.0 - k as f32 / 7.0;
+                    world_add.line(from[0], from[1], to[0], to[1], 11.0 * fade, linear_rgba_f([96, 240, 160], 0.5 * fade, 1.0));
+                    from = to;
+                }
+                world_add.glow(bx, by, 22.0, 1.8, linear_rgba_f([120, 255, 160], 0.4, 1.0));
+                draw_crescent(world_alpha, world_add, [bx, by], 13.0, motion_t * 13.0 + i as f32 * 2.1);
             }
             if let Some(wp) = state.mutations.wingman_world_pos(player_pos) {
                 let (wx, wy) = to_iso_cam(wp, cam, view_w, view_h, shake);
-                world_add.ellipse_glow(
-                    wx,
-                    wy,
-                    15.0,
-                    12.0,
-                    2.0,
-                    linear_rgba_f([215, 150, 255], 0.35, 1.0),
-                );
-                world_alpha.quad(
-                    [wx, wy + 8.0],
-                    [wx + 7.0, wy],
-                    [wx, wy - 8.0],
-                    [wx - 7.0, wy],
-                    linear_rgba_f([225, 175, 255], 0.96, 1.0),
-                );
+                let violet = [206, 140, 255];
+                let arm = wp - player_pos;
+                let (s, c) = 0.5_f32.sin_cos();
+                let behind = player_pos + Vec2::new(arm.x * c + arm.y * s, arm.y * c - arm.x * s);
+                let (tx, ty) = to_iso_cam(behind, cam, view_w, view_h, shake);
+                world_add.comet([wx, wy], [tx, ty], 5.0, CometStyle::Friendly, motion_t, 0.7, linear_rgba_f(violet, 0.75, 1.0));
+                world_add.glow(wx, wy, 19.0, 1.8, linear_rgba_f(violet, 0.45, 1.0));
+                world_alpha.quad([wx, wy + 9.5], [wx + 8.5, wy], [wx, wy - 9.5], [wx - 8.5, wy], linear_rgba_f([28, 16, 48], 1.0, 1.0));
+                world_alpha.quad([wx, wy + 8.0], [wx + 7.0, wy], [wx, wy], [wx - 7.0, wy], linear_rgba_f([206, 162, 250], 1.0, 1.0));
+                world_alpha.quad([wx, wy], [wx + 7.0, wy], [wx, wy - 8.0], [wx - 7.0, wy], linear_rgba_f([118, 72, 180], 1.0, 1.0));
+                world_add.circle(wx, wy, 2.6, linear_rgba_f([238, 220, 255], 1.0, 1.25));
             }
         }
         if !player_drawn {
             let (psx, psy) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
+            let ghost_from = (world_alpha.instances.len(), world_add.instances.len());
             self.player_art.draw(
                 world_alpha,
                 world_add,
@@ -1823,6 +1568,7 @@ impl WorldRenderer {
                 &pal,
                 &ship_pal,
             );
+            add_focus_ghosts(world_alpha, world_add, ghost_from, &ghosts);
             if state.drone.active {
                 draw_drone(
                     &state.drone,
@@ -1916,176 +1662,69 @@ impl WorldRenderer {
             }
             let (x0, y0) = to_iso_cam(arc.a, cam, view_w, view_h, shake);
             let (x1, y1) = to_iso_cam(arc.b, cam, view_w, view_h, shake);
-            let dx = x1 - x0;
-            let dy = y1 - y0;
-            let len = dx.hypot(dy).max(1.0);
-            let nx = -dy / len;
-            let ny = dx / len;
-            let mut prev = [x0, y0];
-            let flicker_slot = (state.time / 0.05) as u32;
-            for seg_i in 1..=CHAIN_ARC_SEGMENTS {
-                let t_seg = seg_i as f32 / CHAIN_ARC_SEGMENTS as f32;
-                let bx = x0 + dx * t_seg;
-                let by = y0 + dy * t_seg;
-                let jitter = if seg_i == CHAIN_ARC_SEGMENTS {
-                    0.0
-                } else {
-                    let h = hash_u32(
-                        arc.seed ^ (seg_i as u32).wrapping_mul(0x9E37_79B9) ^ flicker_slot,
-                    );
-                    (h * 2.0 - 1.0) * CHAIN_ARC_JITTER
-                };
-                let cur = [bx + nx * jitter, by + ny * jitter];
-                world_add.line(
-                    prev[0],
-                    prev[1],
-                    cur[0],
-                    cur[1],
-                    CHAIN_ARC_GLOW_WIDTH,
-                    linear_rgba_f(
-                        CHAIN_COLOR,
-                        (CHAIN_ARC_GLOW_OPACITY as f32 / 255.0) * frac,
-                        1.8,
-                    ),
+            let seed = hash_u32(arc.seed);
+            let progress = (1.0 - frac) * 0.8;
+            world_add.lightning(
+                [x0, y0],
+                [x1, y1],
+                2.4,
+                progress,
+                motion_t,
+                seed,
+                linear_rgba_f(CHAIN_COLOR, 1.0, 1.2),
+            );
+            // The jump lands: a small burst on the struck target.
+            if rm {
+                world_add.glow(x1, y1, 16.0, 1.8, linear_rgba_f(CHAIN_COLOR, frac * 0.7, 1.0));
+            } else {
+                world_add.star_flash(
+                    [x1, y1],
+                    24.0,
+                    progress,
+                    seed * TAU,
+                    0.1,
+                    linear_rgba_f(CHAIN_COLOR, 1.0, 1.1),
                 );
-                world_add.line(
-                    prev[0],
-                    prev[1],
-                    cur[0],
-                    cur[1],
-                    CHAIN_ARC_CORE_WIDTH,
-                    linear_rgba_f(CHAIN_ARC_COLOR, frac, 2.5),
-                );
-                prev = cur;
             }
         }
 
         for lb in &state.lasers {
-            if lb.owner == "telegraph"
-                && state.enemies.iter().any(|e| {
-                    !e.is_dead
-                        && e.hp > 0
-                        && e.behavior == "spitter"
-                        && e.ai.sub_state == EnemySubState::SpitterWindup
-                        && e.ai.telegraph_beam_id == Some(lb.id)
-                })
-            {
+            if lb.damage <= 0 || lb.t < lb.warn {
                 continue;
             }
             let (x1, y1) = to_iso_cam(lb.start, cam, view_w, view_h, shake);
             let (x2, y2) = to_iso_cam(lb.end, cam, view_w, view_h, shake);
-            if lb.t < lb.warn {
-                let prog = (lb.t / lb.warn.max(0.01)).clamp(0.0, 1.0);
-                let (alpha_l, alpha_c) = if lb.owner == "telegraph" {
-                    if lb.color == [255, 112, 165] {
-                        (0.64 + 0.24 * prog, 0.44 + 0.24 * prog)
-                    } else {
-                        (0.35 + 0.20 * prog, 0.20 + 0.12 * prog)
-                    }
-                } else {
-                    (0.48, 0.32)
-                };
-                world_add.line(
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    lb.thickness * 0.65,
-                    linear_rgba_f(lb.color, alpha_l, 1.4),
-                );
-                world_add.line(
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    (lb.thickness * 0.25).max(1.5),
-                    linear_rgba_f([255, 255, 255], alpha_c, 1.6),
-                );
-            } else {
-                world_add.line(
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    lb.thickness * 1.55,
-                    linear_rgba_f(lb.color, 0.42, 2.0),
-                );
-                world_add.line(
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    lb.thickness,
-                    linear_rgba_f(lb.color, 0.85, 2.4),
-                );
-                world_add.line(
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    (lb.thickness * 0.36).max(2.2),
-                    linear_rgba_f([255, 255, 255], 0.92, 2.8),
-                );
-            }
+            let age = ((lb.t - lb.warn) / lb.ttl.max(0.01)).clamp(0.0, 1.0);
+            draw_live_beam(
+                world_alpha,
+                world_add,
+                [x1, y1],
+                [x2, y2],
+                lb.thickness,
+                lb.color,
+                // The player's own beam stays softer so it never hides hostile fire.
+                (1.0 - age * age) * if lb.owner == "player" { 0.6 } else { 1.0 },
+                motion_t,
+            );
         }
 
         for th in &state.thunders {
-            // The second perpendicular cut only lights up for its own warning.
-            if th.t < th.warning_start {
+            if th.damage <= 0 || th.t < th.warn {
                 continue;
             }
             let (x1, y1) = to_iso_cam(th.start, cam, view_w, view_h, shake);
             let (x2, y2) = to_iso_cam(th.end, cam, view_w, view_h, shake);
-            if th.t < th.warn {
-                world_add.line(
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    th.thickness * 0.75,
-                    linear_rgba_f(th.color, 0.44, 1.4),
-                );
-                world_add.line(
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    (th.thickness * 0.25).max(1.5),
-                    linear_rgba_f([255, 255, 255], 0.24, 1.5),
-                );
-            } else {
-                let flk = if rm {
-                    0.9
-                } else {
-                    0.6 + 0.4 * (motion_t * 42.0).sin().abs()
-                };
-                world_add.line(
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    th.thickness * 1.4,
-                    linear_rgba_f(th.color, 0.65 * flk, 2.3),
-                );
-                world_add.line(
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    (th.thickness * 0.42).max(2.5),
-                    linear_rgba_f([255, 255, 255], 0.92 * flk, 2.9),
-                );
-                if th.source == "boss_thunder" {
-                    draw_storm_lightning(
-                        world_add,
-                        Vec2::new(x1, y1),
-                        Vec2::new(x2, y2),
-                        Vec2::new(view_w, view_h),
-                        th.color,
-                        (motion_t * 26.0) as u32,
-                    );
-                }
-            }
+            draw_thunder_strike(
+                world_alpha,
+                world_add,
+                [x1, y1],
+                [x2, y2],
+                [view_w, view_h],
+                th.thickness,
+                th.color,
+                ((th.t - th.warn) / th.ttl.max(0.01)).clamp(0.0, 1.0),
+                motion_t,
+            );
         }
 
         // 11b. Origin Nexus Phalanx Spears & Tier-3 Ultra Glintstone Crescent Waves
@@ -2097,133 +1736,126 @@ impl WorldRenderer {
             } else {
                 Vec2::new(1.0, 0.0)
             };
-            // Razor targeting laser rail while locking on right before launch!
+            // Targeting lane while locking on right before launch.
             if !sp.launched && sp.stage_delay <= 0.0 {
                 let lock_p = (1.0 - sp.lock_left / sp.lock_total.max(0.01)).clamp(0.0, 1.0);
                 let end = sp.pos + dir * (state.room_radius * 1.6);
                 let (ex, ey) = to_iso_cam(end, cam, view_w, view_h, shake);
-                world_add.line(
-                    sx,
-                    sy + lift,
-                    ex,
-                    ey,
-                    1.6 + lock_p * 2.2,
-                    linear_rgba_f([255, 92, 148], 0.42 + lock_p * 0.48, 2.0),
-                );
-                world_add.line(
-                    sx,
-                    sy + lift,
-                    ex,
-                    ey,
-                    1.0,
-                    linear_rgba_f([255, 235, 245], 0.5 + lock_p * 0.45, 2.3),
-                );
-                let d_r = 5.5 + (1.0 - lock_p) * 4.5;
-                let reticle = [
-                    [ex, ey + d_r],
-                    [ex + d_r, ey],
-                    [ex, ey - d_r],
-                    [ex - d_r, ey],
-                ];
-                world_add.polyline_closed(
-                    &reticle,
-                    1.6,
-                    linear_rgba_f([255, 165, 200], 0.55 + lock_p * 0.4, 2.1),
+                draw_aim_lane(
+                    world_alpha,
+                    [sx, sy + lift],
+                    [ex, ey],
+                    12.0,
+                    [255, 92, 148],
+                    lock_p,
+                    sp.lock_left,
+                    motion_t,
+                    rm,
                 );
             }
             let tail = sp.pos - dir * if sp.launched { 34.0 } else { 20.0 };
-            let tip = sp.pos + dir * 18.0;
-            let guard = sp.pos + dir * 6.0;
-            let perp = dir.perp();
             let (tx, ty) = to_iso_cam(tail, cam, view_w, view_h, shake);
-            let (hx, hy) = to_iso_cam(tip, cam, view_w, view_h, shake);
-            let (glx, gly) = to_iso_cam(guard + perp * 7.5, cam, view_w, view_h, shake);
-            let (grx, gry) = to_iso_cam(guard - perp * 7.5, cam, view_w, view_h, shake);
-            let (blx, bly) = to_iso_cam(guard + perp * 4.5, cam, view_w, view_h, shake);
-            let (brx, bry) = to_iso_cam(guard - perp * 4.5, cam, view_w, view_h, shake);
-            let body_col = if sp.embed_as_stake {
-                [255, 132, 72]
-            } else {
-                [255, 78, 138]
-            };
-            world_add.line(
-                tx,
-                ty + lift,
-                hx,
-                hy + lift,
-                if sp.launched { 6.2 } else { 4.8 },
-                linear_rgba_f(body_col, 0.88, 2.1),
-            );
-            world_add.line(
-                glx,
-                gly + lift,
-                grx,
-                gry + lift,
-                2.4,
-                linear_rgba_f(body_col, 0.88, 2.2),
-            );
-            let head = [[hx, hy + lift], [blx, bly + lift], [brx, bry + lift]];
-            world_add.polyline_closed(&head, 1.9, linear_rgba_f([255, 245, 230], 0.96, 2.5));
-            world_add.line(
-                tx,
-                ty + lift,
-                hx,
-                hy + lift,
-                2.2,
-                linear_rgba_f([255, 245, 230], 0.96, 2.6),
-            );
-            world_add.circle(
-                hx,
-                hy + lift,
-                3.6,
-                linear_rgba_f([255, 255, 240], 0.96, 2.5),
+            let (hx, hy) = to_iso_cam(sp.pos + dir * 18.0, cam, view_w, view_h, shake);
+            draw_crystal_spear(
+                world_alpha,
+                world_add,
+                [tx, ty + lift],
+                [hx, hy + lift],
+                6.5,
+                if sp.embed_as_stake {
+                    [255, 132, 72]
+                } else {
+                    [255, 72, 130]
+                },
+                motion_t,
+                hash_u32(sp.id as u32),
             );
         }
 
         for wave in &state.ultra_waves {
-            let (wx, wy) = to_iso_cam(wave.pos, cam, view_w, view_h, shake);
             let frac = (wave.ttl / wave.max_ttl.max(0.01)).clamp(0.0, 1.0);
-            let aim_ang = wave.dir.y.atan2(wave.dir.x);
-            let half_arc = 1.05_f32;
-            let arc_start = aim_ang - half_arc + FRAC_PI_4;
-            let arc_span = half_arc * 2.0;
-            let rx = wave.half_width * SQRT_2 * ISO_SCALE_X;
-            let aspect = ISO_SCALE_Y / ISO_SCALE_X;
-            world_add.arc_aspect(
-                wx,
-                wy + 6.0,
-                rx,
-                16.0 * frac.max(0.45),
-                arc_start,
-                arc_span,
-                aspect,
-                linear_rgba_f(ULTRA_BEAM_COLOR, 0.55 * frac, 2.2),
-            );
-            world_add.arc_aspect(
-                wx,
-                wy + 6.0,
-                rx * 1.04,
-                7.2 * frac.max(0.5),
-                arc_start,
-                arc_span,
-                aspect,
-                linear_rgba_f([130, 248, 255], 0.92 * frac, 2.6),
-            );
-            world_add.arc_aspect(
-                wx,
-                wy + 6.0,
-                rx * 1.07,
-                2.8,
-                arc_start,
-                arc_span,
-                aspect,
-                linear_rgba_f([255, 252, 232], 0.96 * frac, 3.0),
-            );
+            // Unfurls in its first moments and thins out at the end.
+            let open = ((1.0 - frac) * 7.0 + 0.35).min(1.0);
+            let fade = (frac * 3.0).min(1.0);
+            let perp = Vec2::new(-wave.dir.y, wave.dir.x);
+            // The crescent straddles the segment that deals the damage.
+            let point = |u: f32, back: f32| {
+                let at = wave.pos
+                    + perp * (u * wave.half_width * open)
+                    + wave.dir * (44.0 * (1.0 - u * u) - 18.0 - back);
+                let (x, y) = to_iso_cam(at, cam, view_w, view_h, shake);
+                [x, y + 6.0]
+            };
+            let cyan = |a: f32| linear_rgba_f([70, 200, 255], a * fade, 1.0);
+            let mid = point(0.0, 10.0);
+            let span = wave.half_width * SQRT_2 * ISO_SCALE_X;
+            world_add.ellipse_glow(mid[0], mid[1], span * 1.1, span * 0.75, 1.7, cyan(0.13));
+            // Wake: ragged streaks torn off behind the blade, long and short.
+            for i in 0..8 {
+                let u = -0.90 + i as f32 * 0.255;
+                let seed = hash_u32(i as u32 + 71);
+                let flow = (motion_t * 2.6 + seed * 3.0).fract();
+                let start = 16.0 + 46.0 * flow;
+                let reach = start + (30.0 + 120.0 * hash_u32(i as u32 * 13 + 3)) * open;
+                world_add.comet(
+                    point(u, start),
+                    point(u * 1.08, reach),
+                    3.0 + 4.5 * hash_u32(i as u32 + 9),
+                    CometStyle::Spark,
+                    motion_t,
+                    seed,
+                    cyan(0.75 * (1.0 - flow * 0.7)),
+                );
+            }
+            // Blade: overlapping plasma strokes from the apex out to both tips, a gold edge
+            // over a cyan body.
+            for side in [-1.0_f32, 1.0] {
+                for (from, to, r) in [(0.0, 0.62, 13.0), (0.30, 0.86, 10.0), (0.56, 1.12, 7.0)] {
+                    let seed = hash_u32((r as u32) * 3 + (side > 0.0) as u32);
+                    world_alpha.comet(
+                        point(side * from, 12.0),
+                        point(side * to, 8.0),
+                        r * 1.15,
+                        CometStyle::Plasma,
+                        motion_t,
+                        seed,
+                        linear_rgba_f([60, 170, 255], fade * 0.85, 1.0),
+                    );
+                }
+            }
+            // The cutting edge: an unbroken gold blade that thins to the tips.
+            const EDGE: usize = 14;
+            for (back, width, col) in [(0.0, 9.0, [255, 190, 70]), (-2.0, 3.6, [255, 244, 205])] {
+                for i in 0..EDGE {
+                    let u = |i: usize| i as f32 / EDGE as f32 * 2.2 - 1.1;
+                    let mid = (u(i) + u(i + 1)) * 0.5;
+                    let (a, b) = (point(u(i), back), point(u(i + 1), back));
+                    let taper = (1.0 - mid * mid * 0.8).max(0.12);
+                    world_alpha.line(a[0], a[1], b[0], b[1], width * taper, linear_rgba_f(col, fade, 1.15));
+                }
+            }
+            // Live arcs crackle along the leading edge.
+            for (i, (from, to)) in [(-1.0, -0.3), (-0.4, 0.4), (0.3, 1.0)].into_iter().enumerate() {
+                world_add.lightning(
+                    point(from, -13.0),
+                    point(to, -13.0),
+                    1.3,
+                    0.0,
+                    motion_t,
+                    i as f32 * 0.31,
+                    cyan(1.0),
+                );
+            }
+            if !rm {
+                for u in [-1.0_f32, 1.0] {
+                    world_add.star_flash(point(u, 0.0), 24.0, 0.3, motion_t * 4.0 * u, 0.2, linear_rgba_f(ULTRA_BEAM_COLOR, fade, 1.0));
+                }
+            }
         }
 
         // 12. Particles, Motes, Dash Afterimages
         self.particles
-            .draw_world(world_add, state.time, cam, view_w, view_h, shake);
+            .draw_world(world_alpha, world_add, state.time, cam, view_w, view_h, shake);
 
         // 13. Damage Popups (on crisp non-bloomed overlay pass!)
         self.particles
@@ -2279,18 +1911,41 @@ impl WorldRenderer {
             0.0
         };
 
+        let mut shocks = [[0.0f32; 4]; 4];
+        for (slot, s) in self
+            .particles
+            .shocks
+            .iter()
+            .filter(|s| s.age < s.ttl)
+            .take(shocks.len())
+            .enumerate()
+        {
+            shocks[slot] = if rm {
+                [0.0; 4]
+            } else {
+                screen_shock_uniform(s, cam, view_w, view_h, shake)
+            };
+        }
+
         WorldPostState {
             combat_intensity,
             low_hp_danger: danger,
             boss_active: if boss_alive { 1.0 } else { 0.0 },
+            focus: state.focus.strength(state.time),
+            shocks,
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
 pub struct WorldPostState {
     pub combat_intensity: f32,
     pub low_hp_danger: f32,
     pub boss_active: f32,
+    /// Perfect-dodge Focus strength, 0..1.
+    pub focus: f32,
+    /// Screen-space shockwaves: center uv (y down), radius in px, strength 0..1.
+    pub shocks: [[f32; 4]; 4],
 }
 
 impl PlayerVisualState {
@@ -2314,6 +1969,914 @@ fn hash_u32(mut x: u32) -> f32 {
     (x & 0xFFFF) as f32 / 65535.0
 }
 
+/// Seconds before an attack lands during which its warning flashes.
+const WARN_FLASH_SECONDS: f32 = 0.12;
+const TELEGRAPH_RED: [u8; 3] = [255, 92, 48];
+const SNIPER_LOCK_RED: [u8; 3] = [255, 44, 60];
+
+/// Danger colour of a telegraph. Colorblind mode keeps the colour the sim chose.
+fn telegraph_color(own: [u8; 3], colorblind: bool) -> [u8; 3] {
+    if colorblind {
+        own
+    } else {
+        TELEGRAPH_RED
+    }
+}
+
+/// True for the lit half of the last-moment flash; steady when motion is reduced.
+fn warn_flash(time_left: f32, clock: f32, reduce_motion: bool) -> bool {
+    time_left <= WARN_FLASH_SECONDS && (reduce_motion || (clock * 40.0).sin() > -0.2)
+}
+
+/// Aim lane for a shot that cannot hurt yet: soft edges, a fill that grows from the shooter to
+/// the target and chevrons sliding the way the shot will go. No bloom, so it never reads as a
+/// beam.
+#[allow(clippy::too_many_arguments)]
+fn draw_aim_lane(
+    batch: &mut SdfBatch,
+    a: [f32; 2],
+    b: [f32; 2],
+    width: f32,
+    color: [u8; 3],
+    progress: f32,
+    time_left: f32,
+    clock: f32,
+    reduce_motion: bool,
+) {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.hypot(dy);
+    if len < 1e-3 {
+        return;
+    }
+    let hot = warn_flash(time_left, clock, reduce_motion);
+    let half = width.max(12.0) * 0.5;
+    let d = [dx / len, dy / len];
+    let at = |s: f32, lat: f32| [a[0] + d[0] * s - d[1] * lat, a[1] + d[1] * s + d[0] * lat];
+    let mut band = |reach: f32, side: f32, alpha: f32| {
+        batch.quad(
+            at(0.0, side),
+            at(reach, side),
+            at(reach, -side),
+            at(0.0, -side),
+            linear_rgba_f(color, alpha, 1.0),
+        );
+    };
+    let reach = len * progress.clamp(0.0, 1.0);
+    // Linear blending reads much stronger than the raw alpha, so these stay low. Two nested
+    // bands give the lane a soft cross section.
+    band(len, half, if hot { 0.06 } else { 0.012 });
+    band(len, half * 0.5, if hot { 0.07 } else { 0.014 });
+    band(reach, half, if hot { 0.14 } else { 0.032 });
+    band(reach, half * 0.5, if hot { 0.12 } else { 0.028 });
+    let mut stroke = |p: [f32; 2], q: [f32; 2], w: f32, alpha: f32| {
+        batch.line(p[0], p[1], q[0], q[1], w, linear_rgba_f(color, alpha, 1.0));
+    };
+    for side in [-half, half] {
+        stroke(at(0.0, side), at(len, side), 1.2, if hot { 0.7 } else { 0.16 });
+    }
+    stroke(a, b, 1.6, if hot { 1.0 } else { 0.40 });
+    const GAP: f32 = 68.0;
+    let slide = (clock * 90.0).rem_euclid(GAP);
+    let wing = (half * 0.72).min(11.0);
+    for i in 0..((len / GAP).ceil() as usize).min(28) {
+        let s = slide + i as f32 * GAP;
+        if s > len {
+            break;
+        }
+        let alpha = if hot {
+            0.95
+        } else if s <= reach {
+            0.72
+        } else {
+            0.34
+        };
+        for lat in [-wing, wing] {
+            stroke(at(s - 8.0, lat), at(s, 0.0), 2.2, alpha);
+        }
+    }
+}
+
+/// A beam that deals damage right now: flowing energy as wide as the hit area, with a burst
+/// where it ends.
+#[allow(clippy::too_many_arguments)]
+fn draw_live_beam(
+    alpha_batch: &mut SdfBatch,
+    add_batch: &mut SdfBatch,
+    a: [f32; 2],
+    b: [f32; 2],
+    thickness: f32,
+    color: [u8; 3],
+    fade: f32,
+    time: f32,
+) {
+    let seed = hash_u32(a[0].to_bits() ^ b[1].to_bits().rotate_left(7));
+    let col = linear_rgba_f(color, 1.0, 1.1);
+    alpha_batch.energy_beam(a, b, thickness * 0.5, fade, time, seed, col);
+    let burst = linear_rgba_f(color, fade, 1.2);
+    if time == 0.0 {
+        add_batch.glow(b[0], b[1], thickness * 1.5, 1.8, burst);
+    } else {
+        add_batch.star_flash(b, thickness * 2.6 + 8.0, 0.15, time * 2.5, 0.2, burst);
+    }
+}
+
+/// Vertical squash of a circle lying on the ground.
+const GROUND_SQUASH: f32 = ISO_SCALE_Y / ISO_SCALE_X;
+/// Seconds the burn mark of an eruption stays after its damage ends.
+const SCAR_SECONDS: f32 = 1.8;
+/// Life of an eruption's damage window, used to age the scar it leaves.
+const ERUPTION_SECONDS: f32 = 0.4;
+const SMOKE_DARK: [u8; 3] = [92, 78, 76];
+const STEEL_DARK: [u8; 3] = [30, 30, 40];
+const STEEL: [u8; 3] = [92, 96, 116];
+
+/// Screen-space horizontal radius of a world-space circle on the ground.
+fn ground_px(radius: f32) -> f32 {
+    radius * SQRT_2 * ISO_SCALE_X
+}
+
+/// Stable material seed of an effect that stays where it was born.
+fn seed_at(p: Vec2) -> f32 {
+    hash_u32(p.x.to_bits() ^ p.y.to_bits().rotate_left(13))
+}
+
+/// Screen point on a ground ellipse.
+fn on_ground([x, y]: [f32; 2], rx: f32, angle: f32) -> [f32; 2] {
+    let (s, c) = angle.sin_cos();
+    [x + c * rx, y + s * rx * GROUND_SQUASH]
+}
+
+/// Filled ground wedge between two screen angles, built as a fan so nothing outside it is tinted
+/// (`SdfBatch::sector` half-covers the rest of its disc). Few, long slices keep seams unseen.
+fn ground_wedge(batch: &mut SdfBatch, at: [f32; 2], radius: f32, from: f32, sweep: f32, color: [f32; 4]) {
+    let slices = (sweep.abs() / 1.6).ceil().max(1.0) as usize;
+    for i in 0..slices {
+        let a = from + sweep * i as f32 / slices as f32;
+        let step = sweep / slices as f32;
+        // The middle point bulges the slice out to the arc.
+        let mid = on_ground(at, radius, a + step * 0.5);
+        batch.triangle(at, on_ground(at, radius, a), mid, color);
+        batch.triangle(at, mid, on_ground(at, radius, a + step), color);
+    }
+}
+
+/// A ground blow that is hurting now: flash, rolling front at the real radius, then fire or
+/// void energy with dust at the rim.
+#[allow(clippy::too_many_arguments)]
+fn draw_eruption(
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    at: [f32; 2],
+    rx: f32,
+    u: f32,
+    seed: f32,
+    tint: [u8; 3],
+    womb: bool,
+    t: f32,
+    reduce_motion: bool,
+) {
+    let left = 1.0 - u;
+    let ease = 1.0 - left * left * left;
+    let [x, y] = at;
+    // The whole damage area stays tinted for as long as it hurts.
+    alpha.danger_zone(at, rx / 0.965, 0.0, 0.35 * left, t, linear_rgba_f(tint, 0.85, 1.0));
+    alpha.scorch(at, rx * 1.08, 0.0, 1.0, seed, linear_rgba_f(tint, 0.9, 1.0));
+    let puffs = ((rx / 12.0) as usize).clamp(6, 10);
+    for i in 0..puffs {
+        let h = hash_u32(i as u32 * 977 + (seed * 9973.0) as u32);
+        let a = (i as f32 + h * 0.6) * (TAU / puffs as f32);
+        let p = on_ground(at, rx * (0.55 + 0.42 * ease), a);
+        alpha.smoke(
+            [p[0], p[1] + 4.0 + 10.0 * u],
+            (rx * 0.17).clamp(9.0, 30.0) * (0.7 + 0.6 * h),
+            0.14 + 0.42 * u,
+            h,
+            linear_rgba_f(if womb { [82, 60, 104] } else { SMOKE_DARK }, 0.85, 1.0),
+        );
+    }
+    if womb {
+        alpha.vortex(at, rx * 0.82, 3.2, t, linear_rgba_f(tint, 0.62 * (0.4 + 0.6 * left), 0.9));
+        add.light_pillar([x, y], rx * 0.28, rx * 1.25, t, seed, linear_rgba_f(tint, left.sqrt(), 1.2));
+    } else {
+        let flames = ((rx / 14.0) as usize).clamp(5, 8);
+        for i in 0..flames {
+            let h = hash_u32(i as u32 * 131 + (seed * 7919.0) as u32);
+            let a = (i as f32 + 0.5 * h) * (TAU / flames as f32) + 0.4;
+            let p = on_ground(at, rx * (0.32 + 0.48 * h), a);
+            alpha.flame(
+                p,
+                rx * 0.12,
+                rx * (0.36 + 0.3 * h) * (0.45 + 0.55 * left),
+                (0.45 + left).min(1.0),
+                t,
+                h,
+                linear_rgba_f(tint, 0.95, 1.05),
+            );
+        }
+        alpha.fireball(
+            [x, y + rx * 0.10],
+            rx * 0.52,
+            0.08 + 0.8 * u,
+            seed,
+            linear_rgba_f(tint, 0.95, 1.05),
+        );
+    }
+    add.blast_ring(
+        at,
+        rx * (0.45 + 0.55 * ease),
+        0.25 + 0.6 * u,
+        0.045,
+        seed,
+        linear_rgba_f(mix_rgb(tint, [255, 210, 140], 0.2), 0.8, 1.0),
+    );
+    add.blast_ring(at, rx, 0.45 + 0.4 * u, 0.014, seed + 0.37, linear_rgba_f(tint, 0.85, 1.0));
+    if !reduce_motion && u < 0.45 {
+        add.star_flash(
+            [x, y + rx * 0.12],
+            rx * 0.5,
+            u / 0.45,
+            seed * TAU,
+            0.6,
+            linear_rgba_f(tint, 0.55, 1.0),
+        );
+    }
+}
+
+/// The mine: a squat steel disc with four prongs and a core that beats faster once armed.
+fn draw_mine(
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    at: [f32; 2],
+    rx: f32,
+    armed: bool,
+    t: f32,
+) {
+    let [x, y] = at;
+    let col = if armed { [255, 62, 78] } else { [255, 151, 78] };
+    let beat = 0.5 + 0.5 * (t * if armed { 11.0 } else { 5.0 }).sin();
+    if armed {
+        // A slow sonar sweep keeps the trigger area readable without a solid disc.
+        alpha.danger_zone(at, rx / 0.965, (t * 0.9).fract(), 0.0, t, linear_rgba_f(col, 0.72, 1.0));
+    }
+    let k = (rx * 0.48).clamp(10.0, 19.0);
+    alpha.ellipse_glow(x, y - 3.0, k * 1.7, k * 0.9, 1.6, linear_rgba_f([0, 0, 0], 0.7, 1.0));
+    for i in 0..4 {
+        let a = i as f32 * FRAC_PI_2 + FRAC_PI_4;
+        let foot = on_ground([x, y - 1.0], k * 1.55, a);
+        alpha.line(x, y + 1.0, foot[0], foot[1], 3.6, linear_rgba_f(STEEL_DARK, 1.0, 1.0));
+        add.circle(foot[0], foot[1], 1.7, linear_rgba_f(col, 0.55 + 0.4 * beat, 1.2));
+    }
+    alpha.ellipse(x, y, k * 1.12, k * 0.74, 0.0, linear_rgba_f(STEEL_DARK, 1.0, 1.0));
+    alpha.ellipse(x, y + 3.0, k, k * 0.64, 0.0, linear_rgba_f(STEEL, 1.0, 1.0));
+    alpha.ellipse(x - k * 0.22, y + 4.6, k * 0.55, k * 0.3, 0.0, linear_rgba_f([150, 156, 178], 0.9, 1.0));
+    alpha.ellipse(x, y + 4.0, k * 0.46, k * 0.32, 0.0, linear_rgba_f(STEEL_DARK, 1.0, 1.0));
+    alpha.ellipse(x, y + 4.6, k * 0.32, k * 0.23, 0.0, linear_rgba_f(col, 1.0, 1.25));
+    add.glow(x, y + 5.0, k * (1.1 + 0.7 * beat), 1.8, linear_rgba_f(col, 0.3 + 0.45 * beat, 1.2));
+    add.circle(x, y + 5.0, 1.8 + beat, linear_rgba_f([255, 232, 214], 0.95, 1.2));
+}
+
+/// Forged blades bursting out of a hub; they rise while the trap arms.
+fn draw_spike(
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    at: [f32; 2],
+    rx: f32,
+    rise: f32,
+    armed: bool,
+    t: f32,
+) {
+    let [x, y] = at;
+    let heat = [255, 128, 44];
+    let beat = 0.5 + 0.5 * (t * 7.0).sin();
+    if armed {
+        alpha.scorch(at, rx * 1.1, 0.2, 0.9, 0.31, linear_rgba_f(heat, 0.9, 1.0));
+        alpha.danger_zone(at, rx / 0.965, 0.0, 0.0, t, linear_rgba_f(heat, 0.75, 1.0));
+    }
+    let k = rx * 0.30;
+    alpha.ellipse(x, y, k * 1.3, k * 0.82, 0.0, linear_rgba_f(STEEL_DARK, 1.0, 1.0));
+    // Back blades first so the front ones overlap them.
+    for i in [1, 2, 0, 3, 4] {
+        let (dir, len, up) = if i == 4 {
+            (0.0, 0.0, rx * 1.15 * rise)
+        } else {
+            let a = i as f32 * FRAC_PI_2 + FRAC_PI_4;
+            (a, rx * 0.9 * rise, rx * 0.45 * rise)
+        };
+        let base = if i == 4 { [x, y] } else { on_ground(at, k * 0.5, dir) };
+        let end = on_ground(at, len, dir);
+        let tip = [end[0], end[1] + up];
+        let (dx, dy) = (tip[0] - base[0], tip[1] - base[1]);
+        let d = dx.hypot(dy).max(1.0);
+        let n = [-dy / d * k * 0.55, dx / d * k * 0.55];
+        let left = [base[0] + n[0], base[1] + n[1]];
+        let right = [base[0] - n[0], base[1] - n[1]];
+        alpha.triangle(left, tip, base, linear_rgba_f(STEEL, 1.0, 1.0));
+        alpha.triangle(base, tip, right, linear_rgba_f(STEEL_DARK, 1.0, 1.0));
+        add.line(
+            base[0] + dx * 0.45,
+            base[1] + dy * 0.45,
+            tip[0],
+            tip[1],
+            2.0,
+            linear_rgba_f(heat, if armed { 0.95 } else { 0.6 }, 1.2),
+        );
+        add.glow(tip[0], tip[1], 6.0, 1.8, linear_rgba_f(heat, 0.7, 1.2));
+    }
+    add.glow(x, y + 3.0, k * (1.8 + 0.6 * beat), 1.8, linear_rgba_f(heat, 0.55, 1.2));
+}
+
+/// A lance of crimson crystal driven into the floor.
+#[allow(clippy::too_many_arguments)]
+fn draw_stake(
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    at: [f32; 2],
+    rise: f32,
+    seed: f32,
+    t: f32,
+) {
+    let [x, y] = at;
+    let col = [255, 72, 128];
+    let h = 20.0 + 18.0 * rise;
+    add.light_pillar([x, y], 13.0, h * 2.4, t, seed, linear_rgba_f(col, 0.45 + 0.45 * rise, 1.15));
+    alpha.ellipse(x, y, 11.0, 6.0, 0.0, linear_rgba_f([22, 6, 14], 0.9, 1.0));
+    let top = [x, y + h];
+    let waist = y + h * 0.62;
+    alpha.quad(top, [x - 7.0, waist], [x - 2.5, y], [x, waist], linear_rgba_f([214, 44, 100], 1.0, 1.1));
+    alpha.quad(top, [x, waist], [x - 2.5, y], [x + 1.0, y], linear_rgba_f([160, 26, 74], 1.0, 1.0));
+    alpha.quad(top, [x + 7.0, waist], [x + 2.5, y], [x + 1.0, y], linear_rgba_f([92, 12, 46], 1.0, 1.0));
+    add.line(x - 1.0, y + h * 0.2, x, y + h, 1.6, linear_rgba_f([255, 205, 225], 0.95, 1.25));
+    add.glow(x, y + h, 11.0, 1.8, linear_rgba_f(col, 0.75, 1.25));
+}
+
+/// A swollen spore pod that glows from inside as it ripens.
+fn draw_spore(
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    at: [f32; 2],
+    ripe: f32,
+    seed: f32,
+    t: f32,
+) {
+    let [x, y] = at;
+    let col = [190, 235, 80];
+    let beat = 0.5 + 0.5 * (t * (5.0 + 9.0 * ripe)).sin();
+    let k = 9.0 + 4.0 * ripe + beat;
+    alpha.smoke([x, y + 8.0], 26.0, 0.25 + 0.2 * beat, seed, linear_rgba_f([96, 130, 50], 0.55, 1.0));
+    for (dx, dy, s) in [(-0.8, 0.0, 0.72), (0.85, -0.1, 0.65), (0.0, 0.45, 1.0)] {
+        let (cx, cy) = (x + dx * k, y + dy * k + 2.0);
+        alpha.circle(cx, cy, k * s + 1.4, linear_rgba_f([20, 30, 12], 1.0, 1.0));
+        alpha.circle(cx, cy, k * s, linear_rgba_f([74, 108, 40], 1.0, 1.0));
+        alpha.circle(cx - k * s * 0.3, cy + k * s * 0.32, k * s * 0.34, linear_rgba_f([150, 190, 90], 0.9, 1.0));
+        add.glow(cx, cy - 1.0, k * s * 1.1, 1.7, linear_rgba_f(col, 0.25 + 0.55 * ripe * beat, 1.2));
+    }
+}
+
+/// The body of a placed trap, shown both while it arms and once it is live.
+#[allow(clippy::too_many_arguments)]
+fn draw_trap_device(
+    kind: &str,
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    at: [f32; 2],
+    rx: f32,
+    prog: f32,
+    armed: bool,
+    seed: f32,
+    t: f32,
+) {
+    match kind {
+        "mine" => draw_mine(alpha, add, at, rx, armed, t),
+        "spike" => draw_spike(alpha, add, at, rx, 0.35 + 0.65 * prog * prog, armed, t),
+        "nexus_stake" => draw_stake(alpha, add, at, prog, seed, t),
+        "spore_pod" => draw_spore(alpha, add, at, prog, seed, t),
+        _ => {}
+    }
+}
+
+/// Burning ground left by chargers. Every mark and scorch goes down before any flame, so
+/// neighbouring pieces run together into one road of fire.
+fn draw_fire_road(
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    pieces: &[([f32; 2], f32, f32, f32)],
+    t: f32,
+) {
+    for &(at, rx, fade, seed) in pieces {
+        alpha.scorch(at, rx * 1.4, 0.15, 1.0, seed, linear_rgba_f([255, 110, 30], fade, 1.0));
+    }
+    for &(at, rx, fade, seed) in pieces {
+        alpha.molten_pool(at, rx / 0.9, 1.0, t, seed, linear_rgba_f([190, 66, 22], 0.55 * fade, 1.0));
+        add.ellipse_glow(at[0], at[1] + 6.0, rx * 1.6, rx * 1.1, 1.8, linear_rgba_f([255, 120, 30], 0.16 * fade, 1.0));
+    }
+    let tongues: &[(f32, f32, f32)] = if pieces.len() > 14 {
+        &[(0.0, -0.1, 1.15)]
+    } else {
+        &[(-0.6, 0.18, 0.85), (0.55, 0.05, 1.0), (-0.02, -0.28, 0.9)]
+    };
+    for &([x, y], rx, fade, seed) in pieces {
+        for (i, &(dx, dy, s)) in tongues.iter().enumerate() {
+            let h = (seed + i as f32 * 0.37).fract();
+            alpha.flame(
+                [x + dx * rx, y + dy * rx * GROUND_SQUASH - 2.0],
+                rx * 0.74 * s,
+                rx * (1.35 + 0.8 * h) * s * (0.4 + 0.6 * fade),
+                fade,
+                t,
+                h,
+                linear_rgba_f([255, 126, 34], 0.95, 1.05),
+            );
+        }
+    }
+}
+
+/// A ground shockwave: a heavy wall of light and dust whose bright line is the hit radius.
+fn draw_shock_ring(
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    at: [f32; 2],
+    radius: f32,
+    band: f32,
+    life: f32,
+    spent: f32,
+    color: [u8; 3],
+) {
+    let (rx, band) = (ground_px(radius), ground_px(band) * 0.5);
+    let strength = (0.45 + 0.55 * life.sqrt()) * spent;
+    let seed = hash_u32(color[0] as u32 + color[1] as u32 * 251);
+    // Scorched wake behind the front
+    for k in 1..=2 {
+        let back = (rx - k as f32 * band * 1.1).max(1.0);
+        alpha.ring(at[0], at[1], back, back * GROUND_SQUASH, band * 1.3, linear_rgba_f([20, 12, 12], 0.22 * strength / k as f32, 1.0));
+    }
+    let puffs = ((rx / 20.0) as usize).clamp(9, 22);
+    let dust = mix_rgb(color, [118, 94, 82], 0.66);
+    for i in 0..puffs {
+        let h = hash_u32(i as u32 * 7411 + 17);
+        let a = (i as f32 + h * 0.5) * (TAU / puffs as f32);
+        let p = on_ground(at, (rx - band * (0.5 + h)).max(1.0), a);
+        alpha.smoke(
+            [p[0], p[1] + 5.0 + 6.0 * h],
+            (10.0 + 13.0 * h) * (0.6 + 0.4 * strength),
+            0.24 + 0.34 * (1.0 - life),
+            h,
+            linear_rgba_f(dust, 0.8 * spent, 1.0),
+        );
+    }
+    let quad = rx / 0.9;
+    // Wide rings cover a lot of floor, so their glow eases off as they grow.
+    let glow = 1.0 - 0.4 * ((rx - 200.0) / 400.0).clamp(0.0, 1.0);
+    add.blast_ring(
+        at,
+        rx,
+        0.05 + 0.3 * (1.0 - life),
+        (band * 0.75 / quad).clamp(0.018, 0.11),
+        seed,
+        linear_rgba_f(color, 0.75 * strength * glow, 1.0),
+    );
+    alpha.ring(
+        at[0],
+        at[1],
+        rx,
+        rx * GROUND_SQUASH,
+        3.0,
+        linear_rgba_f(mix_rgb(color, [255, 232, 196], 0.55), 0.95 * spent, 1.2),
+    );
+}
+
+/// The Ocular Abyss's cage: a rune circle that closes in, then a wall of light and arcs.
+fn draw_cage(
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    at: [f32; 2],
+    rx: f32,
+    warning: Option<f32>,
+    t: f32,
+) {
+    let violet = [142, 104, 255];
+    let cyan = [130, 232, 255];
+    let posts = 16;
+    if let Some(prog) = warning {
+        let r = rx * (1.22 - 0.22 * prog);
+        add.sigil(at, r / 0.94, prog, false, t, linear_rgba_f(violet, 0.35 + 0.5 * prog, 1.1));
+        for i in 0..posts {
+            let p = on_ground(at, r, i as f32 * (TAU / posts as f32) + t * 0.65);
+            add.light_pillar(p, 7.0, 16.0 + 40.0 * prog, t, i as f32 * 0.137, linear_rgba_f(violet, 0.4 + 0.5 * prog, 1.1));
+        }
+        return;
+    }
+    alpha.sigil(at, rx / 0.94, 1.0, false, t, linear_rgba_f([104, 70, 214], 0.45, 1.0));
+    let mut prev = on_ground(at, rx, 0.0);
+    let segments = posts * 2;
+    for i in 1..=segments {
+        let p = on_ground(at, rx, i as f32 * (TAU / segments as f32));
+        let seed = hash_u32(i as u32 * 313);
+        // The rear of the wall is dimmer than the front.
+        let near = if p[1] < at[1] { 1.0 } else { 0.65 };
+        add.energy_beam([prev[0], prev[1] + 4.0], [p[0], p[1] + 4.0], 3.2, 0.42 * near, t, seed, linear_rgba_f(violet, 1.0, 1.0));
+        if i % 2 == 0 {
+            add.lightning([prev[0], prev[1] + 27.0], [p[0], p[1] + 27.0], 1.3, 0.0, t, seed, linear_rgba_f(cyan, 0.8 * near, 1.1));
+            add.light_pillar(p, 8.0, 56.0, t, seed, linear_rgba_f(cyan, 0.75 * near, 1.0));
+            add.glow(p[0], p[1] + 3.0, 7.0, 1.8, linear_rgba_f(cyan, 0.6 * near, 1.0));
+        }
+        prev = p;
+    }
+}
+
+/// Eclipse Archon's Totality: a black hole, darkness everywhere except the lit safe wedge.
+#[allow(clippy::too_many_arguments)]
+fn draw_gravity_field(
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    gf: &GravityField,
+    room_radius: f32,
+    project: impl Fn(Vec2) -> (f32, f32),
+    t: f32,
+    reduce_motion: bool,
+) {
+    let (gx, gy) = project(gf.center);
+    let outer = ground_px(room_radius * 1.45);
+    let live = gf.warn_left <= 0.0;
+    let warn = (1.0 - gf.warn_left / gf.warn_total.max(0.01)).clamp(0.0, 1.0);
+    let power = if live { 1.0 } else { 0.35 + 0.65 * warn };
+    let half = gf.safe_half_arc_rad;
+    // Screen sectors are turned 45 degrees from world angles.
+    let edge = gf.safe_angle_rad + half + FRAC_PI_4;
+    // Far past the screen, so only the straight edges of the wedge are ever seen.
+    ground_wedge(alpha, [gx, gy], outer * 1.4, edge, TAU - half * 2.0, linear_rgba_f([6, 0, 18], 0.68 * power, 1.0));
+    let teal = [96, 255, 214];
+    // Arcs of calm light drift inwards along the safe wedge.
+    for i in 0..5 {
+        let phase = if reduce_motion { 0.5 } else { (t * 0.55).fract() };
+        let reach = 90.0 + (i as f32 + 1.0 - phase) * room_radius * 0.2;
+        add.arc_aspect(gx, gy, ground_px(reach), 3.0, edge - half * 1.7, half * 1.4, GROUND_SQUASH, linear_rgba_f(teal, 0.5 * power, 1.1));
+    }
+    let along = |angle: f32, r: f32| {
+        let (x, y) = project(gf.center + Vec2::new(angle.cos(), angle.sin()) * r);
+        [x, y]
+    };
+    for i in 0..3 {
+        let p = along(gf.safe_angle_rad, room_radius * (0.3 + 0.2 * i as f32));
+        add.light_pillar(p, 20.0, 74.0, t, 0.21 * i as f32, linear_rgba_f(teal, 0.8 * power, 1.15));
+    }
+    for (i, sign) in [-1.0_f32, 1.0].into_iter().enumerate() {
+        let a = gf.safe_angle_rad + sign * half;
+        add.energy_beam(
+            along(a, 28.0),
+            along(a, room_radius * 1.4),
+            3.6,
+            0.85 * power,
+            t,
+            0.3 + 0.4 * i as f32,
+            linear_rgba_f(teal, 0.85, 1.0),
+        );
+    }
+    alpha.black_hole([gx, gy], ground_px(112.0), 1.7, t, linear_rgba_f([166, 92, 255], 0.55 + 0.45 * power, 1.1));
+    // Matter being pulled in
+    for i in 0..14 {
+        let angle = i as f32 * (TAU / 14.0) + t * 0.4;
+        // The wedge stays clean so it reads as the way out.
+        let off = (angle - gf.safe_angle_rad + PI).rem_euclid(TAU) - PI;
+        if off.abs() < half {
+            continue;
+        }
+        let phase = if reduce_motion { 0.5 } else { (t * 1.1 + i as f32 * 0.19).fract() };
+        let r = 90.0 + (1.0 - phase) * 230.0;
+        add.comet(
+            along(angle, r),
+            along(angle - 0.12, r + 55.0),
+            2.6,
+            CometStyle::Spark,
+            t,
+            i as f32 * 0.071,
+            linear_rgba_f([180, 126, 255], power * (0.35 + 0.65 * phase), 1.1),
+        );
+    }
+}
+
+/// A spinning crescent blade centred on `at`, its cutting edge facing `angle`.
+fn draw_crescent(alpha: &mut SdfBatch, add: &mut SdfBatch, at: [f32; 2], radius: f32, angle: f32) {
+    const STEPS: usize = 7;
+    let rim = |k: f32, r: f32| {
+        let (s, c) = (angle + k).sin_cos();
+        [at[0] + c * r, at[1] + s * r * 0.8]
+    };
+    let mut prev: Option<([f32; 2], [f32; 2])> = None;
+    for i in 0..=STEPS {
+        let u = i as f32 / STEPS as f32;
+        let k = (u - 0.5) * 4.2;
+        let thick = (u * PI).sin();
+        let outer = rim(k, radius);
+        let inner = rim(k * 0.86, radius * (0.92 - 0.55 * thick));
+        if let Some((o, n)) = prev {
+            alpha.quad(o, outer, inner, n, linear_rgba_f([64, 190, 132], 1.0, 1.1));
+            add.line(o[0], o[1], outer[0], outer[1], 2.2, linear_rgba_f([190, 255, 214], 0.95, 1.2));
+        }
+        prev = Some((outer, inner));
+    }
+}
+
+/// Ground warning shared by every area attack: a zone whose fill grows from the centre to the
+/// rim and blinks just before the hit. `radius` is the screen-space horizontal radius.
+#[allow(clippy::too_many_arguments)]
+fn draw_ground_warning(
+    batch: &mut SdfBatch,
+    center: [f32; 2],
+    radius: f32,
+    progress: f32,
+    color: [u8; 3],
+    time_left: f32,
+    clock: f32,
+    reduce_motion: bool,
+) {
+    let hot = warn_flash(time_left, clock, reduce_motion);
+    // The material draws its rim a little inside the quad.
+    batch.danger_zone(
+        center,
+        radius / 0.965,
+        progress,
+        if hot { 1.0 } else { 0.0 },
+        if reduce_motion { 0.0 } else { clock },
+        linear_rgba_f(color, 0.92, 1.0),
+    );
+}
+
+/// Jagged splits radiating from a slam. `project` maps the floor to the screen.
+fn draw_slam_cracks(
+    batch: &mut SdfBatch,
+    center: Vec2,
+    fade: f32,
+    project: impl Fn(Vec2) -> (f32, f32),
+) {
+    for arm in 0..7 {
+        let seed = center.x * 0.071 + center.y * 0.113 + arm as f32 * 2.3;
+        let mut angle = arm as f32 * (TAU / 7.0) + seed.sin() * 0.3;
+        let mut point = center;
+        for seg in 0..3 {
+            let next = point + Vec2::new(angle.cos(), angle.sin()) * (52.0 - seg as f32 * 9.0);
+            angle += (seed * (seg as f32 + 1.7)).sin() * 0.8;
+            let (a, b) = (project(point), project(next));
+            let width = 9.0 - seg as f32 * 2.4;
+            batch.line(a.0, a.1, b.0, b.1, width, linear_rgba_f([8, 4, 6], 0.95 * fade, 1.0));
+            batch.line(
+                a.0,
+                a.1,
+                b.0,
+                b.1,
+                width * 0.36,
+                linear_rgba_f([255, 128, 40], 0.9 * fade * fade, 1.5),
+            );
+            point = next;
+        }
+    }
+}
+
+/// The Juggernaut's meteors: embers split the floor as a fault nears, or a rock drops on it.
+fn draw_rubble(
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    [x, y]: [f32; 2],
+    screen_radius: f32,
+    radius: f32,
+    progress: f32,
+) {
+    let seed = hash_u32(x.to_bits() ^ 0x5A5A);
+    let ember = [255, 128, 40];
+    let chunk = |alpha: &mut SdfBatch, add: &mut SdfBatch, cx: f32, cy: f32, size: f32, turn: f32| {
+        // A faceted boulder: dark body, lit upper face, glowing crack.
+        let corner = |i: usize, k: f32| {
+            let h = hash_u32(i as u32 * 911 + (seed * 997.0) as u32);
+            let (s, c) = (turn + i as f32 * (TAU / 7.0)).sin_cos();
+            [cx + c * size * k * (0.8 + 0.4 * h), cy + s * size * k * (0.8 + 0.4 * h)]
+        };
+        let outline: [[f32; 2]; 7] = std::array::from_fn(|i| corner(i, 1.15));
+        let body: [[f32; 2]; 7] = std::array::from_fn(|i| corner(i, 1.0));
+        alpha.polygon(&outline, linear_rgba_f([26, 16, 14], 1.0, 1.0));
+        alpha.polygon(&body, linear_rgba_f([98, 72, 60], 1.0, 1.0));
+        let top = [cx - size * 0.15, cy + size * 0.2];
+        for i in 0..7 {
+            let (a, b) = (body[i], body[(i + 1) % 7]);
+            if a[1] + b[1] > cy * 2.0 {
+                alpha.triangle(top, a, b, linear_rgba_f([176, 134, 104], 0.9, 1.0));
+            }
+        }
+        add.line(cx - size * 0.6, cy - size * 0.35, cx + size * 0.05, cy - size * 0.1, 1.8, linear_rgba_f(ember, 0.9, 1.3));
+        add.line(cx + size * 0.05, cy - size * 0.1, cx + size * 0.55, cy - size * 0.55, 1.4, linear_rgba_f(ember, 0.8, 1.3));
+    };
+    // The wider meteors are rock shaken from above; the narrow ones burst up from below.
+    let at = [x, y];
+    if radius > FAULT_RADIUS {
+        alpha.ellipse_glow(x, y, screen_radius * (0.25 + 0.5 * progress), screen_radius * (0.25 + 0.5 * progress) * GROUND_SQUASH, 1.4, linear_rgba_f([0, 0, 0], 0.75 * progress, 1.0));
+        let height = (1.0 - progress) * 230.0 + 6.0;
+        let size = 10.0 + 9.0 * progress;
+        alpha.flame([x, y + height], size * 1.1, size * 4.2, 0.95, progress * 3.0, seed, linear_rgba_f(ember, 1.0, 1.1));
+        chunk(alpha, add, x, y + height, size, seed * TAU + progress * 2.0);
+    } else {
+        alpha.scorch(at, screen_radius, 0.0, progress, seed, linear_rgba_f(ember, 0.5 + 0.5 * progress, 1.0));
+        if progress > 0.6 {
+            let rise = (progress - 0.6) / 0.4;
+            for (i, side) in [-1.0_f32, 0.0, 1.0].into_iter().enumerate() {
+                let p = [x + side * screen_radius * 0.34, y + rise * (18.0 - 6.0 * side.abs())];
+                alpha.smoke([p[0], p[1] - 6.0], 12.0 + 8.0 * rise, 0.3, seed + side, linear_rgba_f(SMOKE_DARK, 0.9, 1.0));
+                chunk(alpha, add, p[0], p[1], 3.5 + 4.0 * rise, seed * TAU + i as f32);
+            }
+            add.ellipse_glow(x, y, screen_radius * 0.7, screen_radius * 0.7 * GROUND_SQUASH, 1.6, linear_rgba_f(ember, 0.5 * rise, 1.4));
+        }
+    }
+}
+
+/// Seconds of boss entrance: a descent, then the impact ring.
+const BOSS_ENTRY_SECONDS: f32 = 1.6;
+const BOSS_DESCENT_SECONDS: f32 = 1.1;
+const BOSS_DROP_HEIGHT: f32 = 240.0;
+
+/// How a boss's body is displaced by its current state. Purely visual.
+struct BossPose {
+    lift: f32,
+    tilt: f32,
+    shadow: f32,
+    broken: bool,
+}
+
+fn boss_pose(e: &Enemy, now: f32, reduce_motion: bool) -> BossPose {
+    let broken = e.ai.break_gauge.is_broken(now);
+    let mut pose = BossPose {
+        lift: 0.0,
+        tilt: 0.0,
+        shadow: 1.0,
+        broken,
+    };
+    if broken {
+        pose.lift = -8.0;
+        pose.tilt = 0.17;
+    } else if let Some(cast) = e.ai.signature {
+        pose.lift = 10.0 * (cast.t / 0.3).clamp(0.0, 1.0);
+    } else if e.ai.sub_state == EnemySubState::BruteLeap {
+        let u = brute_leap_progress(e);
+        let arc = 4.0 * u * (1.0 - u);
+        pose.lift = BRUTE_LEAP_HEIGHT * arc;
+        pose.shadow = 1.0 - 0.55 * arc;
+    }
+    if e.t < BOSS_DESCENT_SECONDS && !reduce_motion {
+        let u = (e.t / BOSS_DESCENT_SECONDS).clamp(0.0, 1.0);
+        pose.lift += BOSS_DROP_HEIGHT * (1.0 - u * u);
+        pose.shadow = 0.3 + 0.7 * u;
+    }
+    pose
+}
+
+/// Accent colour for a boss's ground effects.
+fn boss_accent(behavior: &str) -> [u8; 3] {
+    match behavior {
+        "boss_brute" | "boss_trapmaster" => [255, 149, 54],
+        "boss_laser" => [255, 82, 226],
+        "boss_abyss_gaze" => [65, 218, 255],
+        "boss_swarmqueen" => [255, 105, 205],
+        "boss_thunder" => [110, 218, 255],
+        "boss_womb_core" => [255, 105, 168],
+        _ => [60, 255, 204],
+    }
+}
+
+/// Cyan afterimages of the ship, copied from the small shapes it just emitted. They are
+/// inserted underneath it, fading toward the oldest.
+fn add_focus_ghosts(
+    alpha_batch: &mut SdfBatch,
+    _add_batch: &mut SdfBatch,
+    start: (usize, usize),
+    offsets: &[[f32; 2]],
+) {
+    if offsets.is_empty() {
+        return;
+    }
+    // Hull triangles only: a silhouette, without engines, shield or ground effects.
+    let body: Vec<_> = alpha_batch.instances[start.0..]
+        .iter()
+        .filter(|i| i.kind == 4 && (i.p1[0] - i.p0[0]).hypot(i.p1[1] - i.p0[1]) < 48.0)
+        .cloned()
+        .collect();
+    if body.is_empty() {
+        return;
+    }
+    let mut trail = SdfBatch::default();
+    // A soft ribbon from the ship back to the oldest ghost ties the silhouettes together.
+    let sum = body
+        .iter()
+        .fold([0.0, 0.0], |s, i| [s[0] + i.p0[0], s[1] + i.p0[1]]);
+    let ship = [sum[0] / body.len() as f32, sum[1] / body.len() as f32];
+    let oldest = [ship[0] + offsets[0][0], ship[1] + offsets[0][1]];
+    trail.comet(
+        ship,
+        oldest,
+        12.0,
+        crate::render::vfx::CometStyle::Friendly,
+        0.0,
+        0.5,
+        linear_rgba_f([80, 235, 255], 0.30, 1.0),
+    );
+    // Ghosts that would pile on one another burn into a solid block; keep them spaced.
+    let mut last = [0.0_f32, 0.0];
+    let mut spaced: Vec<[f32; 2]> = offsets
+        .iter()
+        .rev()
+        .filter(|off| {
+            let keep = (off[0] - last[0]).hypot(off[1] - last[1]) >= 22.0;
+            if keep {
+                last = **off;
+            }
+            keep
+        })
+        .copied()
+        .collect();
+    spaced.reverse();
+    for (n, off) in spaced.iter().enumerate() {
+        let at = trail.instances.len();
+        trail.instances.extend(body.iter().cloned());
+        // Hull layers stack, so each copy stays very faint.
+        let alpha = 0.015 + 0.055 * (n + 1) as f32 / spaced.len() as f32;
+        for instance in &mut trail.instances[at..] {
+            let covered = instance.color[3];
+            instance.color = linear_rgba_f([80, 235, 255], alpha * covered, 1.2);
+        }
+        pose_instances(&mut trail, at, [0.0, 0.0], [1.0, 1.0], 0.0, *off);
+    }
+    alpha_batch.instances.splice(start.0..start.0, trail.instances);
+}
+
+/// World direction as a unit screen direction under the iso projection.
+fn screen_dir(dir: Vec2) -> [f32; 2] {
+    iso_dir(dir).0
+}
+
+/// Affine transform of everything a batch gained since `start`: scale and rotate about
+/// `pivot`, then shift. Lets a finished model tilt, squash or recoil as one piece.
+fn pose_instances(
+    batch: &mut SdfBatch,
+    start: usize,
+    pivot: [f32; 2],
+    scale: [f32; 2],
+    rot: f32,
+    shift: [f32; 2],
+) {
+    let (sin, cos) = rot.sin_cos();
+    let map = |p: [f32; 2]| {
+        let x = (p[0] - pivot[0]) * scale[0];
+        let y = (p[1] - pivot[1]) * scale[1];
+        [
+            pivot[0] + x * cos - y * sin + shift[0],
+            pivot[1] + x * sin + y * cos + shift[1],
+        ]
+    };
+    for instance in batch.instances.iter_mut().skip(start) {
+        instance.p0 = map(instance.p0);
+        match instance.kind {
+            1 | 12..=14 => instance.p1 = map(instance.p1),
+            4 => {
+                instance.p1 = map(instance.p1);
+                let third = map([instance.params[0], instance.params[1]]);
+                instance.params[0] = third[0];
+                instance.params[1] = third[1];
+            }
+            0 | 2 => {
+                instance.p1 = [instance.p1[0] * scale[0], instance.p1[1] * scale[1]];
+                instance.params[0] += rot;
+            }
+            3 => instance.params[0] += rot,
+            _ => {}
+        }
+    }
+}
+
+/// Smooth 1D value noise in 0..1, one lattice value per unit of `t`.
+fn value_noise_1d(t: f32, seed: u32) -> f32 {
+    let cell = t.floor();
+    let f = t - cell;
+    let u = f * f * (3.0 - 2.0 * f);
+    let i = cell as i32 as u32;
+    let a = hash_u32(i.wrapping_mul(0x9E37_79B9) ^ seed);
+    let b = hash_u32(i.wrapping_add(1).wrapping_mul(0x9E37_79B9) ^ seed);
+    a + (b - a) * u
+}
+
+/// Ring radius eases out and strength fades, for a screen-space shock.
+fn screen_shock_uniform(
+    s: &crate::render::particles::ScreenShock,
+    cam: Vec2,
+    view_w: f32,
+    view_h: f32,
+    shake: Vec2,
+) -> [f32; 4] {
+    let t = (s.age / s.ttl.max(1e-3)).clamp(0.0, 1.0);
+    let (sx, sy) = to_iso_cam(s.pos, cam, view_w, view_h, shake);
+    let ease = 1.0 - (1.0 - t).powi(3);
+    [
+        sx / view_w.max(1.0),
+        1.0 - sy / view_h.max(1.0),
+        s.max_radius * ease,
+        s.strength * (1.0 - t),
+    ]
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_arena_event(
     ev: &ArenaEvent,
@@ -2323,6 +2886,7 @@ fn draw_arena_event(
     view_h: f32,
     shake: Vec2,
     t: f32,
+    reduce_motion: bool,
     alpha_batch: &mut SdfBatch,
     add_batch: &mut SdfBatch,
 ) {
@@ -2336,155 +2900,91 @@ fn draw_arena_event(
                     continue;
                 }
                 let (sx, sy) = to_iso_cam(z.pos, cam_world, view_w, view_h, shake);
-                let rx = EVENT_METEOR_RADIUS * SQRT_2 * ISO_SCALE_X;
-                let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
-                let pulse = 0.6 + 0.4 * (t * 16.0).sin();
-                let live = z.hit_done && z.live_left > 0.0;
-                if live {
-                    alpha_batch.ellipse(sx, sy, rx, ry, 0.0, linear_rgba([255, 150, 60], 195, 1.3));
-                    add_batch.ring(sx, sy, rx, ry, 4.0, linear_rgba([255, 240, 195], 235, 2.1));
+                let rx = ground_px(EVENT_METEOR_RADIUS);
+                let seed = seed_at(z.pos);
+                if z.hit_done {
+                    let u = (1.0 - z.live_left / EVENT_METEOR_LIVE).clamp(0.0, 1.0);
+                    draw_eruption(alpha_batch, add_batch, [sx, sy], rx, u, seed, [255, 134, 46], false, t, reduce_motion);
                 } else {
-                    let frac = (z.elapsed / 1.5_f32).clamp(0.0, 1.0);
-                    alpha_batch.ellipse(
-                        sx,
-                        sy,
+                    let prog = (z.elapsed / 1.5).clamp(0.0, 1.0);
+                    draw_ground_warning(
+                        alpha_batch,
+                        [sx, sy],
                         rx,
-                        ry,
-                        0.0,
-                        linear_rgba([255, 145, 55], (42.0 + 44.0 * pulse) as u8, 1.05),
+                        prog,
+                        [255, 145, 55],
+                        1.5 - z.elapsed,
+                        t,
+                        reduce_motion,
                     );
-                    alpha_batch.ellipse(
-                        sx,
-                        sy,
-                        rx * frac,
-                        ry * frac,
-                        0.0,
-                        linear_rgba([255, 190, 95], 70, 1.2),
-                    );
-                    add_batch.ring(
-                        sx,
-                        sy,
-                        rx,
-                        ry,
-                        3.0,
-                        linear_rgba([255, 210, 130], (100.0 + 80.0 * pulse) as u8, 1.5),
-                    );
+                    let rem = 1.0 - prog;
+                    let head = [sx - rem * 90.0, sy + rem * 260.0 + 6.0];
+                    alpha_batch.comet(head, [head[0] - 30.0, head[1] + 86.0], 7.0 + 5.0 * prog, CometStyle::Plasma, t, seed, linear_rgba_f([255, 128, 40], 1.0, 1.15));
                 }
             }
         }
         ArenaEvent::SolarFlare(sf) => {
             let (cx, cy) = to_iso_cam(Vec2::ZERO, cam_world, view_w, view_h, shake);
-            let r_scr = room_radius.min(sf.beam_length) * SQRT_2 * ISO_SCALE_X;
-            let iso_aspect = ISO_SCALE_Y / ISO_SCALE_X;
+            let r_scr = ground_px(room_radius.min(sf.beam_length));
             let sweep_rad = (sf.sector_rad).max(EVENT_FLARE_SECTOR_DEG.to_radians());
-
+            // Screen sectors are turned 45 degrees from world angles.
+            let sector = |a: f32, b: f32| (a.min(b) + FRAC_PI_4, (b - a).abs());
+            let at = [cx, cy];
+            let edge = |angle: f32| {
+                let (x, y) = to_iso_cam(Vec2::new(angle.cos(), angle.sin()) * sf.beam_length, cam_world, view_w, view_h, shake);
+                [x, y]
+            };
+            let end_angle = sf.start_angle + sf.sweep_dir * sweep_rad;
             if sf.elapsed < EVENT_FLARE_WARN {
-                let pulse = 0.55 + 0.45 * (t * 10.0).sin();
-                let start = if sf.sweep_dir >= 0.0 {
-                    sf.start_angle
-                } else {
-                    sf.start_angle - sweep_rad
-                };
-                alpha_batch.sector(
-                    cx,
-                    cy,
-                    r_scr,
-                    start,
-                    sweep_rad,
-                    iso_aspect,
-                    linear_rgba_f([255, 175, 55], 0.14 + 0.10 * pulse, 1.1),
-                );
-                add_batch.arc_aspect(
-                    cx,
-                    cy,
-                    r_scr,
-                    3.0,
-                    start,
-                    sweep_rad,
-                    iso_aspect,
-                    linear_rgba_f([255, 215, 120], 0.45 + 0.35 * pulse, 1.6),
-                );
+                let prog = (sf.elapsed / EVENT_FLARE_WARN).clamp(0.0, 1.0);
+                let pulse = if reduce_motion { 0.5 } else { 0.5 + 0.5 * (t * 10.0).sin() };
+                let (start, sweep) = sector(sf.start_angle, end_angle);
+                ground_wedge(alpha_batch, at, r_scr, start, sweep, linear_rgba_f([255, 140, 40], 0.08 + 0.10 * prog, 1.0));
+                add_batch.arc_aspect(cx, cy, r_scr, 3.0, start, sweep, GROUND_SQUASH, linear_rgba_f([255, 190, 90], 0.45 + 0.35 * pulse, 1.3));
+                // The side it starts from burns brightest.
+                add_batch.energy_beam([cx, cy], edge(sf.start_angle), 6.0, 0.6 + 0.4 * prog, t, 0.2, linear_rgba_f([255, 170, 60], 1.0, 1.1));
+                add_batch.energy_beam([cx, cy], edge(end_angle), 3.0, 0.45, t, 0.6, linear_rgba_f([255, 120, 40], 0.8, 1.0));
+                for i in 0..7 {
+                    let angle = sf.start_angle + sf.sweep_dir * sweep_rad * (i as f32 + 0.5) / 7.0;
+                    let (x, y) = to_iso_cam(Vec2::new(angle.cos(), angle.sin()) * room_radius.min(sf.beam_length) * 0.62, cam_world, view_w, view_h, shake);
+                    alpha_batch.flame([x, y], 8.0, 14.0 + 22.0 * prog, 0.5 + 0.4 * prog, t, i as f32 * 0.17, linear_rgba_f([255, 130, 36], 0.85, 1.0));
+                }
             } else if sf.elapsed < EVENT_FLARE_WARN + EVENT_FLARE_SWEEP {
                 let u = ((sf.elapsed - EVENT_FLARE_WARN) / EVENT_FLARE_SWEEP).clamp(0.0, 1.0);
                 let ang = sf.start_angle + sf.sweep_dir * sweep_rad * u;
-                let end_world = Vec2::new(ang.cos(), ang.sin()) * sf.beam_length;
-                let (ex, ey) = to_iso_cam(end_world, cam_world, view_w, view_h, shake);
-                add_batch.line(
-                    cx,
-                    cy,
-                    ex,
-                    ey,
-                    EVENT_FLARE_THICKNESS * 2.2,
-                    linear_rgba_f([255, 145, 40], 0.55, 2.0),
-                );
-                add_batch.line(
-                    cx,
-                    cy,
-                    ex,
-                    ey,
-                    EVENT_FLARE_THICKNESS * 1.1,
-                    linear_rgba_f([255, 235, 175], 0.95, 2.7),
-                );
+                // Heat left behind the sweep
+                for k in 1..=4 {
+                    let back = sf.start_angle + sf.sweep_dir * sweep_rad * (u - 0.07 * k as f32).max(0.0);
+                    let (start, sweep) = sector(back, ang);
+                    ground_wedge(alpha_batch, at, r_scr, start, sweep, linear_rgba_f([255, 96, 24], 0.055, 1.0));
+                }
+                let end = edge(ang);
+                add_batch.energy_beam([cx, cy], end, EVENT_FLARE_THICKNESS * 0.8, 1.0, t, 0.35, linear_rgba_f([255, 128, 34], 1.0, 1.2));
+                for i in 1..=6 {
+                    let k = i as f32 / 7.0;
+                    let p = [cx + (end[0] - cx) * k, cy + (end[1] - cy) * k];
+                    alpha_batch.flame(p, 9.0, 30.0, 0.85, t, i as f32 * 0.23, linear_rgba_f([255, 128, 34], 0.9, 1.0));
+                }
             }
         }
         ArenaEvent::NebulaCloud(nc) => {
             let (sx, sy) = to_iso_cam(nc.pos, cam_world, view_w, view_h, shake);
-            let rx = nc.radius * SQRT_2 * ISO_SCALE_X;
-            let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
-            let aspect = ISO_SCALE_Y / ISO_SCALE_X;
-            let pulse = 0.75 + 0.25 * (t * 2.4).sin();
+            let rx = ground_px(nc.radius);
+            let pulse = if reduce_motion { 0.85 } else { 0.85 + 0.15 * (t * 2.4).sin() };
+            let power = if nc.active { pulse } else { 0.55 * pulse };
+            alpha_batch.vortex([sx, sy], rx / 0.93, 0.6, t, linear_rgba_f([122, 92, 236], 0.55 * power, 1.0));
+            for i in 0..7 {
+                let h = hash_u32(i * 3571 + 11);
+                let a = i as f32 * (TAU / 7.0) + t * 0.18;
+                let p = on_ground([sx, sy], rx * (0.25 + 0.45 * h), a);
+                alpha_batch.smoke([p[0], p[1] + 8.0], rx * (0.30 + 0.16 * h), 0.3, h, linear_rgba_f([108, 82, 196], 0.45 * power, 1.0));
+            }
             if nc.active {
-                alpha_batch.ellipse(
-                    sx,
-                    sy,
-                    rx,
-                    ry,
-                    0.0,
-                    linear_rgba_f([90, 65, 185], 0.22 * pulse, 1.1),
-                );
-                add_batch.ellipse_glow(
-                    sx,
-                    sy,
-                    rx * 0.95,
-                    ry * 0.95,
-                    1.6,
-                    linear_rgba_f([135, 105, 255], 0.25 * pulse, 1.4),
-                );
-                add_batch.ring(
-                    sx,
-                    sy,
-                    rx,
-                    ry,
-                    2.6,
-                    linear_rgba_f([165, 140, 255], 0.65, 1.7),
-                );
-                add_batch.arc_aspect(
-                    sx,
-                    sy,
-                    rx * 0.72,
-                    2.5,
-                    t * 1.4,
-                    2.3,
-                    aspect,
-                    linear_rgba_f([195, 170, 255], 0.55, 1.7),
-                );
-            } else {
-                alpha_batch.ellipse(
-                    sx,
-                    sy,
-                    rx,
-                    ry,
-                    0.0,
-                    linear_rgba_f([95, 75, 195], 0.11 * pulse, 1.0),
-                );
-                add_batch.ring(
-                    sx,
-                    sy,
-                    rx,
-                    ry,
-                    2.0,
-                    linear_rgba_f([160, 140, 255], 0.42 * pulse, 1.3),
-                );
+                add_batch.sigil([sx, sy], rx / 0.94, 1.0, false, t, linear_rgba_f([150, 122, 255], 0.6 * pulse, 1.0));
+                for i in 0..2 {
+                    let a = t * 0.7 + i as f32 * PI;
+                    add_batch.lightning(on_ground([sx, sy], rx * 0.6, a), on_ground([sx, sy], rx * 0.5, a + 2.2), 1.2, 0.2, t, 0.4 * i as f32, linear_rgba_f([180, 160, 255], 0.8, 1.0));
+                }
             }
         }
     }
@@ -2579,72 +3079,64 @@ fn draw_drone(
     );
 
     if drone.flash > 0.0 {
-        add_batch.circle(
-            p_front[0],
-            p_front[1],
-            4.5,
-            linear_rgba([255, 240, 170], 245, 2.2),
-        );
+        if motion_t == 0.0 {
+            add_batch.glow(p_front[0], p_front[1], 8.0, 1.8, linear_rgba([255, 240, 170], 200, 1.2));
+        } else {
+            let age = 1.0 - (drone.flash / crate::sim::drone::DRONE_FLASH_TIME).clamp(0.0, 1.0);
+            add_batch.star_flash(p_front, 13.0, age * 0.7, 0.4, 0.7, linear_rgba([255, 225, 140], 245, 1.2));
+        }
     }
     let _ = DRONE_RANGE;
 }
 
-fn draw_storm_lightning(
-    batch: &mut SdfBatch,
-    start: Vec2,
-    end: Vec2,
-    view: Vec2,
-    color: [u8; 3],
-    flicker_frame: u32,
-) {
-    // Limit tessellation to the visible part of the bolt. The actual strike
-    // still follows the continuous center line and its existing hit width.
-    let delta = end - start;
+/// The part of a long line that can be seen, with a margin for its glow.
+fn clip_to_view(a: [f32; 2], b: [f32; 2], view: [f32; 2]) -> Option<([f32; 2], [f32; 2])> {
+    const MARGIN: f32 = 60.0;
     let mut enter: f32 = 0.0;
     let mut exit: f32 = 1.0;
-    for (origin, step, edge) in [(start.x, delta.x, view.x), (start.y, delta.y, view.y)] {
+    for axis in 0..2 {
+        let step = b[axis] - a[axis];
         if step.abs() < 1e-4 {
-            if origin < -24.0 || origin > edge + 24.0 {
-                return;
+            if a[axis] < -MARGIN || a[axis] > view[axis] + MARGIN {
+                return None;
             }
         } else {
-            let a = (-24.0 - origin) / step;
-            let b = (edge + 24.0 - origin) / step;
-            enter = enter.max(a.min(b));
-            exit = exit.min(a.max(b));
+            let t0 = (-MARGIN - a[axis]) / step;
+            let t1 = (view[axis] + MARGIN - a[axis]) / step;
+            enter = enter.max(t0.min(t1));
+            exit = exit.min(t0.max(t1));
         }
     }
-    if enter >= exit {
+    let at = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    (enter < exit).then(|| (at(enter), at(exit)))
+}
+
+/// A thunder line that is striking: a charged band at the true hit width with two arcs
+/// wrestling inside it.
+#[allow(clippy::too_many_arguments)]
+fn draw_thunder_strike(
+    alpha_batch: &mut SdfBatch,
+    add_batch: &mut SdfBatch,
+    a: [f32; 2],
+    b: [f32; 2],
+    view: [f32; 2],
+    thickness: f32,
+    color: [u8; 3],
+    age: f32,
+    time: f32,
+) {
+    let Some((a, b)) = clip_to_view(a, b, view) else {
         return;
-    }
-    let side = delta.normalized().perp();
-    let count = ((delta.length() * (exit - enter) / 24.0).ceil() as u32).clamp(2, 96);
-    let mut previous = start + delta * enter;
-    for i in 1..=count {
-        let t = enter + (exit - enter) * i as f32 / count as f32;
-        let offset = if i == count {
-            0.0
-        } else {
-            (hash_u32(i.wrapping_mul(613) ^ flicker_frame ^ start.x.to_bits()) - 0.5) * 14.0
-        };
-        let point = start + delta * t + side * offset;
-        batch.line(
-            previous.x,
-            previous.y,
-            point.x,
-            point.y,
-            14.0,
-            linear_rgba_f(color, 0.46, 1.9),
-        );
-        batch.line(
-            previous.x,
-            previous.y,
-            point.x,
-            point.y,
-            3.8,
-            linear_rgba_f([240, 250, 255], 0.92, 2.4),
-        );
-        previous = point;
+    };
+    let fade = 1.0 - age * age;
+    let seed = hash_u32(a[0].to_bits() ^ b[1].to_bits().rotate_left(11));
+    alpha_batch.energy_beam(a, b, thickness * 0.5, fade * 0.30, time, seed, linear_rgba_f(color, 1.0, 1.0));
+    let core = (thickness * 0.13).clamp(1.6, 3.6);
+    let col = linear_rgba_f(color, fade, 1.2);
+    add_batch.lightning(a, b, core, age * 0.5, time, seed, col);
+    add_batch.lightning(a, b, core * 0.6, age * 0.5, time, seed + 0.43, col);
+    for end in [a, b] {
+        add_batch.glow(end[0], end[1], thickness * 1.6, 1.8, linear_rgba_f(color, 0.45 * fade, 1.0));
     }
 }
 
@@ -2695,7 +3187,14 @@ fn enemy_windup_strength(e: &Enemy) -> f32 {
             ramp(e.ai.sub_timer, brute_charge_windup_time(e))
         }
         "boss_brute" if e.ai.sub_state == EnemySubState::BruteSeismicWindup => {
-            ramp(e.ai.sub_timer, 0.60)
+            ramp(e.ai.sub_timer, BRUTE_STOMP_WINDUP)
+        }
+        "boss_brute" if e.ai.sub_state == EnemySubState::BrutePoundWindup => brute_pound_ramp(e),
+        "boss_brute" if e.ai.sub_state == EnemySubState::BruteLeapWindup => {
+            ramp(e.ai.sub_timer, BRUTE_LEAP_WINDUP)
+        }
+        "boss_brute" if e.ai.signature.is_some() => {
+            e.ai.signature.map_or(0.0, |cast| worldbreaker_raise(&cast))
         }
         "boss_brute" if e.ai.sub_state == EnemySubState::BruteBoulderWindup => {
             ramp(e.ai.sub_timer, 0.62)
@@ -2834,6 +3333,7 @@ fn draw_enemy(
         _ => (3.2, 1.8, 2.5),
     };
     let bob = lift_extra + (et * freq + e.seed).sin() * amp;
+    let pose = is_boss.then(|| boss_pose(e, state.time, rm));
 
     // Spawn scale ease
     let k_spawn = if e.t < 0.28 && !rm {
@@ -2885,13 +3385,6 @@ fn draw_enemy(
         base
     };
 
-    // Hit squash curve
-    let squash = if e.hit_flash_timer > 0.0 && !rm {
-        1.0 + (e.hit_flash_timer / 0.12).clamp(0.0, 1.0) * 0.20
-    } else {
-        1.0
-    };
-
     let nominal_r = if is_boss {
         BOSS_RADIUS * 1.05
     } else if b == "egg_sac" {
@@ -2905,27 +3398,32 @@ fn draw_enemy(
         e.radius.max(11.0)
     };
 
-    let r_vis = nominal_r * k_spawn * k_wind * (0.5 + 0.5 * squash);
+    let r_vis = nominal_r * k_spawn * k_wind;
     let model_r = r_vis * ENEMY_MODEL_VISUAL_SCALE;
-    let cy = sy + bob;
+    let cy = sy + bob + pose.as_ref().map_or(0.0, |p| p.lift);
+    let cull_m = model_r * 4.0 + 96.0;
+    let body_on_screen = is_boss
+        || (sx >= -cull_m && sx <= view_w + cull_m && cy >= -cull_m && cy <= view_h + cull_m);
 
     // Grounded elliptical shadow
     let shad_rx = if is_boss {
-        r_vis * 1.15 * boss_model_visual_scale(b)
+        r_vis * 1.15 * boss_model_visual_scale(b) * pose.as_ref().map_or(1.0, |p| p.shadow)
     } else if b == "tank" {
         model_r * 1.05
     } else {
         model_r * 0.85
     };
     let shad_ry = shad_rx * (ISO_SCALE_Y / ISO_SCALE_X).clamp(0.32, 0.55);
-    alpha_batch.ellipse(
-        sx,
-        sy - 6.0,
-        shad_rx,
-        shad_ry,
-        0.0,
-        linear_rgba([0, 0, 0], 118, 1.0),
-    );
+    if body_on_screen {
+        alpha_batch.ellipse(
+            sx,
+            sy - 6.0,
+            shad_rx,
+            shad_ry,
+            0.0,
+            linear_rgba([0, 0, 0], 118, 1.0),
+        );
+    }
 
     // Facing vectors in screen coordinates
     let to_player = if (player_pos - e.pos).length_squared() > 1e-4 {
@@ -2948,6 +3446,8 @@ fn draw_enemy(
                     | EnemySubState::BruteCharge
                     | EnemySubState::BruteSeismicWindup
                     | EnemySubState::BruteBoulderWindup
+                    | EnemySubState::BruteLeapWindup
+                    | EnemySubState::BruteLeap
             ) =>
         {
             if e.ai.charge_dir.length_squared() > 1e-4 {
@@ -3032,7 +3532,7 @@ fn draw_enemy(
     let (aim_f, aim_r) = iso_dir(to_player);
 
     // Role-coded ground footprint cues & spawn-in arrival warp ring for non-boss enemies.
-    if !is_boss {
+    if !is_boss && body_on_screen {
         let foot_col = if state.runtime.colorblind_palette {
             base
         } else {
@@ -3053,193 +3553,29 @@ fn draw_enemy(
         };
         let gy = sy - 6.0;
         let aspect = (shad_ry / shad_rx.max(1.0)).clamp(0.32, 0.58);
-        match b {
-            "tank" => {
-                // Four heavy corner armor bracket arcs around the grounded tread shadow.
-                for k in 0..4 {
-                    let start = std::f32::consts::FRAC_PI_4 + k as f32 * std::f32::consts::FRAC_PI_2 - 0.34;
-                    alpha_batch.arc_aspect(
-                        sx,
-                        gy,
-                        shad_rx * 1.18,
-                        2.1,
-                        start,
-                        0.68,
-                        aspect,
-                        linear_rgba_f(foot_col, 0.44, 1.0),
-                    );
-                }
-            }
-            "bomber" => {
-                // Four diagonal hazard X ticks + subtle amber ring halo.
-                alpha_batch.ring(
-                    sx,
-                    gy,
-                    shad_rx * 1.12,
-                    shad_ry * 1.12,
-                    1.0,
-                    linear_rgba_f(foot_col, 0.22, 1.0),
-                );
-                for k in 0..4 {
-                    let a = std::f32::consts::FRAC_PI_4 + k as f32 * std::f32::consts::FRAC_PI_2;
-                    let (sa, ca) = a.sin_cos();
-                    alpha_batch.line(
-                        sx + ca * shad_rx * 0.94,
-                        gy + sa * shad_ry * 0.94,
-                        sx + ca * shad_rx * 1.28,
-                        gy + sa * shad_ry * 1.28,
-                        1.8,
-                        linear_rgba_f(foot_col, 0.54, 1.0),
-                    );
-                }
-            }
-            "charger" => {
-                // Forward-pointing bull chevron ahead of the ground shadow along heading.
-                let tip_x = sx + fwd[0] * (shad_rx * 1.48);
-                let tip_y = gy + fwd[1] * (shad_rx * 1.48 * aspect);
-                for side in [-1.0_f32, 1.0] {
-                    let wx = sx + fwd[0] * (shad_rx * 0.95) + right[0] * (side * shad_rx * 0.52);
-                    let wy = gy + (fwd[1] * (shad_rx * 0.95) + right[1] * (side * shad_rx * 0.52)) * aspect;
-                    add_batch.line(
-                        tip_x,
-                        tip_y,
-                        wx,
-                        wy,
-                        1.8,
-                        linear_rgba_f(foot_col, 0.56, 1.2),
-                    );
-                }
-            }
-            "sniper" => {
-                // Four crisp N/S/E/W hairline crosshair ticks around the shadow.
-                for (dx, dy) in [(1.0_f32, 0.0_f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-                    alpha_batch.line(
-                        sx + dx * shad_rx * 0.92,
-                        gy + dy * shad_ry * 0.92,
-                        sx + dx * shad_rx * 1.38,
-                        gy + dy * shad_ry * 1.38,
-                        1.2,
-                        linear_rgba_f(foot_col, 0.52, 1.0),
-                    );
-                }
-            }
-            "engineer" => {
-                // Mint-emerald `+` support cross ticks + subtle dotted support circle.
-                for k in 0..8 {
-                    let a = k as f32 * (TAU / 8.0) + if rm { 0.0 } else { et * 0.6 + e.seed };
-                    let (sa, ca) = a.sin_cos();
-                    alpha_batch.circle(
-                        sx + ca * shad_rx * 1.18,
-                        gy + sa * shad_ry * 1.18,
-                        1.1,
-                        linear_rgba_f(foot_col, 0.42, 1.0),
-                    );
-                }
-                for (dx, dy) in [(1.0_f32, 0.0_f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-                    alpha_batch.line(
-                        sx + dx * shad_rx * 0.45,
-                        gy + dy * shad_ry * 0.45,
-                        sx + dx * shad_rx * 0.96,
-                        gy + dy * shad_ry * 0.96,
-                        1.4,
-                        linear_rgba_f(foot_col, 0.44, 1.0),
-                    );
-                }
-            }
-            "spitter" => {
-                // Three acid-lime droplet dots slowly orbiting the base shadow.
-                let spin = if rm { 0.0 } else { et * 1.15 + e.seed };
-                for k in 0..3 {
-                    let a = spin + k as f32 * (TAU / 3.0);
-                    let (sa, ca) = a.sin_cos();
-                    add_batch.circle(
-                        sx + ca * shad_rx * 1.08,
-                        gy + sa * shad_ry * 1.08,
-                        1.7,
-                        linear_rgba_f(foot_col, 0.48, 1.25),
-                    );
-                }
-            }
-            "flyer" => {
-                // Crisp ground projection ring + subtle vertical altitude drop-tether toward body.
-                alpha_batch.ring(
-                    sx,
-                    gy,
-                    shad_rx * 0.78,
-                    shad_ry * 0.78,
-                    1.15,
-                    linear_rgba_f(foot_col, 0.36, 1.0),
-                );
-                let top_y = cy - model_r * 0.35;
-                if top_y > gy + 2.0 {
-                    alpha_batch.line(
-                        sx,
-                        gy,
-                        sx,
-                        top_y,
-                        0.9,
-                        linear_rgba_f(foot_col, 0.22, 1.0),
-                    );
-                }
-            }
-            "chaser" => {
-                // Twin trailing crimson speed-chevron ticks behind the shadow along -fwd.
-                let tail_x = sx - fwd[0] * (shad_rx * 0.95);
-                let tail_y = gy - fwd[1] * (shad_rx * 0.95 * aspect);
-                for side in [-1.0_f32, 1.0] {
-                    let wx = tail_x - fwd[0] * (shad_rx * 0.46) + right[0] * (side * shad_rx * 0.42);
-                    let wy = tail_y + (-fwd[1] * (shad_rx * 0.46) + right[1] * (side * shad_rx * 0.42)) * aspect;
-                    alpha_batch.line(
-                        tail_x,
-                        tail_y,
-                        wx,
-                        wy,
-                        1.5,
-                        linear_rgba_f(foot_col, 0.48, 1.0),
-                    );
-                }
-            }
-            "ranged" => {
-                // Twin cobalt lateral stabilizer ticks along ±right.
-                for side in [-1.0_f32, 1.0] {
-                    let p0x = sx + right[0] * (side * shad_rx * 0.90);
-                    let p0y = gy + right[1] * (side * shad_rx * 0.90 * aspect);
-                    let p1x = sx + right[0] * (side * shad_rx * 1.32);
-                    let p1y = gy + right[1] * (side * shad_rx * 1.32 * aspect);
-                    alpha_batch.line(
-                        p0x,
-                        p0y,
-                        p1x,
-                        p1y,
-                        1.7,
-                        linear_rgba_f(foot_col, 0.48, 1.0),
-                    );
-                }
-            }
-            "swarm" => {
-                // Minimal compact ring under dense packs so screens stay uncluttered.
-                alpha_batch.ring(
-                    sx,
-                    gy,
-                    shad_rx * 0.92,
-                    shad_ry * 0.92,
-                    0.9,
-                    linear_rgba_f(foot_col, 0.24, 1.0),
-                );
-            }
-            "egg_sac" => {
-                // Subtle pulsing coral ground root ring.
-                let ep = if rm { 0.5 } else { 0.5 + 0.5 * (et * 5.0 + e.seed).sin() };
-                alpha_batch.ring(
-                    sx,
-                    gy,
-                    shad_rx * (1.04 + ep * 0.14),
-                    shad_ry * (1.04 + ep * 0.14),
-                    1.4,
-                    linear_rgba_f(foot_col, 0.28 + ep * 0.22, 1.0),
-                );
-            }
-            _ => {}
+        // One ring per enemy so models read first: affix colour for elites, role colour otherwise.
+        let (ring_col, stroke, ring_alpha, grow) = if e.is_elite {
+            (elite_affix_color(&e.elite_affix), 2.4, 0.9, 1.24)
+        } else {
+            (foot_col, 1.3, 0.45, 1.12)
+        };
+        alpha_batch.ring(
+            sx,
+            gy,
+            shad_rx * grow,
+            shad_ry * grow,
+            stroke,
+            linear_rgba_f(ring_col, ring_alpha, 1.0),
+        );
+        if warded_by_other {
+            alpha_batch.ring(
+                sx,
+                gy,
+                shad_rx * (grow + 0.24),
+                shad_ry * (grow + 0.24),
+                1.2,
+                linear_rgba_f([145, 205, 255], 0.6, 1.0),
+            );
         }
         if e.t < 0.28 && !rm {
             let p = (e.t / 0.28).clamp(0.0, 1.0);
@@ -3257,34 +3593,15 @@ fn draw_enemy(
 
     if b == "bomber" && e.ai.sub_state == EnemySubState::BomberWindup {
         let (tx, ty) = to_iso_cam(e.ai.move_target, cam_world, view_w, view_h, shake);
-        let blast_r = crate::sim::config::BOMB_BLAST_RADIUS * SQRT_2 * ISO_SCALE_X;
-        let aspect = ISO_SCALE_Y / ISO_SCALE_X;
-        let progress = (1.0 - e.ai.sub_timer / BOMBER_WINDUP_SECONDS).clamp(0.0, 1.0);
-        alpha_batch.ellipse(
-            tx,
-            ty,
-            blast_r,
-            blast_r * aspect,
-            0.0,
-            linear_rgba_f([255, 116, 52], 0.045 + progress * 0.035, 1.0),
-        );
-        add_batch.ring(
-            tx,
-            ty,
-            blast_r,
-            blast_r * aspect,
-            1.7 + progress * 1.0,
-            linear_rgba_f([255, 132, 62], 0.34 + progress * 0.28, 1.25),
-        );
-        add_batch.arc_aspect(
-            tx,
-            ty,
-            blast_r * 0.84,
-            2.4,
-            -FRAC_PI_2,
-            TAU * progress,
-            aspect,
-            linear_rgba_f([255, 238, 198], 0.56 + progress * 0.24, 1.45),
+        draw_ground_warning(
+            alpha_batch,
+            [tx, ty],
+            crate::sim::config::BOMB_BLAST_RADIUS * SQRT_2 * ISO_SCALE_X,
+            1.0 - e.ai.sub_timer / BOMBER_WINDUP_SECONDS,
+            TELEGRAPH_RED,
+            e.ai.sub_timer,
+            et,
+            rm,
         );
     }
 
@@ -3368,7 +3685,7 @@ fn draw_enemy(
             alpha_batch,
             add_batch,
         );
-    } else {
+    } else if body_on_screen {
         let is_stunned = state.time < e.stun_until;
         let swarm_surging = b == "swarm"
             && state.swarm_brain.as_ref().is_some_and(|brain| {
@@ -3457,6 +3774,7 @@ fn draw_enemy(
                 .clamp(-0.34, 0.34)
         };
         let model_scale = enemy_model_scale(b, r_vis);
+        let (alpha_start, add_start) = (alpha_batch.instances.len(), add_batch.instances.len());
         let modeled = crate::render::models3d::draw_enemy_model_posed(
             e,
             alpha_batch,
@@ -3493,6 +3811,25 @@ fn draw_enemy(
                 alpha_batch,
                 add_batch,
             );
+        }
+        // The model layer hangs a gold halo over elites; the affix ground ring already says it.
+        if e.is_elite && modeled {
+            let halo = linear_rgba_f([255, 218, 86], 1.0, 1.35);
+            let mut index = 0;
+            add_batch.instances.retain(|i| {
+                index += 1;
+                !(index > add_start && i.kind == 0 && i.color[..3] == halo[..3])
+            });
+        }
+        // Squash and recoil away from the player while the hit flash lasts.
+        if e.hit_flash_timer > 0.0 && !rm {
+            let k = (e.hit_flash_timer / 0.12).clamp(0.0, 1.0);
+            let away = screen_dir(-to_player);
+            let shift = [away[0] * 4.5 * k, away[1] * 4.5 * k];
+            let scale = [1.0 + 0.08 * k, 1.0 - 0.08 * k];
+            let pivot = [sx, sy - 4.0];
+            pose_instances(alpha_batch, alpha_start, pivot, scale, 0.0, shift);
+            pose_instances(add_batch, add_start, pivot, scale, 0.0, shift);
         }
     }
 
@@ -3651,26 +3988,19 @@ fn draw_enemy(
         } else {
             (&[-40.0, -14.0, 14.0, 40.0], 487.5)
         };
-        let alpha_outer = 0.34 + 0.24 * windup;
-        let alpha_core = 0.26 + 0.28 * windup;
         for &deg in angles {
             let end = e.pos + aim.rotated_deg(deg) * range;
             let (ex, ey) = to_iso_cam(end, cam_world, view_w, view_h, shake);
-            add_batch.line(
-                sx,
-                sy,
-                ex,
-                ey,
-                3.2,
-                linear_rgba_f(SIG_SPITTER_COLOR, alpha_outer, 1.45),
-            );
-            add_batch.line(
-                sx,
-                sy,
-                ex,
-                ey,
-                1.4,
-                linear_rgba_f(SIG_SPITTER_CORE, alpha_core, 1.7),
+            draw_aim_lane(
+                alpha_batch,
+                [sx, sy],
+                [ex, ey],
+                12.0,
+                telegraph_color(SIG_SPITTER_COLOR, state.runtime.colorblind_palette),
+                windup,
+                e.ai.sub_timer,
+                et,
+                rm,
             );
         }
     }
@@ -3678,18 +4008,6 @@ fn draw_enemy(
     if b == "engineer" && e.ai.sub_state == EnemySubState::EngineerWindup {
         let (tx, ty) = to_iso_cam(e.ai.move_target, cam_world, view_w, view_h, shake);
         let progress = (1.0 - e.ai.sub_timer / 0.54).clamp(0.0, 1.0);
-        let pulse = if rm { 0.0 } else { (et * 13.0).sin().abs() };
-        let rx = 28.0 * SQRT_2 * ISO_SCALE_X;
-        let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
-        let col = [255, 142, 74];
-        add_batch.line(
-            sx,
-            cy,
-            tx,
-            ty,
-            3.0,
-            linear_rgba_f([255, 185, 95], 0.42 + progress * 0.25, 1.45),
-        );
         add_batch.line(
             sx,
             cy,
@@ -3698,68 +4016,36 @@ fn draw_enemy(
             1.3,
             linear_rgba_f([125, 255, 210], 0.65 + progress * 0.25, 1.8),
         );
-        alpha_batch.ellipse(
-            tx,
-            ty,
-            rx,
-            ry,
-            0.0,
-            linear_rgba_f(col, 0.08 + progress * 0.05, 1.0),
-        );
-        add_batch.ring(
-            tx,
-            ty,
-            rx,
-            ry,
-            2.0 + progress * 0.8,
-            linear_rgba_f(col, 0.48 + progress * 0.3 + pulse * 0.15, 1.6),
-        );
-        add_batch.arc_aspect(
-            tx,
-            ty,
-            rx * 0.72,
-            3.0,
-            -FRAC_PI_2,
-            TAU * progress,
-            ISO_SCALE_Y / ISO_SCALE_X,
-            linear_rgba_f([255, 224, 180], 0.7 + pulse * 0.2, 1.7),
-        );
-        let cross = 5.0 + progress * 3.0;
-        add_batch.line(
-            tx - cross,
-            ty,
-            tx + cross,
-            ty,
-            1.8,
-            linear_rgba_f([255, 236, 210], 0.72 + progress * 0.2, 1.5),
-        );
-        add_batch.line(
-            tx,
-            ty - cross * 0.55,
-            tx,
-            ty + cross * 0.55,
-            1.8,
-            linear_rgba_f([255, 236, 210], 0.72 + progress * 0.2, 1.5),
+        draw_ground_warning(
+            alpha_batch,
+            [tx, ty],
+            28.0 * SQRT_2 * ISO_SCALE_X,
+            progress,
+            [255, 142, 74],
+            e.ai.sub_timer,
+            et,
+            rm,
         );
     }
 
-    draw_enemy_status_overlays(
-        e,
-        state.time,
-        sx,
-        sy,
-        cy,
-        model_r,
-        et,
-        state.runtime.reduce_motion,
-        warded_by_other,
-        alpha_batch,
-        add_batch,
-    );
+    if body_on_screen {
+        draw_enemy_status_overlays(
+            e,
+            state.time,
+            sx,
+            sy,
+            cy,
+            model_r,
+            et,
+            state.runtime.reduce_motion,
+            alpha_batch,
+            add_batch,
+        );
 
-    // Slim capsule health tell above damaged enemies.
-    if !is_boss {
-        draw_enemy_health_bar(e.hp, e.max_hp, sx, cy, model_r, base, alpha_batch);
+        // Slim capsule health tell above damaged enemies.
+        if !is_boss {
+            draw_enemy_health_bar(e.hp, e.max_hp, sx, cy, model_r, base, alpha_batch);
+        }
     }
 }
 
@@ -3844,23 +4130,19 @@ fn draw_thruster(
 ) {
     let flk = 0.78 + 0.22 * (et * 34.0 + side_off).sin().abs();
     let p0 = pt_local(cx, cy, f, r, -back_off, side_off);
-    let p1 = pt_local(cx, cy, f, r, -(back_off + len * flk), side_off);
-    add_batch.line(
-        p0[0],
-        p0[1],
-        p1[0],
-        p1[1],
-        thick,
-        linear_rgba_f(col, 0.80, 1.7),
-    );
-    add_batch.circle(
-        p0[0],
-        p0[1],
-        thick * 0.58,
-        linear_rgba_f([255, 245, 225], 0.92, 2.0),
+    let p1 = pt_local(cx, cy, f, r, -(back_off + len * flk * 1.25), side_off);
+    add_batch.comet(
+        p0,
+        p1,
+        thick * 0.85,
+        crate::render::vfx::CometStyle::Plasma,
+        et,
+        (side_off * 0.13).rem_euclid(1.0),
+        linear_rgba_f(col, 0.9, 1.1),
     );
 }
 
+/// State that the ground ring cannot say: affix ranges, timed channels, shields and stuns.
 #[allow(clippy::too_many_arguments)]
 fn draw_enemy_status_overlays(
     e: &Enemy,
@@ -3871,131 +4153,37 @@ fn draw_enemy_status_overlays(
     r_vis: f32,
     et: f32,
     reduce_motion: bool,
-    warded_by_other: bool,
     alpha_batch: &mut SdfBatch,
     add_batch: &mut SdfBatch,
 ) {
+    let seed = (e.id % 89) as f32 / 89.0;
+    let clock = if reduce_motion { 0.0 } else { et };
+    let feet = [sx, sy - 6.0];
     if e.is_elite {
-        let pulse = if reduce_motion { 0.0 } else { (et * 5.0).sin() };
-        let er = r_vis + 6.5 + 1.2 * pulse;
-        let spin = if reduce_motion { 0.0 } else { et * 1.6 };
         let affix_col = elite_affix_color(&e.elite_affix);
+        // Every elite stands on a small turning rune of its affix colour.
+        add_batch.sigil(feet, ground_px(r_vis + 9.0), 1.0, false, clock * 1.5, linear_rgba_f(affix_col, 0.28, 1.0));
         match e.elite_affix.as_str() {
             "volatile" => {
-                let vol_rx = ELITE_VOLATILE_BLAST_RADIUS * SQRT_2 * ISO_SCALE_X;
-                let vol_ry = vol_rx * (ISO_SCALE_Y / ISO_SCALE_X);
-                let hp_frac = if e.max_hp > 0 {
-                    e.hp as f32 / e.max_hp as f32
-                } else {
-                    1.0
-                };
+                let rx = ground_px(ELITE_VOLATILE_BLAST_RADIUS);
+                let hp_frac = e.hp as f32 / e.max_hp.max(1) as f32;
                 if hp_frac <= 0.40 {
-                    let p_wave = if reduce_motion {
-                        0.6
-                    } else {
-                        0.5 + 0.5 * (et * 10.0).sin()
-                    };
-                    let ring_a = (95.0 + p_wave * 110.0).round() as u8;
-                    alpha_batch.ellipse(
-                        sx,
-                        sy - 6.0,
-                        vol_rx,
-                        vol_ry,
-                        0.0,
-                        linear_rgba_f(affix_col, 0.05 + p_wave * 0.06, 1.0),
-                    );
-                    add_batch.ring(
-                        sx,
-                        sy - 6.0,
-                        vol_rx,
-                        vol_ry,
-                        2.2,
-                        linear_rgba(affix_col, ring_a, 1.55),
-                    );
+                    let swell = if reduce_motion { 0.6 } else { (et * 1.6).fract() };
+                    alpha_batch.danger_zone(feet, rx / 0.965, swell, 0.0, clock, linear_rgba_f(affix_col, 0.6, 1.0));
+                    for side in [-1.0_f32, 1.0] {
+                        alpha_batch.flame([sx + side * r_vis * 0.6, cy - r_vis * 0.3], 6.0, r_vis * 1.3, 0.8, clock, seed + 0.2 * side, linear_rgba_f(affix_col, 0.9, 1.05));
+                    }
                 } else {
-                    add_batch.ring(
-                        sx,
-                        sy - 6.0,
-                        vol_rx,
-                        vol_ry,
-                        1.6,
-                        linear_rgba(affix_col, 42, 1.3),
-                    );
-                }
-                let danger_pulse = if reduce_motion {
-                    0.0
-                } else {
-                    0.5 + 0.5 * (et * 3.5).sin()
-                };
-                let radius = er + danger_pulse * 3.0;
-                add_batch.ring(
-                    sx,
-                    cy,
-                    radius,
-                    radius * 0.84,
-                    2.8,
-                    linear_rgba(affix_col, (170.0 + danger_pulse * 65.0) as u8, 1.9),
-                );
-                for i in 0..3 {
-                    let a = spin + i as f32 * (TAU / 3.0);
-                    add_batch.circle(
-                        sx + a.cos() * (radius + 2.0),
-                        cy + a.sin() * (radius + 2.0) * 0.72,
-                        2.8,
-                        linear_rgba([255, 220, 180], 235, 1.8),
-                    );
+                    add_batch.sigil(feet, rx / 0.94, 0.0, false, clock * 0.4, linear_rgba_f(affix_col, 0.2, 1.0));
                 }
             }
             "swift" => {
-                let orbit_r = er + 1.5;
-                for i in 0..3 {
-                    let a = spin * 1.8 + i as f32 * (TAU / 3.0);
-                    add_batch.arc(
-                        sx,
-                        cy,
-                        orbit_r,
-                        2.6,
-                        a,
-                        0.72,
-                        linear_rgba(affix_col, 225, 1.9),
-                    );
-                    let tail_a = a - 0.34;
-                    add_batch.circle(
-                        sx + tail_a.cos() * orbit_r,
-                        cy + tail_a.sin() * orbit_r * 0.72,
-                        2.0,
-                        linear_rgba([205, 250, 255], 205, 1.7),
-                    );
-                }
                 if e.ai.dodge_active_left > 0.0 && e.ai.dodge_direction.length_squared() > 1e-4 {
-                    let d = e.ai.dodge_direction.normalized();
-                    let back = Vec2::new(
-                        -(d.x - d.y) * ISO_SCALE_X,
-                        -(d.x + d.y) * ISO_SCALE_Y,
-                    )
-                    .normalized();
-                    let side = back.perp();
-                    for k in 0..3 {
-                        let off = (k as f32 + 1.0) * 9.0;
-                        let px = sx + back.x * off;
-                        let py = cy + back.y * off;
-                        let w = 6.0 - k as f32 * 1.1;
-                        add_batch.line(
-                            px - back.x * 5.0 + side.x * w,
-                            py - back.y * 5.0 + side.y * w,
-                            px,
-                            py,
-                            1.9,
-                            linear_rgba_f([165, 248, 255], 0.8 - k as f32 * 0.2, 2.0),
-                        );
-                        add_batch.line(
-                            px - back.x * 5.0 - side.x * w,
-                            py - back.y * 5.0 - side.y * w,
-                            px,
-                            py,
-                            1.9,
-                            linear_rgba_f([165, 248, 255], 0.8 - k as f32 * 0.2, 2.0),
-                        );
+                    let away = screen_dir(-e.ai.dodge_direction.normalized());
+                    for k in -1..=1 {
+                        let off = k as f32 * r_vis * 0.55;
+                        let head = [sx - away[1] * off + away[0] * r_vis * 0.5, cy + away[0] * off + away[1] * r_vis * 0.5];
+                        add_batch.comet(head, [head[0] + away[0] * 34.0, head[1] + away[1] * 34.0], 3.0, CometStyle::Spark, clock, seed, linear_rgba_f([165, 248, 255], 0.85, 1.2));
                     }
                 }
             }
@@ -4003,273 +4191,64 @@ fn draw_enemy_status_overlays(
                 if e.ai.shield_channel_left > 0.0 {
                     // Visible interruptible Aegis Recharge channeling ring
                     let prog = (1.0 - e.ai.shield_channel_left / 0.80).clamp(0.0, 1.0);
-                    let rx = (r_vis + 11.0) * SQRT_2 * ISO_SCALE_X;
-                    let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
-                    add_batch.ring(
-                        sx,
-                        sy - 4.0,
-                        rx,
-                        ry,
-                        1.8,
-                        linear_rgba_f(affix_col, 0.35 + prog * 0.45, 1.7),
-                    );
-                    add_batch.arc_aspect(
-                        sx,
-                        sy - 4.0,
-                        rx,
-                        3.4,
-                        -FRAC_PI_2,
-                        TAU * prog,
-                        ISO_SCALE_Y / ISO_SCALE_X,
-                        linear_rgba_f([185, 245, 255], 0.92, 2.2),
-                    );
-                }
-                if e.shield > 0 {
-                    let pulse = if reduce_motion {
-                        0.0
-                    } else {
-                        0.5 + 0.5 * (et * 2.6).sin()
-                    };
-                    let radius = er + pulse * 2.0;
-                    add_batch.ring(
-                        sx,
-                        cy,
-                        radius,
-                        radius * 0.82,
-                        2.6,
-                        linear_rgba(affix_col, (160.0 + pulse * 65.0) as u8, 1.8),
-                    );
-                    for i in 0..4 {
-                        let a = spin + i as f32 * (TAU / 4.0);
-                        add_batch.circle(
-                            sx + a.cos() * radius,
-                            cy + a.sin() * radius * 0.72,
-                            2.5,
-                            linear_rgba([210, 238, 255], 235, 1.75),
-                        );
-                    }
+                    add_batch.sigil(feet, ground_px(r_vis + 17.0), prog, true, clock * 3.0, linear_rgba_f([185, 245, 255], 0.95, 1.2));
+                    add_batch.light_pillar(feet, r_vis * 0.9, r_vis * 3.4, clock, seed, linear_rgba_f([150, 230, 255], 0.4 + 0.5 * prog, 1.1));
                 }
             }
             "reflector" => {
+                // A short facing plate while the reflect is ready.
                 if e.ai.reflect_cd_left <= 0.0 {
-                    add_batch.arc(sx, cy, er, 2.6, spin, 2.2, linear_rgba(affix_col, 225, 1.8));
-                    add_batch.arc(
-                        sx,
-                        cy,
-                        er,
-                        2.6,
-                        spin + PI,
-                        2.2,
-                        linear_rgba([255, 225, 110], 215, 1.8),
-                    );
-                } else {
-                    let frac =
-                        (1.0 - e.ai.reflect_cd_left / ELITE_REFLECT_COOLDOWN).clamp(0.0, 1.0);
-                    if frac > 0.01 {
-                        add_batch.arc(
-                            sx,
-                            cy,
-                            er,
-                            1.4,
-                            -FRAC_PI_2,
-                            TAU * frac,
-                            linear_rgba(affix_col, 45, 1.2),
-                        );
+                    let spin = if reduce_motion { 0.0 } else { et * 1.6 };
+                    let rim = |a: f32| [sx + a.cos() * (r_vis + 8.0), cy + a.sin() * (r_vis + 8.0)];
+                    for k in 0..3 {
+                        let a = spin + k as f32 * 0.4;
+                        add_batch.energy_beam(rim(a), rim(a + 0.4), 2.2, 0.85, clock, seed, linear_rgba_f(affix_col, 1.0, 1.0));
                     }
                 }
             }
-            "splitter" => {
-                for s in 0..2 {
-                    let a = spin * 1.4 + s as f32 * PI;
-                    add_batch.circle(
-                        sx + a.cos() * er,
-                        cy + a.sin() * er * 0.72,
-                        3.4,
-                        linear_rgba(affix_col, 235, 1.9),
-                    );
-                }
-                add_batch.ring(
-                    sx,
-                    cy,
-                    er * 0.95,
-                    er * 0.72,
-                    1.6,
-                    linear_rgba(affix_col, 145, 1.5),
-                );
-            }
             "mender" => {
-                let pulse = if reduce_motion {
-                    0.0
-                } else {
-                    e.ai.mender_pulse.clamp(0.0, 1.0)
-                };
-                let heal_col = affix_col;
-                let mender_rx = ELITE_MENDER_RADIUS * SQRT_2 * ISO_SCALE_X;
-                let mender_ry = mender_rx * (ISO_SCALE_Y / ISO_SCALE_X);
-                let ground_alpha = if e.ai.mender_pulse > 0.01 {
-                    let p_wave = if reduce_motion {
-                        1.0
-                    } else {
-                        0.65 + 0.35 * (et * 10.0).sin().abs()
-                    };
-                    (40.0 + 100.0 * e.ai.mender_pulse.clamp(0.0, 1.0) * p_wave).round() as u8
-                } else {
-                    40
-                };
-                add_batch.ring(
-                    sx,
-                    sy - 6.0,
-                    mender_rx,
-                    mender_ry,
-                    if e.ai.mender_pulse > 0.01 { 2.4 } else { 1.6 },
-                    linear_rgba(heal_col, ground_alpha, 1.4),
-                );
-                add_batch.ring(
-                    sx,
-                    cy,
-                    er + pulse * 5.0,
-                    (er + pulse * 5.0) * 0.84,
-                    2.4 + pulse,
-                    linear_rgba(heal_col, (145.0 + pulse * 100.0) as u8, 1.75),
-                );
-                let mark_y = cy + r_vis + 6.0;
-                let mark_alpha = (210.0 + pulse * 45.0) as u8;
-                add_batch.line(
-                    sx - 4.0,
-                    mark_y,
-                    sx + 4.0,
-                    mark_y,
-                    2.2,
-                    linear_rgba(heal_col, mark_alpha, 1.8),
-                );
-                add_batch.line(
-                    sx,
-                    mark_y - 4.0,
-                    sx,
-                    mark_y + 4.0,
-                    2.2,
-                    linear_rgba(heal_col, mark_alpha, 1.8),
-                );
-                if pulse > 0.05 {
-                    add_batch.glow(
-                        sx,
-                        cy,
-                        r_vis * 1.8,
-                        2.0,
-                        linear_rgba(heal_col, (65.0 * pulse) as u8, 1.2),
-                    );
+                let pulse = e.ai.mender_pulse.clamp(0.0, 1.0);
+                let rx = ground_px(ELITE_MENDER_RADIUS);
+                add_batch.sigil(feet, rx / 0.94, pulse, false, clock * 0.5, linear_rgba_f(affix_col, 0.2 + 0.5 * pulse, 1.0));
+                if pulse > 0.01 {
+                    add_batch.blast_ring(feet, rx, 1.0 - pulse, 0.035, seed, linear_rgba_f(affix_col, 0.85, 1.1));
                 }
             }
             "warden" => {
-                let pulse = if reduce_motion {
-                    0.0
-                } else {
-                    0.5 + 0.5 * (et * 2.4).sin()
-                };
-                let ward_col = affix_col;
-                let aura_rx = ELITE_WARD_RADIUS * SQRT_2 * ISO_SCALE_X * (1.0 + pulse * 0.025);
-                let aura_ry = aura_rx * (ISO_SCALE_Y / ISO_SCALE_X);
-                let aspect = ISO_SCALE_Y / ISO_SCALE_X;
-                add_batch.ring(
-                    sx,
-                    sy - 6.0,
-                    aura_rx,
-                    aura_ry,
-                    2.2,
-                    linear_rgba(ward_col, (70.0 + pulse * 35.0) as u8, 1.35),
-                );
-                let hex_rot = if reduce_motion { 0.0 } else { et * 0.55 };
-                for i in 0..6 {
-                    add_batch.arc_aspect(
-                        sx,
-                        sy - 6.0,
-                        aura_rx * 0.96,
-                        2.0,
-                        hex_rot + i as f32 * (TAU / 6.0),
-                        0.46,
-                        aspect,
-                        linear_rgba_f([165, 218, 255], 0.35 + pulse * 0.25, 1.6),
-                    );
-                }
+                let rx = ground_px(ELITE_WARD_RADIUS);
+                add_batch.sigil(feet, rx / 0.94, 1.0, false, clock * 0.3, linear_rgba_f(affix_col, 0.2, 1.0));
                 // Expanding Bulwark Pulse ripple right after the pulse fires (cd resets near 4.5s).
                 if e.ai.elite_action_cd > 3.7 {
                     let rp = (1.0 - (e.ai.elite_action_cd - 3.7) / 0.8).clamp(0.0, 1.0);
-                    add_batch.ring(
-                        sx,
-                        sy - 6.0,
-                        aura_rx * (0.25 + 0.75 * rp),
-                        aura_ry * (0.25 + 0.75 * rp),
-                        3.2 * (1.0 - rp * 0.6),
-                        linear_rgba_f([180, 232, 255], (1.0 - rp) * 0.78, 2.0),
-                    );
-                }
-                for i in 0..3 {
-                    let ang = if reduce_motion { 0.0 } else { et * 0.8 } + i as f32 * (TAU / 3.0);
-                    let nx = sx + ang.cos() * (r_vis + 7.0);
-                    let ny = cy + ang.sin() * (r_vis + 7.0) * 0.72;
-                    add_batch.circle(nx, ny, 2.6, linear_rgba([190, 225, 255], 230, 1.65));
+                    add_batch.blast_ring(feet, rx * (0.25 + 0.75 * rp), rp * 0.8, 0.045, seed, linear_rgba_f([180, 232, 255], 0.9, 1.15));
                 }
             }
-            _ => {
-                add_batch.ring(
-                    sx,
-                    cy,
-                    er,
-                    er * 0.85,
-                    2.0,
-                    linear_rgba(affix_col, 190, 1.75),
-                );
-            }
+            _ => {}
         }
     }
 
+    // A faint hex bubble: the shield reads without covering the model.
     if e.shield > 0 {
-        let shield_spin = if reduce_motion { 0.0 } else { et * 0.8 };
-        let hex = reg_poly(sx, cy, r_vis + 5.0, 6, shield_spin, 0.82);
-        alpha_batch.polygon(&hex, linear_rgba([80, 195, 255], 34, 1.0));
-        add_batch.polyline_closed(&hex, 2.2, linear_rgba([125, 230, 255], 215, 1.75));
-    }
-
-    if warded_by_other {
-        let ward_col = [145, 205, 255];
-        let spin = if reduce_motion { 0.0 } else { et * 0.5 };
-        for offset in [0.0_f32, PI] {
-            add_batch.arc(
-                sx,
-                cy,
-                r_vis + 4.0,
-                1.6,
-                spin + offset,
-                PI * 0.42,
-                linear_rgba(ward_col, 165, 1.55),
-            );
-        }
+        // Only the Aegis elite gets a strong one; packs of shielded grunts stay readable.
+        let strong = e.is_elite && e.elite_affix == "shielded";
+        add_batch.bubble(
+            [sx, cy],
+            r_vis + 7.0,
+            if strong { 1.0 } else { 0.3 },
+            0.0,
+            0.0,
+            clock + seed * 9.0,
+            linear_rgba([70, 196, 255], if strong { 210 } else { 115 }, 1.0),
+        );
     }
 
     if now < e.stun_until {
-        let sy_stun = cy + r_vis + 5.0;
+        let y = cy + r_vis + 9.0;
         let a = if reduce_motion { 0.0 } else { et * 7.5 };
-        add_batch.arc(
-            sx,
-            cy,
-            r_vis + 3.0,
-            2.0,
-            a,
-            1.8,
-            linear_rgba([195, 245, 255], 220, 1.9),
-        );
-        add_batch.circle(
-            sx + a.cos() * 9.0,
-            sy_stun,
-            2.2,
-            linear_rgba([225, 250, 255], 240, 2.0),
-        );
-        add_batch.circle(
-            sx - a.cos() * 9.0,
-            sy_stun,
-            2.2,
-            linear_rgba([175, 230, 255], 240, 2.0),
-        );
+        let orbit = |a: f32| [sx + a.cos() * 11.0, y + a.sin() * 3.6];
+        for k in [0.0, PI] {
+            add_batch.comet(orbit(a + k), orbit(a + k - 1.1), 2.8, CometStyle::Friendly, clock, seed, linear_rgba([170, 225, 255], 240, 1.3));
+        }
     }
 }
 
@@ -4735,6 +4714,89 @@ fn draw_non_boss_enemy(
     }
 }
 
+/// Entrance impact ring and the signature-cast rune circle, all on the floor.
+#[allow(clippy::too_many_arguments)]
+fn draw_boss_state_ground(
+    e: &Enemy,
+    sx: f32,
+    sy: f32,
+    r: f32,
+    spin: f32,
+    broken: bool,
+    reduce_motion: bool,
+    batch: &mut SdfBatch,
+) {
+    let (x, y) = (sx, sy - 6.0);
+    let accent = boss_accent(&e.behavior);
+    let seed = (e.id % 97) as f32 / 97.0;
+
+    if e.t >= BOSS_DESCENT_SECONDS && e.t < BOSS_ENTRY_SECONDS {
+        let u = (e.t - BOSS_DESCENT_SECONDS) / (BOSS_ENTRY_SECONDS - BOSS_DESCENT_SECONDS);
+        let ease = if reduce_motion { 0.7 } else { 1.0 - (1.0 - u).powi(3) };
+        let rx = r * (1.4 + 3.4 * ease);
+        batch.scorch([x, y], r * 3.2, u * 0.5, 1.0, seed, linear_rgba_f(accent, 0.9, 1.0));
+        batch.blast_ring([x, y], rx, 0.2 + u * 0.7, 0.05, seed, linear_rgba_f(mix_rgb(accent, [255, 236, 210], 0.2), 0.9, 1.05));
+        for i in 0..10 {
+            let p = on_ground([x, y], rx * 0.8, i as f32 * (TAU / 10.0) + seed * TAU);
+            batch.smoke(p, r * 0.5, 0.2 + 0.7 * u, (seed + 0.1 * i as f32).fract(), linear_rgba_f(SMOKE_DARK, 0.8, 1.0));
+        }
+    }
+
+    let Some(cast) = e.ai.signature.filter(|_| !broken) else {
+        return;
+    };
+    let grow = (cast.t / 0.4).clamp(0.0, 1.0);
+    let turn = if reduce_motion { 0.0 } else { spin };
+    let outer = r * 2.7 * (0.6 + 0.4 * grow);
+    batch.vortex([x, y], outer * 0.9, 1.6, turn, linear_rgba_f(accent, 0.45 * grow, 1.0));
+    batch.sigil([x, y], outer / 0.94, grow, true, turn, linear_rgba_f(accent, 0.95 * grow, 1.25));
+    // Energy streams converging on the body.
+    for i in 0..8 {
+        let a = -turn * 0.35 + i as f32 * (TAU / 8.0);
+        let phase = if reduce_motion {
+            0.5
+        } else {
+            (cast.t * 1.6 + i as f32 * 0.37).fract()
+        };
+        let far = r * (3.9 - 2.6 * phase);
+        batch.comet(
+            on_ground([x, y], far, a),
+            on_ground([x, y], far + r * 1.4, a - 0.25),
+            3.4,
+            CometStyle::Spark,
+            turn,
+            i as f32 * 0.12,
+            linear_rgba_f(mix_rgb(accent, [255, 255, 255], 0.25), grow * (0.35 + 0.65 * phase), 1.3),
+        );
+    }
+}
+
+/// Gold shards and stars circling above a broken boss.
+fn draw_stun_shards(
+    sx: f32,
+    cy: f32,
+    r: f32,
+    now: f32,
+    reduce_motion: bool,
+    batch: &mut SdfBatch,
+) {
+    let turn = if reduce_motion { 0.4 } else { now * 3.4 };
+    let gold = [255, 196, 64];
+    let orbit = |a: f32| [sx + a.cos() * r * 1.15, cy + r * 1.25 + a.sin() * r * 0.34];
+    for i in 0..6 {
+        let a = turn + i as f32 * (TAU / 6.0);
+        let at = orbit(a);
+        batch.comet(at, orbit(a - 0.75), 4.2, CometStyle::Friendly, turn, i as f32 * 0.16, linear_rgba_f(gold, 0.95, 1.2));
+        if i % 2 == 0 {
+            if reduce_motion {
+                batch.glow(at[0], at[1], 10.0, 1.8, linear_rgba_f(gold, 0.6, 1.2));
+            } else {
+                batch.star_flash(at, 17.0, 0.2, a * 0.5, 0.2, linear_rgba_f(gold, 0.95, 1.1));
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_boss(
     e: &Enemy,
@@ -4768,6 +4830,13 @@ fn draw_boss(
     } else {
         mix_rgb(base, [255, 218, 170], phase * 0.14)
     };
+    // A boss under sustained fire would sit permanently white; keep its colours readable.
+    let render_col = if e.hit_flash_timer > 0.0 {
+        mix_rgb(base, [255, 255, 255], 0.35)
+    } else {
+        render_col
+    };
+    let pose = boss_pose(e, state.time, reduce_motion);
     let hull_fill = linear_rgba(render_col, 250, 1.1);
     let hull_rim = linear_rgba(
         mix_rgb(render_col, [255, 255, 255], if raged { 0.62 } else { 0.42 }),
@@ -4776,7 +4845,7 @@ fn draw_boss(
     );
     let dark_plate = linear_rgba([16, 22, 36], 245, 1.0);
 
-    // 1. Tactical Lock-on Floor Ring + ambient dreadnought halo
+    // 1. Floor ring and a soft ground light, both under the model.
     let aspect = (ISO_SCALE_Y / ISO_SCALE_X).clamp(0.4, 0.6);
     let ring_r = r * 1.55 * k_spawn * (1.0 + phase * 0.025);
     let ring_rot = et
@@ -4785,120 +4854,98 @@ fn draw_boss(
         } else {
             0.85 + phase * 0.18
         };
+    alpha_batch.ellipse_glow(
+        sx,
+        sy - 6.0,
+        r * 2.0,
+        r * 2.0 * aspect,
+        1.6,
+        linear_rgba_f(rage_col, 40.0 / 255.0, 1.0),
+    );
     for s in 0..3 {
         let a = ring_rot + s as f32 * (TAU / 3.0);
-        let ring_alpha = if raged { 0.85 } else { 0.48 + phase * 0.11 };
-        add_batch.arc_aspect(
+        alpha_batch.arc_aspect(
             sx,
             sy - 4.0,
             ring_r,
-            3.0 + phase * 0.35,
+            2.6 + phase * 0.35,
             a,
             1.35,
             aspect,
-            linear_rgba_f(rage_col, ring_alpha, 1.65),
+            linear_rgba_f(rage_col, if raged { 0.8 } else { 0.45 + phase * 0.11 }, 1.1),
         );
     }
-    add_batch.glow(
-        sx,
-        cy,
-        r * (2.1 + phase * 0.08),
-        1.8,
-        linear_rgba_f(
-            rage_col,
-            if raged { 0.52 } else { 0.30 + phase * 0.08 },
-            1.7,
-        ),
-    );
-    if phase >= 1.0 {
-        let mote_count = phase as usize + 1;
-        for i in 0..mote_count {
-            let angle = et * (1.35 + phase * 0.24) + i as f32 * (TAU / mote_count as f32);
-            let mx = sx + angle.cos() * ring_r;
-            let my = sy - 4.0 + angle.sin() * ring_r * aspect;
-            add_batch.circle(mx, my, 1.8 + phase * 0.45, linear_rgba(rage_col, 220, 1.7));
-            add_batch.glow(mx, my, 4.5 + phase, 2.2, linear_rgba(rage_col, 80, 1.25));
+    draw_boss_state_ground(e, sx, sy, r, ring_rot, pose.broken, reduce_motion, alpha_batch);
+    // Rage embers rise off the armour; they carry the heat without flooding the body in colour.
+    if raged && !reduce_motion {
+        for i in 0..6 {
+            let seed = i as f32 * 0.37;
+            let t = (et * 0.45 + seed).fract();
+            let ex = sx + ((i as f32) * 2.9).sin() * r * 0.7;
+            let ey = cy + r * 0.1 + t * r * 1.6;
+            let fade = (1.0 - t) * (t * 6.0).min(1.0);
+            add_batch.circle(ex, ey, 1.4, linear_rgba_f([255, 170, 110], fade * 0.9, 2.0));
         }
     }
-
-    // Brute telegraph lanes, Seismic Stomp fissures & Boulder landing cues
+    // Brute charge lane, leap landing marker and boulder landing cues
     if e.behavior == "boss_brute" {
         if let Some((dir, len)) = brute_charge_lane(e, state.room_radius, &state.map_type) {
             let (lx, ly) = to_iso_cam(e.pos + dir * len, cam_world, view_w, view_h, shake);
-            let lane_a = ((150.0 + 60.0 * (et * 12.0).sin()) / 255.0).clamp(0.0, 1.0);
-            add_batch.line(
-                sx,
-                sy,
-                lx,
-                ly,
-                9.0,
-                linear_rgba_f([255, 65, 65], lane_a * 0.72, 1.8),
+            draw_aim_lane(
+                alpha_batch,
+                [sx, sy],
+                [lx, ly],
+                e.radius,
+                telegraph_color([255, 65, 65], state.runtime.colorblind_palette),
+                windup,
+                e.ai.sub_timer,
+                et,
+                reduce_motion,
             );
-            add_batch.line(
-                sx,
-                sy,
-                lx,
-                ly,
-                3.0,
-                linear_rgba_f([255, 225, 200], lane_a, 2.2),
-            );
-        } else if e.ai.sub_state == EnemySubState::BruteSeismicWindup {
-            let quake_r = 115.0 * SQRT_2 * ISO_SCALE_X;
-            let iso_aspect = ISO_SCALE_Y / ISO_SCALE_X;
-            alpha_batch.ellipse(
-                sx,
-                sy,
-                quake_r,
-                quake_r * iso_aspect,
-                0.0,
-                linear_rgba_f([255, 92, 52], 0.08 + windup * 0.14, 1.1),
-            );
-            add_batch.ring(
-                sx,
-                sy,
-                quake_r,
-                quake_r * iso_aspect,
-                2.8,
-                linear_rgba_f([255, 138, 72], 0.55 + windup * 0.4, 1.9),
-            );
-            let aim = safe_dir(e.ai.charge_dir, Vec2::new(1.0, 0.0));
-            let reach = state.room_radius * 1.45;
-            for deg in [-28.0_f32, 0.0, 28.0] {
-                let fdir = aim.rotated_deg(deg);
-                let (ex, ey) = to_iso_cam(e.pos + fdir * reach, cam_world, view_w, view_h, shake);
-                add_batch.line(
-                    sx,
-                    sy,
-                    ex,
-                    ey,
-                    4.0 + windup * 2.5,
-                    linear_rgba_f([255, 118, 58], 0.35 + windup * 0.45, 1.85),
-                );
-                add_batch.line(
-                    sx,
-                    sy,
-                    ex,
-                    ey,
-                    1.6,
-                    linear_rgba_f([255, 232, 188], 0.5 + windup * 0.42, 2.0),
-                );
+        } else if matches!(
+            e.ai.sub_state,
+            EnemySubState::BruteLeapWindup | EnemySubState::BruteLeap
+        ) {
+            if e.ai.sub_state == EnemySubState::BruteLeap {
+                // A tight dark shadow under the body shows where it is over the floor.
+                let u = brute_leap_progress(e);
+                let rx = r * (1.5 - 2.4 * u * (1.0 - u));
+                let ry = rx * (ISO_SCALE_Y / ISO_SCALE_X);
+                alpha_batch.ellipse(sx, sy - 6.0, rx, ry, 0.0, linear_rgba_f([0, 0, 0], 0.6, 1.0));
             }
+            let left = e.ai.sub_timer
+                + if e.ai.sub_state == EnemySubState::BruteLeapWindup {
+                    BRUTE_LEAP_TIME
+                } else {
+                    0.0
+                };
+            let (lx, ly) = to_iso_cam(e.ai.move_target, cam_world, view_w, view_h, shake);
+            draw_ground_warning(
+                alpha_batch,
+                [lx, ly],
+                brute_leap_radius(e) * SQRT_2 * ISO_SCALE_X,
+                1.0 - left / (BRUTE_LEAP_WINDUP + BRUTE_LEAP_TIME),
+                telegraph_color([255, 96, 40], state.runtime.colorblind_palette),
+                left,
+                et,
+                reduce_motion,
+            );
         } else if e.ai.sub_state == EnemySubState::BruteBoulderWindup {
-            let iso_aspect = ISO_SCALE_Y / ISO_SCALE_X;
-            let br = 54.0 * SQRT_2 * ISO_SCALE_X;
             for pos in
                 e.ai.summon_targets
                     .iter()
                     .take(e.ai.summon_target_count as usize)
             {
                 let (bx, by) = to_iso_cam(*pos, cam_world, view_w, view_h, shake);
-                add_batch.ring(
-                    bx,
-                    by,
-                    br,
-                    br * iso_aspect,
-                    2.2,
-                    linear_rgba_f([255, 142, 68], 0.45 + windup * 0.45, 1.8),
+                draw_ground_warning(
+                    alpha_batch,
+                    [bx, by],
+                    54.0 * SQRT_2 * ISO_SCALE_X,
+                    windup,
+                    [255, 132, 60],
+                    e.ai.sub_timer,
+                    et,
+                    reduce_motion,
                 );
             }
         }
@@ -4925,7 +4972,7 @@ fn draw_boss(
             sector_start,
             sweep * 2.0,
             iso_aspect,
-            linear_rgba_f([255, 85, 210], 0.06 + windup * 0.07, 1.1),
+            linear_rgba_f([255, 85, 210], 0.018 + windup * 0.022, 1.0),
         );
         add_batch.arc_aspect(
             sx,
@@ -4937,26 +4984,19 @@ fn draw_boss(
             iso_aspect,
             linear_rgba_f([255, 130, 235], 0.35 + windup * 0.35, 1.5),
         );
-        let warning_alpha = (105.0 + windup * 100.0) as u8;
         for offset in [-sweep, 0.0, sweep] {
             let end = e.pos + locked_dir.rotated_rad(offset) * reach;
             let (ex, ey) = to_iso_cam(end, cam_world, view_w, view_h, shake);
-            let center = offset == 0.0;
-            add_batch.line(
-                sx,
-                sy,
-                ex,
-                ey,
-                if center { 3.4 } else { 2.0 },
-                linear_rgba(
-                    if center {
-                        [255, 205, 250]
-                    } else {
-                        [255, 95, 190]
-                    },
-                    if center { warning_alpha } else { 82 },
-                    if center { 1.9 } else { 1.35 },
-                ),
+            draw_aim_lane(
+                alpha_batch,
+                [sx, sy],
+                [ex, ey],
+                if offset == 0.0 { 16.0 } else { 12.0 },
+                telegraph_color([255, 95, 190], state.runtime.colorblind_palette),
+                windup,
+                e.ai.sub_timer,
+                et,
+                reduce_motion,
             );
         }
     }
@@ -4968,26 +5008,19 @@ fn draw_boss(
             Vec2::new(1.0, 0.0)
         };
         let reach = state.room_radius * 1.8;
-        let alpha = (112.0 + windup * 110.0) as u8;
         for offset in [-24.0_f32, 0.0, 24.0] {
             let end = e.pos + aim.rotated_deg(offset) * reach;
             let (ex, ey) = to_iso_cam(end, cam_world, view_w, view_h, shake);
-            let core = offset == 0.0;
-            add_batch.line(
-                sx,
-                sy,
-                ex,
-                ey,
-                if core { 3.1 } else { 2.0 },
-                linear_rgba(
-                    if core {
-                        [255, 230, 255]
-                    } else {
-                        [255, 125, 230]
-                    },
-                    alpha,
-                    if core { 1.95 } else { 1.45 },
-                ),
+            draw_aim_lane(
+                alpha_batch,
+                [sx, sy],
+                [ex, ey],
+                12.0,
+                telegraph_color([255, 125, 230], state.runtime.colorblind_palette),
+                windup,
+                e.ai.sub_timer,
+                et,
+                reduce_motion,
             );
         }
     }
@@ -5032,29 +5065,21 @@ fn draw_boss(
                 add_batch.circle(mx, my, 3.0 + windup * 2.0, linear_rgba_f(color, 0.68, 1.6));
             }
         } else if e.ai.sub_state == EnemySubState::QueenEggArtilleryWindup {
-            let iso_aspect = ISO_SCALE_Y / ISO_SCALE_X;
-            let ring_r = 28.0 * SQRT_2 * ISO_SCALE_X;
             for pos in
                 e.ai.summon_targets
                     .iter()
                     .take(e.ai.summon_target_count as usize)
             {
                 let (mx, my) = to_iso_cam(*pos, cam_world, view_w, view_h, shake);
-                add_batch.ring(
-                    mx,
-                    my,
-                    ring_r,
-                    ring_r * iso_aspect,
-                    2.4,
-                    linear_rgba_f([255, 118, 225], 0.45 + windup * 0.48, 1.85),
-                );
-                add_batch.line(
-                    sx,
-                    sy,
-                    mx,
-                    my,
-                    1.5,
-                    linear_rgba_f([255, 145, 238], 0.22 + windup * 0.25, 1.4),
+                draw_ground_warning(
+                    alpha_batch,
+                    [mx, my],
+                    28.0 * SQRT_2 * ISO_SCALE_X,
+                    windup,
+                    [255, 100, 190],
+                    e.ai.sub_timer,
+                    et,
+                    reduce_motion,
                 );
             }
         } else if e.ai.sub_state == EnemySubState::QueenRallyWindup {
@@ -5070,21 +5095,16 @@ fn draw_boss(
             );
         } else if e.ai.sub_state == EnemySubState::QueenSwoopWindup {
             let (tx, ty) = to_iso_cam(e.ai.dash_target, cam_world, view_w, view_h, shake);
-            add_batch.line(
-                sx,
-                sy,
-                tx,
-                ty,
-                6.0,
-                linear_rgba_f([235, 92, 245], 0.36 + windup * 0.42, 1.75),
-            );
-            add_batch.line(
-                sx,
-                sy,
-                tx,
-                ty,
-                2.0,
-                linear_rgba_f([255, 232, 255], 0.65 + windup * 0.3, 2.0),
+            draw_aim_lane(
+                alpha_batch,
+                [sx, sy],
+                [tx, ty],
+                e.radius,
+                telegraph_color([235, 92, 245], state.runtime.colorblind_palette),
+                windup,
+                e.ai.sub_timer,
+                et,
+                reduce_motion,
             );
         } else if e.ai.sub_state == EnemySubState::QueenVolleyTelegraph {
             // The fan has a locked aim direction. Its outer rails match the shot spread,
@@ -5098,26 +5118,16 @@ fn draw_boss(
             for offset in [-28.0_f32, 0.0, 28.0] {
                 let end = e.pos + aim.rotated_deg(offset) * reach;
                 let (ex, ey) = to_iso_cam(end, cam_world, view_w, view_h, shake);
-                let center = offset == 0.0;
-                add_batch.line(
-                    sx,
-                    sy,
-                    ex,
-                    ey,
-                    if center { 3.2 } else { 2.0 },
-                    linear_rgba(
-                        if center {
-                            [255, 230, 255]
-                        } else {
-                            [255, 105, 220]
-                        },
-                        if center {
-                            (105.0 + windup * 135.0) as u8
-                        } else {
-                            112
-                        },
-                        if center { 2.0 } else { 1.45 },
-                    ),
+                draw_aim_lane(
+                    alpha_batch,
+                    [sx, sy],
+                    [ex, ey],
+                    12.0,
+                    telegraph_color([255, 105, 220], state.runtime.colorblind_palette),
+                    windup,
+                    e.ai.sub_timer,
+                    et,
+                    reduce_motion,
                 );
             }
         }
@@ -5631,13 +5641,16 @@ fn draw_boss(
             let ang = base_ang + (i as f32) * (TAU / 8.0);
             let dir = Vec2::new(ang.cos(), ang.sin());
             let (ex, ey) = to_iso_cam(e.pos + dir * reach, cam_world, view_w, view_h, shake);
-            add_batch.line(
-                sx,
-                sy,
-                ex,
-                ey,
-                2.2 + windup * 1.4,
-                linear_rgba_f([195, 128, 255], 0.38 + windup * 0.45, 1.9),
+            draw_aim_lane(
+                alpha_batch,
+                [sx, sy],
+                [ex, ey],
+                14.0,
+                telegraph_color([195, 128, 255], state.runtime.colorblind_palette),
+                windup,
+                e.ai.sub_timer,
+                et,
+                reduce_motion,
             );
         }
     } else if e.behavior == "boss_eclipse_archon"
@@ -5659,13 +5672,16 @@ fn draw_boss(
         for lane in thunder_cage_lanes(e, state.room_radius).filter(|lane| !lane.crosscut) {
             let (x0, y0) = to_iso_cam(lane.start, cam_world, view_w, view_h, shake);
             let (x1, y1) = to_iso_cam(lane.end, cam_world, view_w, view_h, shake);
-            add_batch.line(
-                x0,
-                y0,
-                x1,
-                y1,
-                2.4 + windup * 1.8,
-                linear_rgba_f([255, 235, 110], 0.35 + windup * 0.45, 1.8),
+            draw_aim_lane(
+                alpha_batch,
+                [x0, y0],
+                [x1, y1],
+                14.0,
+                telegraph_color([255, 235, 110], state.runtime.colorblind_palette),
+                windup,
+                e.ai.sub_timer,
+                et,
+                reduce_motion,
             );
         }
         let (count, spread, speed, ttl) = thunder_cage_fan(e, state.room_radius, state.wave);
@@ -5694,13 +5710,16 @@ fn draw_boss(
         for (a, b) in thunder_tripwire_segments(e) {
             let (x0, y0) = to_iso_cam(a, cam_world, view_w, view_h, shake);
             let (x1, y1) = to_iso_cam(b, cam_world, view_w, view_h, shake);
-            add_batch.line(
-                x0,
-                y0,
-                x1,
-                y1,
-                2.4 + windup * 1.8,
-                linear_rgba_f([255, 235, 110], 0.35 + windup * 0.45, 1.8),
+            draw_aim_lane(
+                alpha_batch,
+                [x0, y0],
+                [x1, y1],
+                14.0,
+                telegraph_color([255, 235, 110], state.runtime.colorblind_palette),
+                windup,
+                e.ai.sub_timer,
+                et,
+                reduce_motion,
             );
             // Glowing Tesla anchor pylons at both endpoints of each tripwire.
             for (px, py) in [(x0, y0), (x1, y1)] {
@@ -5765,7 +5784,14 @@ fn draw_boss(
         }
     }
 
-    if crate::render::models3d::draw_boss_model_posed(
+    // Stunned bosses flicker between their colour and gold.
+    let model_col = if pose.broken && !reduce_motion && (state.time * 9.0).sin() > 0.35 {
+        mix_rgb(render_col, [255, 214, 100], 0.5)
+    } else {
+        render_col
+    };
+    let (alpha_start, add_start) = (alpha_batch.instances.len(), add_batch.instances.len());
+    let modeled = crate::render::models3d::draw_boss_model_posed(
         e,
         alpha_batch,
         add_batch,
@@ -5774,10 +5800,19 @@ fn draw_boss(
         boss_model_scale(&e.behavior, r),
         et,
         windup,
-        render_col,
+        model_col,
         reduce_motion,
         state.runtime.colorblind_palette,
-    ) {
+    );
+    if pose.tilt != 0.0 {
+        let none = [0.0, 0.0];
+        pose_instances(alpha_batch, alpha_start, [sx, cy], [1.0, 1.0], pose.tilt, none);
+        pose_instances(add_batch, add_start, [sx, cy], [1.0, 1.0], pose.tilt, none);
+    }
+    if pose.broken {
+        draw_stun_shards(sx, cy, r, state.time, reduce_motion, add_batch);
+    }
+    if modeled {
         return;
     }
 
@@ -6344,12 +6379,29 @@ fn draw_powerup(
     ui_text: &mut TextBatch,
     ui_scale: f32,
 ) {
-    let col = powerup_color(&pu.kind);
-    let _ = powerup_meta(&pu.kind);
+    // Weapon pods wear the colour of the shots they give.
+    let col = match pu.weapon_key.as_deref() {
+        Some("spread") => [255, 200, 100],
+        Some("rapid") => [255, 238, 120],
+        Some("heavy") => [255, 104, 92],
+        Some("plasma") => [170, 120, 255],
+        Some("railgun") => [120, 245, 255],
+        Some("flak") => [255, 150, 60],
+        Some("mortar") => [255, 118, 58],
+        _ => powerup_color(&pu.kind),
+    };
+    // Hard blink through the last two seconds; a steady dim state when motion is reduced.
+    let expiring = pu.ttl < 2.0;
+    let calm = motion_t == 0.0;
+    if expiring && !calm && (pu.ttl * 7.0).fract() < 0.4 {
+        return;
+    }
+    let strength = if expiring && calm { 0.55 } else { 1.0 };
     draw_powerup_pickup(
         pu.pos,
         &pu.kind,
-        pu.ttl,
+        pu.weapon_key.as_deref(),
+        strength,
         col,
         player_pos,
         cam_world,
@@ -6364,6 +6416,250 @@ fn draw_powerup(
         ui_text,
         ui_scale,
     );
+}
+
+/// Seed that stays fixed for one shot: its damage, speed and (unless it homes) its heading.
+fn shot_seed(p: &Projectile) -> f32 {
+    let heading = if p.homing_left > 0.0 {
+        0
+    } else {
+        (p.vel.y.atan2(p.vel.x) * 40.0).round() as i32
+    };
+    hash_u32((p.damage as u32) ^ ((p.vel.length().round() as u32) << 10) ^ ((heading as u32) << 20))
+}
+
+/// Screen point `len` px behind `head` when travelling along `dir`.
+fn behind([x, y]: [f32; 2], dir: [f32; 2], len: f32) -> [f32; 2] {
+    [x - dir[0] * len, y - dir[1] * len]
+}
+
+/// Enemy shot: white-hot core, tinted shell and the dark rim no player shot has.
+#[allow(clippy::too_many_arguments)]
+fn draw_enemy_orb(
+    batch: &mut SdfBatch,
+    head: [f32; 2],
+    dir: [f32; 2],
+    r: f32,
+    tail: f32,
+    color: [u8; 3],
+    time: f32,
+    seed: f32,
+) {
+    // A solid backing keeps the rim dark even where bloom piles up around it.
+    batch.circle(head[0], head[1], r * 1.34, linear_rgba([16, 3, 12], 215, 1.0));
+    batch.comet(
+        head,
+        behind(head, dir, tail),
+        r,
+        CometStyle::Hostile,
+        time,
+        seed,
+        linear_rgba_f(color, 1.0, 1.0),
+    );
+}
+
+/// Long faceted crystal with a dark outline and an energy wake; the boss spear.
+#[allow(clippy::too_many_arguments)]
+fn draw_crystal_spear(
+    alpha_batch: &mut SdfBatch,
+    add_batch: &mut SdfBatch,
+    tail: [f32; 2],
+    tip: [f32; 2],
+    half: f32,
+    color: [u8; 3],
+    time: f32,
+    seed: f32,
+) {
+    let (dx, dy) = (tip[0] - tail[0], tip[1] - tail[1]);
+    let len = dx.hypot(dy).max(1.0);
+    let d = [dx / len, dy / len];
+    let at = |back: f32, lat: f32| [tip[0] - d[0] * back - d[1] * lat, tip[1] - d[1] * back + d[0] * lat];
+    let shoulder = len * 0.34;
+    alpha_batch.comet(
+        at(len * 0.45, 0.0),
+        at(len * 1.7, 0.0),
+        half * 1.1,
+        CometStyle::Spark,
+        time,
+        seed,
+        linear_rgba_f(color, 0.9, 1.1),
+    );
+    add_batch.glow(at(shoulder, 0.0)[0], at(shoulder, 0.0)[1], half * 3.2, 1.8, linear_rgba_f(color, 0.34, 1.0));
+    alpha_batch.polygon(
+        &[at(-4.0, 0.0), at(shoulder, half + 2.2), at(len + 4.0, 0.0), at(shoulder, -half - 2.2)],
+        linear_rgba([20, 4, 14], 240, 1.0),
+    );
+    let lit = mix_rgb(color, [255, 225, 235], 0.45);
+    let shade = mix_rgb(color, [70, 8, 46], 0.45);
+    alpha_batch.triangle(tip, at(shoulder, half), at(shoulder, 0.0), linear_rgba_f(lit, 1.0, 1.15));
+    alpha_batch.triangle(tip, at(shoulder, 0.0), at(shoulder, -half), linear_rgba_f(color, 1.0, 1.1));
+    alpha_batch.triangle(at(shoulder, half), at(len, 0.0), at(shoulder, 0.0), linear_rgba_f(color, 1.0, 1.05));
+    alpha_batch.triangle(at(shoulder, 0.0), at(len, 0.0), at(shoulder, -half), linear_rgba_f(shade, 1.0, 1.0));
+    add_batch.comet(
+        at(1.0, 0.0),
+        at(len * 0.8, 0.0),
+        half * 0.45,
+        CometStyle::Spark,
+        time,
+        seed,
+        linear_rgba_f(lit, 0.9, 1.2),
+    );
+}
+
+/// Spinning blade ring with a live energy rim, lying flat over the floor.
+#[allow(clippy::too_many_arguments)]
+fn draw_blade_disc(
+    alpha_batch: &mut SdfBatch,
+    add_batch: &mut SdfBatch,
+    center: [f32; 2],
+    dir: [f32; 2],
+    color: [u8; 3],
+    time: f32,
+    seed: f32,
+) {
+    const R: f32 = 17.0;
+    let aspect = 0.62;
+    let [x, y] = center;
+    let spin = time * 13.0 + seed * TAU;
+    let at = |a: f32, r: f32| [x + a.cos() * r, y + a.sin() * r * aspect];
+    alpha_batch.comet(
+        center,
+        behind(center, dir, 44.0),
+        8.0,
+        CometStyle::Spark,
+        time,
+        seed,
+        linear_rgba_f(color, 0.6, 1.0),
+    );
+    alpha_batch.ellipse(x, y, R * 0.9, R * 0.9 * aspect, 0.0, linear_rgba([16, 6, 28], 235, 1.0));
+    let steel = mix_rgb(color, [26, 10, 48], 0.45);
+    for i in 0..5 {
+        let a = spin + i as f32 * (TAU / 5.0);
+        // Hooked blade: the tip trails the root so the spin direction reads.
+        let (root, tip, heel) = (at(a - 0.14, R * 0.62), at(a + 0.14, R + 6.0), at(a + 0.82, R * 0.70));
+        alpha_batch.triangle(at(a - 0.36, R * 0.50), at(a + 0.12, R + 9.5), at(a + 1.04, R * 0.68), linear_rgba([18, 4, 30], 250, 1.0));
+        alpha_batch.triangle(root, tip, heel, linear_rgba_f(steel, 1.0, 1.0));
+        add_batch.line(root[0], root[1], tip[0], tip[1], 1.5, linear_rgba_f(mix_rgb(color, [255, 245, 255], 0.5), 0.95, 1.1));
+    }
+    add_batch.blast_ring(center, R * 0.72, 0.0, 0.07, seed, linear_rgba_f(color, 0.85, 1.0));
+    draw_enemy_orb(alpha_batch, center, dir, 4.6, 5.0, color, time, seed);
+}
+
+/// Dark rock with glowing seams over a burning wake.
+#[allow(clippy::too_many_arguments)]
+fn draw_boulder(
+    alpha_batch: &mut SdfBatch,
+    add_batch: &mut SdfBatch,
+    [x, y]: [f32; 2],
+    dir: [f32; 2],
+    time: f32,
+    seed: f32,
+) {
+    // Burning wake behind the rock; its dark outline is the hostile rim.
+    alpha_batch.comet([x, y], behind([x, y], dir, 52.0), 9.0, CometStyle::Friendly, time, seed, linear_rgba([255, 100, 30], 255, 1.1));
+    let spin = time * 4.5 + seed * TAU;
+    let vertex = |i: usize, scale: f32| {
+        let a = spin + i as f32 * (TAU / 9.0);
+        let r = (7.6 + 5.0 * hash_u32(i as u32 * 97 + 5)) * scale;
+        [x + a.cos() * r, y + a.sin() * r * 0.92]
+    };
+    for (scale, col) in [(1.34, [18, 6, 8]), (1.12, [255, 118, 34]), (0.94, [44, 27, 27])] {
+        let outline: [[f32; 2]; 9] = std::array::from_fn(|i| vertex(i, scale));
+        alpha_batch.polygon(&outline, linear_rgba(col, 255, 1.0));
+    }
+    // Facets catch the light from above; they turn with the rock.
+    for i in [0, 3, 6] {
+        let face = [vertex(i, 0.90), vertex(i + 1, 0.90), [x - 1.5, y + 2.0]];
+        let top = face[0][1] + face[1][1] > 2.0 * y;
+        alpha_batch.polygon(&face, linear_rgba(if top { [98, 66, 54] } else { [66, 41, 37] }, 255, 1.0));
+    }
+    // One crooked molten crack splits it.
+    let crack = [vertex(1, 0.95), vertex(3, 0.30), vertex(8, 0.22), vertex(6, 0.95)];
+    for pair in crack.windows(2) {
+        add_batch.line(pair[0][0], pair[0][1], pair[1][0], pair[1][1], 2.0, linear_rgba([255, 150, 50], 240, 1.2));
+    }
+    add_batch.glow(x, y, 9.0, 1.8, linear_rgba([255, 140, 50], 120, 1.0));
+}
+
+/// Translucent sac with a curled embryo, pulsing as it flies.
+#[allow(clippy::too_many_arguments)]
+fn draw_egg_pod(
+    alpha_batch: &mut SdfBatch,
+    add_batch: &mut SdfBatch,
+    [x, y]: [f32; 2],
+    dir: [f32; 2],
+    time: f32,
+    seed: f32,
+) {
+    let beat = (time * 9.0 + seed * TAU).sin();
+    draw_enemy_orb(alpha_batch, [x, y], dir, 10.5 + beat * 0.5, 30.0, [225, 70, 205], time, seed);
+    alpha_batch.ellipse(x, y, 7.4 - beat * 0.5, 9.0 + beat * 0.6, 0.0, linear_rgba([120, 24, 122], 235, 1.0));
+    // Curled embryo: a head and a tail wrapping under it, rocking with the pulse.
+    let curl = beat * 0.25 + time * 2.0 + seed * TAU;
+    for (i, size) in [3.3_f32, 2.7, 2.1, 1.6, 1.1].into_iter().enumerate() {
+        let a = curl + i as f32 * 0.85;
+        alpha_batch.circle(x + a.cos() * 3.2, y + a.sin() * 3.8, size, linear_rgba([38, 4, 48], 235, 1.0));
+    }
+    add_batch.glow(x + curl.cos() * 3.2, y + curl.sin() * 3.8, 3.4, 1.8, linear_rgba([175, 255, 100], 230, 1.1));
+    add_batch.line(x - 6.0, y - 3.0, x - 3.0, y - 6.0, 1.1, linear_rgba([175, 255, 100], 170, 1.0));
+    add_batch.line(x + 5.5, y + 1.0, x + 4.0, y + 6.0, 1.1, linear_rgba([175, 255, 100], 170, 1.0));
+    alpha_batch.ellipse(x - 3.0, y + 4.8, 2.2, 1.3, 0.7, linear_rgba([255, 205, 250], 220, 1.1));
+}
+
+/// Iron shell with a hot seam and a sputtering fuse.
+#[allow(clippy::too_many_arguments)]
+fn draw_bomb_shell(
+    alpha_batch: &mut SdfBatch,
+    add_batch: &mut SdfBatch,
+    [x, y]: [f32; 2],
+    dir: [f32; 2],
+    urgency: f32,
+    color: [u8; 3],
+    time: f32,
+    seed: f32,
+) {
+    let beat = 0.5 + 0.5 * (time * (10.0 + 22.0 * urgency)).sin();
+    add_batch.glow(x, y, 20.0 + 6.0 * urgency, 1.8, linear_rgba_f(color, 0.20 + 0.18 * beat * urgency, 1.0));
+    draw_enemy_orb(alpha_batch, [x, y], dir, 9.6, 30.0, color, time, seed);
+    alpha_batch.circle(x, y, 7.8, linear_rgba([38, 26, 32], 255, 1.0));
+    add_batch.glow(x + 0.5, y - 2.5, 7.0, 1.8, linear_rgba_f(color, 0.45 + 0.5 * beat, 1.1));
+    alpha_batch.ellipse(x + 2.0, y + 6.6, 3.6, 2.2, -0.45, linear_rgba([104, 82, 78], 255, 1.0));
+    alpha_batch.ellipse(x - 2.6, y + 3.6, 2.6, 1.6, 0.6, linear_rgba([170, 140, 150], 200, 1.0));
+    let tip = [x + 8.0, y + 12.0];
+    alpha_batch.line(x + 2.0, y + 6.0, x + 4.0, y + 10.5, 2.0, linear_rgba([190, 150, 96], 255, 1.0));
+    alpha_batch.line(x + 4.0, y + 10.5, tip[0], tip[1], 2.0, linear_rgba([190, 150, 96], 255, 1.0));
+    alpha_batch.flame([tip[0], tip[1] - 3.0], 5.0, 15.0, 1.0, time, seed, linear_rgba([255, 140, 40], 255, 1.0));
+    if time > 0.0 {
+        add_batch.star_flash(tip, 9.0 + 3.0 * beat, 0.25, time * 7.0, 0.1, linear_rgba([255, 200, 90], 235, 1.2));
+    }
+}
+
+/// Armour-piercing shell: dark jacket, hot nose, long exhaust.
+#[allow(clippy::too_many_arguments)]
+fn draw_tank_shell(
+    alpha_batch: &mut SdfBatch,
+    head: [f32; 2],
+    dir: [f32; 2],
+    color: [u8; 3],
+    time: f32,
+    seed: f32,
+) {
+    alpha_batch.comet(
+        behind(head, dir, 8.0),
+        behind(head, dir, 50.0),
+        8.0,
+        CometStyle::Spark,
+        time,
+        seed,
+        linear_rgba_f(color, 1.0, 1.15),
+    );
+    let back = behind(head, dir, 13.0);
+    alpha_batch.line(back[0], back[1], head[0], head[1], 13.0, linear_rgba([20, 8, 8], 245, 1.0));
+    alpha_batch.line(back[0], back[1], head[0], head[1], 8.0, linear_rgba([110, 74, 62], 255, 1.0));
+    let band = behind(head, dir, 9.0);
+    let side = [-dir[1] * 4.0, dir[0] * 4.0];
+    alpha_batch.line(band[0] - side[0], band[1] - side[1], band[0] + side[0], band[1] + side[1], 2.6, linear_rgba_f(color, 1.0, 1.15));
+    draw_enemy_orb(alpha_batch, head, dir, 5.6, 8.0, color, time, seed);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6385,39 +6681,43 @@ fn draw_projectile(
     let prev = p.prev_pos.unwrap_or(p.pos);
     let pos = lerp_v2(prev, p.pos, interp);
     let (sx, sy) = to_iso_cam(pos, cam_world, view_w, view_h, shake);
+    let head = [sx, sy];
+    let seed = shot_seed(p);
+    let sd = if p.vel.length_squared() > 1e-6 {
+        screen_dir(p.vel.normalized())
+    } else {
+        [1.0, 0.0]
+    };
+    // Direction of a lobbed shell on screen: ground motion plus the climb or fall of its arc.
+    let arc_dir = |lift_rate: f32| {
+        let v = p.vel;
+        let (x, y) = ((v.x - v.y) * ISO_SCALE_X, (v.x + v.y) * ISO_SCALE_Y + lift_rate);
+        let len = x.hypot(y).max(1e-3);
+        [x / len, y / len]
+    };
 
     // Flak lobbed parabolic cluster grenade
     if p.cluster_on_death && p.owner == "player" {
         let total = 0.55_f32;
         let u = (1.0 - (p.ttl / total).clamp(0.0, 1.0)).clamp(0.0, 1.0);
         let lift = 4.0 * u * (1.0 - u) * FLAK_LIFT_PX;
-        alpha_batch.ellipse(
-            sx,
-            sy - 6.0,
-            8.0,
-            3.0,
-            0.0,
-            linear_rgba([0, 0, 0], 110, 1.0),
-        );
+        alpha_batch.ellipse(sx, sy - 6.0, 8.0, 3.0, 0.0, linear_rgba([0, 0, 0], 110, 1.0));
         if p.ttl < 0.22 {
-            let warn_r = 22.0 * (1.0 - p.ttl / 0.22);
-            add_batch.ring(
-                sx,
-                sy,
-                warn_r.max(4.0),
-                (warn_r * 0.5).max(2.0),
-                2.0,
-                linear_rgba([255, 175, 70], 160, 1.6),
-            );
+            let near = 1.0 - p.ttl / 0.22;
+            add_batch.blast_ring(head, (22.0 * near).max(4.0), 0.0, 0.08, seed, linear_rgba([255, 175, 70], 190, 1.1));
         }
         let col = if p.is_crit {
             [255, 225, 95]
         } else {
             [255, 155, 55]
         };
-        add_batch.glow(sx, sy + lift, 18.0, 1.8, linear_rgba(col, 110, 1.6));
-        alpha_batch.circle(sx, sy + lift, 5.5, linear_rgba(col, 255, 1.25));
-        add_batch.circle(sx, sy + lift, 2.5, linear_rgba([255, 245, 210], 255, 2.0));
+        let at = [sx, sy + lift];
+        let dir = arc_dir(4.0 * (1.0 - 2.0 * u) * FLAK_LIFT_PX / total);
+        alpha_batch.comet(at, behind(at, dir, 30.0), 8.0, CometStyle::Friendly, motion_t, seed, linear_rgba(col, 255, 1.1));
+        // A tumbling square slug, unlike any enemy orb.
+        let shell = reg_poly(at[0], at[1], 5.0, 4, motion_t * 9.0, 1.0);
+        alpha_batch.polygon(&shell, linear_rgba([120, 58, 24], 255, 1.0));
+        alpha_batch.circle(at[0], at[1], 2.2, linear_rgba([255, 232, 170], 255, 1.3));
         return;
     }
 
@@ -6431,96 +6731,28 @@ fn draw_projectile(
                 let lift = 4.0 * u * (1.0 - u) * 58.0;
                 let landing = pos + p.vel * p.ttl.max(0.0);
                 let (lx, ly) = to_iso_cam(landing, cam_world, view_w, view_h, shake);
-                let aspect = ISO_SCALE_Y / ISO_SCALE_X;
-                let ring_r = (if is_egg { 26.0 } else { 52.0 }) * SQRT_2 * ISO_SCALE_X;
                 let col = if is_egg {
                     [245, 110, 225]
                 } else {
                     [255, 128, 52]
                 };
-                alpha_batch.ellipse(
-                    lx,
-                    ly,
-                    ring_r,
-                    ring_r * aspect,
-                    0.0,
-                    linear_rgba_f(col, 0.05 + u * 0.08, 1.0),
+                draw_ground_warning(
+                    alpha_batch,
+                    [lx, ly],
+                    (if is_egg { 26.0 } else { 52.0 }) * SQRT_2 * ISO_SCALE_X,
+                    u,
+                    col,
+                    p.ttl,
+                    motion_t,
+                    motion_t == 0.0,
                 );
-                add_batch.ring(
-                    lx,
-                    ly,
-                    ring_r,
-                    ring_r * aspect,
-                    2.0 + u * 1.2,
-                    linear_rgba_f(col, 0.42 + u * 0.42, 1.65),
-                );
-                add_batch.arc_aspect(
-                    lx,
-                    ly,
-                    ring_r * 0.82,
-                    2.6,
-                    -FRAC_PI_2,
-                    TAU * u,
-                    aspect,
-                    linear_rgba_f([255, 240, 210], 0.72, 1.8),
-                );
-                alpha_batch.ellipse(
-                    sx,
-                    sy - 6.0,
-                    8.5,
-                    3.8,
-                    0.0,
-                    linear_rgba([0, 0, 0], 115, 1.0),
-                );
-                let py = sy + lift;
+                alpha_batch.ellipse(sx, sy - 6.0, 8.5, 3.8, 0.0, linear_rgba([0, 0, 0], 115, 1.0));
+                let at = [sx, sy + lift];
+                let dir = arc_dir(4.0 * (1.0 - 2.0 * u) * 58.0 / flight_duration);
                 if is_egg {
-                    add_batch.glow(sx, py, 22.0, 1.8, linear_rgba_f(col, 0.55, 1.7));
-                    alpha_batch.ellipse(
-                        sx,
-                        py,
-                        7.8,
-                        9.6,
-                        0.0,
-                        linear_rgba([205, 85, 195], 245, 1.15),
-                    );
-                    add_batch.ring(
-                        sx,
-                        py,
-                        8.2,
-                        10.0,
-                        1.8,
-                        linear_rgba_f([195, 255, 112], 0.72, 1.8),
-                    );
-                    add_batch.circle(
-                        sx,
-                        py,
-                        3.4 + 0.8 * (motion_t * 14.0).sin().abs(),
-                        linear_rgba([255, 238, 255], 255, 2.0),
-                    );
-                    // Landing target crosshair inside warning ring.
-                    add_batch.line(lx - 7.0, ly, lx + 7.0, ly, 1.4, linear_rgba_f(col, 0.65, 1.6));
-                    add_batch.line(lx, ly - 4.0, lx, ly + 4.0, 1.4, linear_rgba_f(col, 0.65, 1.6));
+                    draw_egg_pod(alpha_batch, add_batch, at, dir, motion_t, seed);
                 } else {
-                    let sdir = if p.vel.length_squared() > 1e-4 {
-                        let d = p.vel.normalized();
-                        Vec2::new((d.x - d.y) * ISO_SCALE_X, (d.x + d.y) * ISO_SCALE_Y).normalized()
-                    } else {
-                        Vec2::new(1.0, 0.0)
-                    };
-                    add_batch.line(
-                        sx - sdir.x * 16.0,
-                        py - sdir.y * 16.0,
-                        sx,
-                        py,
-                        6.8,
-                        linear_rgba_f([255, 112, 36], 0.58, 1.75),
-                    );
-                    add_batch.glow(sx, py, 24.0, 1.8, linear_rgba_f(col, 0.58, 1.7));
-                    let obs = reg_poly(sx, py, 9.6, 6, motion_t * 5.0, 0.92);
-                    alpha_batch.polygon(&obs, linear_rgba([46, 30, 26], 250, 1.05));
-                    add_batch.polyline_closed(&obs, 1.6, linear_rgba_f([255, 152, 58], 0.88, 1.85));
-                    add_batch.line(sx - 6.0, py - 2.0, sx + 6.0, py + 2.0, 2.0, linear_rgba_f([255, 224, 128], 0.95, 2.1));
-                    add_batch.line(sx - 2.0, py + 6.0, sx + 2.0, py - 6.0, 2.0, linear_rgba_f([255, 185, 78], 0.92, 2.0));
+                    draw_boulder(alpha_batch, add_batch, at, dir, motion_t, seed);
                 }
                 return;
             }
@@ -6532,21 +6764,7 @@ fn draw_projectile(
                 } else {
                     [198, 128, 255]
                 };
-                let spin = motion_t * 15.0;
-                let gy = sy + 6.0;
-                // Rotating bladed diamond glaive with crossed twin blades and spin halo.
-                let blade = reg_poly(sx, gy, 19.0, 4, spin, 0.72);
-                alpha_batch.polygon(&blade, linear_rgba_f(col, 0.42, 1.3));
-                add_batch.polyline_closed(&blade, 3.0, linear_rgba_f(col, 0.92, 2.2));
-                for off in [0.0_f32, FRAC_PI_2] {
-                    let a = spin + off;
-                    let c = a.cos() * 21.0;
-                    let s = a.sin() * 14.0;
-                    add_batch.line(sx - c, gy - s, sx + c, gy + s, 4.2, linear_rgba_f(col, 0.78, 2.1));
-                    add_batch.line(sx - c, gy - s, sx + c, gy + s, 1.8, linear_rgba_f([255, 252, 242], 0.96, 2.5));
-                }
-                add_batch.ring(sx, gy, 12.5, 8.2, 1.8, linear_rgba_f(col, 0.72, 1.9));
-                add_batch.circle(sx, gy, 3.8, linear_rgba_f([255, 252, 244], 0.96, 2.4));
+                draw_blade_disc(alpha_batch, add_batch, [sx, sy + 6.0], sd, col, motion_t, seed);
                 return;
             }
             "spear" => {
@@ -6555,328 +6773,87 @@ fn draw_projectile(
                 } else {
                     Vec2::new(1.0, 0.0)
                 };
-                let perp = dir.perp();
                 let (tx, ty) = to_iso_cam(pos - dir * 30.0, cam_world, view_w, view_h, shake);
                 let (hx, hy) = to_iso_cam(pos + dir * 16.0, cam_world, view_w, view_h, shake);
-                let (glx, gly) = to_iso_cam(pos + dir * 5.0 + perp * 7.5, cam_world, view_w, view_h, shake);
-                let (grx, gry) = to_iso_cam(pos + dir * 5.0 - perp * 7.5, cam_world, view_w, view_h, shake);
-                let (blx, bly) = to_iso_cam(pos + dir * 4.0 + perp * 4.2, cam_world, view_w, view_h, shake);
-                let (brx, bry) = to_iso_cam(pos + dir * 4.0 - perp * 4.2, cam_world, view_w, view_h, shake);
-                add_batch.line(
-                    tx,
-                    ty + 6.0,
-                    hx,
-                    hy + 6.0,
-                    5.4,
-                    linear_rgba_f([255, 82, 138], 0.85, 2.1),
-                );
-                add_batch.line(
-                    glx,
-                    gly + 6.0,
-                    grx,
-                    gry + 6.0,
-                    2.2,
-                    linear_rgba_f([255, 118, 165], 0.88, 2.1),
-                );
-                let head = [[hx, hy + 6.0], [blx, bly + 6.0], [brx, bry + 6.0]];
-                add_batch.polyline_closed(&head, 1.8, linear_rgba_f([255, 242, 235], 0.96, 2.5));
-                add_batch.line(
-                    tx,
-                    ty + 6.0,
-                    hx,
-                    hy + 6.0,
-                    2.0,
-                    linear_rgba_f([255, 242, 235], 0.96, 2.5),
+                draw_crystal_spear(
+                    alpha_batch,
+                    add_batch,
+                    [tx, ty + 6.0],
+                    [hx, hy + 6.0],
+                    6.0,
+                    [255, 72, 130],
+                    motion_t,
+                    seed,
                 );
                 return;
             }
             _ => {}
         }
-        if signatures_on && !p.source.is_empty() {
-            let ring_pulse = 1.0 + SIG_RING_PULSE * (motion_t * SIG_PULSE_RATE).sin();
-            match p.source.as_str() {
-                "spitter" => {
-                    let dir = if p.vel.length_squared() > 1e-6 {
-                        p.vel.normalized()
-                    } else {
-                        Vec2::new(1.0, 0.0)
-                    };
-                    let (tx, ty) = to_iso_cam(
-                        pos - dir * (SIG_SPITTER_TRAIL * 0.5),
-                        cam_world,
-                        view_w,
-                        view_h,
-                        shake,
-                    );
-                    add_batch.line(
-                        tx,
-                        ty,
-                        sx,
-                        sy,
-                        4.1,
-                        linear_rgba(SIG_SPITTER_COLOR, 175, 1.5),
-                    );
-                    alpha_batch.circle(
-                        sx,
-                        sy,
-                        SIG_SPITTER_RADIUS * 1.18,
-                        linear_rgba(SIG_SPITTER_COLOR, 250, 1.1),
-                    );
-                    add_batch.circle(sx, sy, 2.55, linear_rgba(SIG_SPITTER_CORE, 255, 1.8));
-                    return;
+        let source = if signatures_on { p.source.as_str() } else { "" };
+        let boss = source == "boss" || source.starts_with("boss_");
+        let (color, r) = match source {
+            "spitter" => (SIG_SPITTER_COLOR, SIG_SPITTER_RADIUS.clamp(4.5, 6.0)),
+            "ranged" => (SIG_RANGED_COLOR, 5.2),
+            "bomber" => (SIG_BOMBER_COLOR, 7.5),
+            "reflector" => ([255, 205, 70], 5.6),
+            "tank" => ([255, 138, 40], 6.8),
+            "engineer" => ([60, 225, 190], 5.4),
+            _ if boss => (SIG_BOSS_COLOR, 7.4),
+            _ => (ENEMY_HEAD, 6.0),
+        };
+        if p.projectile_type == "bomb" {
+            // Lobbed bomb: warn where it will burst and lift the shell along its arc.
+            let flight = p.flight_duration.max(0.001);
+            let u = (1.0 - p.ttl.max(0.0) / flight).clamp(0.0, 1.0);
+            let burst = pos + p.vel * p.ttl.max(0.0);
+            let (bx, by) = to_iso_cam(burst, cam_world, view_w, view_h, shake);
+            let blast = crate::sim::config::BOMB_BLAST_RADIUS * SQRT_2 * ISO_SCALE_X;
+            draw_ground_warning(alpha_batch, [bx, by], blast, u, TELEGRAPH_RED, p.ttl, motion_t, motion_t == 0.0);
+            add_batch.ring(bx, by, blast, blast * (ISO_SCALE_Y / ISO_SCALE_X), 1.2, linear_rgba_f(TELEGRAPH_RED, 0.3, 1.0));
+            alpha_batch.ellipse(sx, sy - 6.0, 8.0, 3.5, 0.0, linear_rgba([0, 0, 0], 115, 1.0));
+            let at = [sx, sy + 4.0 * u * (1.0 - u) * 48.0];
+            let dir = arc_dir(4.0 * (1.0 - 2.0 * u) * 48.0 / flight);
+            let shell_col = if source == "bomber" || source.is_empty() { SIG_BOMBER_COLOR } else { color };
+            draw_bomb_shell(alpha_batch, add_batch, at, dir, u, shell_col, motion_t, seed);
+            return;
+        }
+        match source {
+            "spitter" => {
+                // An acid drop shedding smaller drops.
+                draw_enemy_orb(alpha_batch, head, sd, r + 1.2, r * 4.0, color, motion_t, seed);
+                let wob = (motion_t * 13.0 + seed * TAU).sin() * 3.0;
+                for (back, lat, size) in [(19.0, wob, 3.9), (31.0, -wob, 3.0)] {
+                    let at = behind(head, sd, back);
+                    let at = [at[0] - sd[1] * lat, at[1] + sd[0] * lat];
+                    draw_enemy_orb(alpha_batch, at, sd, size, size * 2.5, color, motion_t, seed);
                 }
-                "ranged" => {
-                    let dir = if p.vel.length_squared() > 1e-6 {
-                        p.vel.normalized()
-                    } else {
-                        Vec2::new(1.0, 0.0)
-                    };
-                    let (tx, ty) = to_iso_cam(
-                        pos - dir * (SIG_RANGED_LENGTH * 1.05),
-                        cam_world,
-                        view_w,
-                        view_h,
-                        shake,
-                    );
-                    add_batch.line(
-                        tx,
-                        ty,
-                        sx,
-                        sy,
-                        4.85,
-                        linear_rgba(SIG_RANGED_COLOR, 205, 1.65),
-                    );
-                    add_batch.line(tx, ty, sx, sy, 2.0, linear_rgba(SIG_RANGED_CORE, 255, 2.1));
-                    return;
+            }
+            "tank" => draw_tank_shell(alpha_batch, head, sd, color, motion_t, seed),
+            "engineer" => {
+                add_batch.lightning(behind(head, sd, 34.0), head, 1.3, 0.0, motion_t, seed, linear_rgba(color, 255, 1.2));
+                draw_enemy_orb(alpha_batch, head, sd, r + 1.0, r * 2.5, color, motion_t, seed);
+            }
+            _ => {
+                let plasma = p.projectile_type == "plasma";
+                let tail = if plasma { r * 5.2 } else { r * 3.8 };
+                if glow_on && (plasma || boss) {
+                    add_batch.glow(sx, sy, r * 2.8, 1.8, linear_rgba_f(color, 0.26, 1.0));
                 }
-                "bomber" => {
-                    let is_bomb = p.projectile_type == "bomb";
-                    let flight_duration = p.flight_duration.max(0.001);
-                    let u = (1.0 - p.ttl.max(0.0) / flight_duration).clamp(0.0, 1.0);
-                    let lift = if is_bomb {
-                        4.0 * u * (1.0 - u) * 48.0
-                    } else {
-                        0.0
-                    };
-                    if is_bomb {
-                        let detonation_pos = pos + p.vel * p.ttl.max(0.0);
-                        let (dx, dy) = to_iso_cam(detonation_pos, cam_world, view_w, view_h, shake);
-                        let blast_r = crate::sim::config::BOMB_BLAST_RADIUS * SQRT_2 * ISO_SCALE_X;
-                        let aspect = ISO_SCALE_Y / ISO_SCALE_X;
-                        alpha_batch.ellipse(
-                            dx,
-                            dy,
-                            blast_r,
-                            blast_r * aspect,
-                            0.0,
-                            linear_rgba_f([255, 116, 52], 0.035 + u * 0.06, 1.0),
-                        );
-                        add_batch.ring(
-                            dx,
-                            dy,
-                            blast_r,
-                            blast_r * aspect,
-                            1.6 + u * 1.1,
-                            linear_rgba_f([255, 132, 62], 0.3 + u * 0.3, 1.4),
-                        );
-                        add_batch.arc_aspect(
-                            dx,
-                            dy,
-                            blast_r * 0.84,
-                            3.0,
-                            -FRAC_PI_2,
-                            TAU * u,
-                            aspect,
-                            linear_rgba_f([255, 238, 198], 0.58 + u * 0.24, 1.55),
-                        );
-                        alpha_batch.ellipse(
-                            sx,
-                            sy - 6.0,
-                            8.0,
-                            3.5,
-                            0.0,
-                            linear_rgba([0, 0, 0], 115, 1.0),
-                        );
-                    }
-                    let by = sy + lift;
-                    if glow_on {
-                        add_batch.glow(
-                            sx,
-                            by,
-                            if is_bomb { 24.0 } else { 20.0 },
-                            1.8,
-                            linear_rgba(SIG_BOMBER_COLOR, SIG_GLOW_OPACITY, 1.6),
-                        );
-                    }
-                    let bomb_scale = if is_bomb { 1.26 } else { 1.05 };
-                    add_batch.ring(
-                        sx,
-                        by,
-                        SIG_BOMBER_RING * bomb_scale * ring_pulse,
-                        SIG_BOMBER_RING * bomb_scale * ring_pulse,
-                        2.8,
-                        linear_rgba(SIG_BOMBER_COLOR, 225, 1.6),
-                    );
-                    alpha_batch.circle(
-                        sx,
-                        by,
-                        7.2 * bomb_scale,
-                        linear_rgba(SIG_BOMBER_COLOR, 245, 1.15),
-                    );
-                    add_batch.circle(
-                        sx,
-                        by,
-                        3.5 * bomb_scale,
-                        linear_rgba(SIG_BOMBER_CORE, 255, 1.9),
-                    );
-                    return;
+                draw_enemy_orb(alpha_batch, head, sd, r + if plasma { 1.4 } else { 0.8 }, tail, color, motion_t, seed);
+                if boss && motion_t > 0.0 {
+                    add_batch.star_flash(head, r * 2.6, 0.3, motion_t * 6.0, 0.0, linear_rgba(SIG_BOSS_CORE, 170, 1.0));
                 }
-                "reflector" => {
-                    let dir = if p.vel.length_squared() > 1e-6 {
-                        p.vel.normalized()
-                    } else {
-                        Vec2::new(1.0, 0.0)
-                    };
-                    let (tx, ty) = to_iso_cam(pos - dir * 22.0, cam_world, view_w, view_h, shake);
-                    add_batch.line(tx, ty, sx, sy, 4.6, linear_rgba([255, 215, 95], 215, 1.75));
-                    add_batch.line(
-                        tx,
-                        ty,
-                        sx,
-                        sy,
-                        2.1,
-                        linear_rgba(ELITE_REFLECTOR_COLOR, 255, 2.1),
-                    );
-                    alpha_batch.circle(sx, sy, 5.4, linear_rgba([255, 225, 120], 245, 1.25));
-                    add_batch.circle(sx, sy, 2.6, linear_rgba([255, 250, 225], 255, 2.0));
-                    return;
-                }
-                "tank" => {
-                    let dir = if p.vel.length_squared() > 1e-6 {
-                        p.vel.normalized()
-                    } else {
-                        Vec2::new(1.0, 0.0)
-                    };
-                    let (tx, ty) = to_iso_cam(pos - dir * 24.0, cam_world, view_w, view_h, shake);
-                    let screen_dir = Vec2::new(
-                        (dir.x - dir.y) * ISO_SCALE_X,
-                        (dir.x + dir.y) * ISO_SCALE_Y,
-                    )
-                    .normalized();
-                    let screen_angle = screen_dir.y.atan2(screen_dir.x);
-                    add_batch.line(tx, ty, sx, sy, 6.8, linear_rgba([255, 148, 48], 185, 1.7));
-                    add_batch.line(tx, ty, sx, sy, 2.6, linear_rgba([255, 232, 152], 235, 2.0));
-                    add_batch.ring(tx, ty, 7.2, 4.4, 1.6, linear_rgba_f([255, 192, 92], 0.52, 1.55));
-                    alpha_batch.ellipse(
-                        sx,
-                        sy,
-                        8.4,
-                        4.8,
-                        screen_angle,
-                        linear_rgba([38, 48, 62], 255, 1.15),
-                    );
-                    add_batch.circle(
-                        sx + screen_dir.x * 3.8,
-                        sy + screen_dir.y * 3.8,
-                        3.4,
-                        linear_rgba([120, 248, 255], 255, 2.1),
-                    );
-                    return;
-                }
-                "engineer" => {
-                    let dir = if p.vel.length_squared() > 1e-6 {
-                        p.vel.normalized()
-                    } else {
-                        Vec2::new(1.0, 0.0)
-                    };
-                    let (tx, ty) = to_iso_cam(pos - dir * 20.0, cam_world, view_w, view_h, shake);
-                    let dx = sx - tx;
-                    let dy = sy - ty;
-                    let len = dx.hypot(dy).max(1.0);
-                    let nx = -dy / len;
-                    let ny = dx / len;
-                    let slot = (motion_t * 28.0) as u32;
-                    let mut prev = [tx, ty];
-                    for i in 1..=3 {
-                        let t = i as f32 / 3.0;
-                        let j = if i == 3 {
-                            0.0
-                        } else {
-                            let seed = p.vel.x.to_bits() ^ p.vel.y.to_bits();
-                            (hash_u32(slot ^ (i * 197) ^ seed) - 0.5) * 9.0
-                        };
-                        let cur = [tx + dx * t + nx * j, ty + dy * t + ny * j];
-                        add_batch.line(prev[0], prev[1], cur[0], cur[1], 4.2, linear_rgba([95, 245, 215], 200, 1.85));
-                        add_batch.line(prev[0], prev[1], cur[0], cur[1], 1.7, linear_rgba([235, 255, 250], 255, 2.25));
-                        prev = cur;
-                    }
-                    add_batch.ring(sx, sy, 8.2, 8.2, 1.8, linear_rgba([95, 245, 215], 210, 1.8));
-                    add_batch.circle(sx, sy, 3.2, linear_rgba([240, 255, 252], 255, 2.2));
-                    return;
-                }
-                "boss" => {
-                    let dir = if p.vel.length_squared() > 1e-6 {
-                        p.vel.normalized()
-                    } else {
-                        Vec2::new(1.0, 0.0)
-                    };
-                    let (tx, ty) = to_iso_cam(pos - dir * 18.0, cam_world, view_w, view_h, shake);
-                    add_batch.line(tx, ty, sx, sy, 5.2, linear_rgba(SIG_BOSS_COLOR, 165, 1.75));
-                    if glow_on {
-                        add_batch.glow(
-                            sx,
-                            sy,
-                            26.0,
-                            1.8,
-                            linear_rgba(SIG_BOSS_COLOR, SIG_GLOW_OPACITY, 1.8),
-                        );
-                    }
-                    add_batch.ring(
-                        sx,
-                        sy,
-                        SIG_BOSS_RING * 1.15 * ring_pulse,
-                        SIG_BOSS_RING * 1.15 * ring_pulse,
-                        3.1,
-                        linear_rgba(SIG_BOSS_COLOR, 230, 1.8),
-                    );
-                    alpha_batch.circle(sx, sy, 8.2, linear_rgba(SIG_BOSS_COLOR, 250, 1.25));
-                    let glint_a = motion_t * 6.0;
-                    for off in [0.0_f32, FRAC_PI_2] {
-                        let a = glint_a + off;
-                        add_batch.line(
-                            sx - a.cos() * 6.5,
-                            sy - a.sin() * 6.5,
-                            sx + a.cos() * 6.5,
-                            sy + a.sin() * 6.5,
-                            1.6,
-                            linear_rgba(SIG_BOSS_CORE, 240, 2.1),
-                        );
-                    }
-                    add_batch.circle(sx, sy, 4.0, linear_rgba(SIG_BOSS_CORE, 255, 2.1));
-                    return;
-                }
-                _ => {}
             }
         }
-        // Fallback enemy orb
-        if glow_on {
-            add_batch.glow(sx, sy, 15.0, 1.8, linear_rgba(ENEMY_HEAD, 100, 1.5));
-        }
-        alpha_batch.circle(sx, sy, 6.3, linear_rgba(ENEMY_HEAD, 250, 1.15));
-        add_batch.circle(sx, sy, 3.0, linear_rgba([255, 215, 190], 255, 1.8));
         return;
     }
 
-    // Echo homing bolt
+    // Echo homing bolt: a bolt chased by its own ghost.
     if p.is_echo {
-        let dir = if p.vel.length_squared() > 1e-6 {
-            p.vel.normalized()
-        } else {
-            Vec2::new(1.0, 0.0)
-        };
-        let (tx, ty) = to_iso_cam(pos - dir * 16.0, cam_world, view_w, view_h, shake);
-        add_batch.line(tx, ty, sx, sy, 4.6, linear_rgba(ECHO_COLOR, 205, 1.8));
-        add_batch.circle(sx, sy, 4.8, linear_rgba([255, 255, 255], 245, 2.1));
+        let col = linear_rgba(ECHO_COLOR, 255, 1.1);
+        alpha_batch.comet(head, behind(head, sd, 24.0), 4.4, CometStyle::Friendly, motion_t, seed, col);
+        let ghost = behind(head, sd, 15.0);
+        alpha_batch.comet(ghost, behind(ghost, sd, 18.0), 3.4, CometStyle::Friendly, motion_t, seed + 0.3, linear_rgba(ECHO_COLOR, 120, 1.0));
         return;
     }
 
@@ -6885,115 +6862,39 @@ fn draw_projectile(
     if p.owner == "player" && p.projectile_type == "mortar" {
         let flight_duration = p.flight_duration.max(0.001);
         let flight_progress = (1.0 - p.ttl.max(0.0) / flight_duration).clamp(0.0, 1.0);
-        let lift =
-            (flight_progress * PI).sin().max(0.0) * crate::sim::config::PLAYER_MORTAR_ARC_HEIGHT_PX;
-        let dir = if p.vel.length_squared() > 1e-6 {
-            p.vel.normalized()
-        } else {
-            Vec2::new(1.0, 0.0)
-        };
+        let height = crate::sim::config::PLAYER_MORTAR_ARC_HEIGHT_PX;
+        let arc = |u: f32| (u * PI).sin().max(0.0) * height;
         let landing = pos + p.vel * p.ttl.max(0.0);
         let (lx, ly) = to_iso_cam(landing, cam_world, view_w, view_h, shake);
-        let blast_radius = crate::sim::config::PLAYER_MORTAR_BLAST_RADIUS * SQRT_2 * ISO_SCALE_X;
-        let iso_aspect = ISO_SCALE_Y / ISO_SCALE_X;
-        let pulse = 1.0 + 0.025 * (motion_t * 5.0).sin();
-
-        alpha_batch.ellipse(
-            lx,
-            ly,
-            blast_radius * pulse,
-            blast_radius * iso_aspect * pulse,
-            0.0,
-            linear_rgba_f([255, 116, 52], 0.045, 1.0),
+        draw_ground_warning(
+            alpha_batch,
+            [lx, ly],
+            crate::sim::config::PLAYER_MORTAR_BLAST_RADIUS * SQRT_2 * ISO_SCALE_X,
+            flight_progress,
+            [176, 138, 82],
+            p.ttl,
+            motion_t,
+            motion_t == 0.0,
         );
-        add_batch.ring(
-            lx,
-            ly,
-            blast_radius * pulse,
-            blast_radius * iso_aspect * pulse,
-            2.2,
-            linear_rgba_f([255, 132, 62], 0.52, 1.35),
-        );
-        add_batch.arc_aspect(
-            lx,
-            ly,
-            blast_radius * 0.86,
-            2.7,
-            -FRAC_PI_2,
-            TAU * flight_progress,
-            iso_aspect,
-            linear_rgba_f([255, 226, 175], 0.88, 1.35),
-        );
-        alpha_batch.ellipse(
-            lx,
-            ly,
-            7.0,
-            3.8,
-            0.0,
-            linear_rgba([255, 204, 132], 205, 1.0),
-        );
-        add_batch.line(
-            lx - 12.0,
-            ly,
-            lx + 12.0,
-            ly,
-            1.2,
-            linear_rgba([255, 227, 190], 185, 1.0),
-        );
-        add_batch.line(
-            lx,
-            ly - 6.0,
-            lx,
-            ly + 6.0,
-            1.2,
-            linear_rgba([255, 227, 190], 185, 1.0),
-        );
-
-        let (tail_x, tail_y) = to_iso_cam(pos - dir * 15.0, cam_world, view_w, view_h, shake);
-        let screen_dir =
-            Vec2::new((dir.x - dir.y) * ISO_SCALE_X, (dir.x + dir.y) * ISO_SCALE_Y).normalized();
-        let screen_angle = screen_dir.y.atan2(screen_dir.x);
-        let shell_y = sy - lift;
-        alpha_batch.ellipse(
-            sx,
-            sy + 1.5,
-            8.5,
-            3.4,
-            screen_angle,
-            linear_rgba([9, 18, 28], 125, 1.0),
-        );
-        add_batch.line(
-            tail_x,
-            tail_y - lift,
-            sx,
-            shell_y,
-            3.4,
-            linear_rgba([255, 107, 46], 170, 1.15),
-        );
-        alpha_batch.ellipse(
-            sx,
-            shell_y,
-            8.2,
-            4.6,
-            screen_angle,
-            linear_rgba([177, 79, 35], 255, 1.1),
-        );
-        alpha_batch.ellipse(
-            sx + screen_dir.x * 2.0,
-            shell_y - 1.0,
-            5.8,
-            3.0,
-            screen_angle,
-            linear_rgba([255, 178, 83], 255, 1.12),
-        );
-        alpha_batch.ellipse(
-            sx + screen_dir.x * 4.7,
-            shell_y - 1.25,
-            2.0,
-            1.55,
-            screen_angle,
-            linear_rgba([255, 238, 192], 255, 1.25),
-        );
+        // Where the shell was a fraction of its flight ago.
+        let past = |du: f32| {
+            let u = (flight_progress - du).max(0.0);
+            let at = pos - p.vel * ((flight_progress - u) * flight_duration);
+            let (x, y) = to_iso_cam(at, cam_world, view_w, view_h, shake);
+            [x, y + arc(u)]
+        };
+        let shell = [sx, sy + arc(flight_progress)];
+        alpha_batch.ellipse(sx, sy + 1.5, 9.0, 4.0, 0.0, linear_rgba([4, 8, 14], 135, 1.0));
+        for (du, size, age) in [(0.13, 9.0, 0.62), (0.07, 7.5, 0.38)] {
+            if flight_progress > du {
+                alpha_batch.smoke(past(du), size, age, seed + du, linear_rgba([120, 96, 88], 170, 1.0));
+            }
+        }
+        let dir = arc_dir(height * PI * (flight_progress * PI).cos() / flight_duration);
+        alpha_batch.comet(shell, behind(shell, dir, 40.0), 8.5, CometStyle::Friendly, motion_t, seed, linear_rgba([255, 128, 46], 255, 1.15));
+        let angle = dir[1].atan2(dir[0]);
+        alpha_batch.ellipse(shell[0], shell[1], 6.4, 4.0, angle, linear_rgba([86, 42, 30], 255, 1.0));
+        alpha_batch.ellipse(shell[0] + dir[0] * 2.8, shell[1] + dir[1] * 2.8, 3.2, 2.6, angle, linear_rgba([255, 214, 130], 255, 1.25));
         return;
     }
 
@@ -7002,29 +6903,44 @@ fn draw_projectile(
     if let Some(pal) = shot_pal {
         head_col = pal.bullet;
     }
+    if p.weapon_name == "wingman" {
+        head_col = [215, 150, 255];
+    } else if p.weapon_name == "phase_missile" {
+        head_col = [110, 245, 215];
+    } else if p.weapon_name == "singularity_lance" {
+        head_col = [168, 96, 255];
+    }
     if p.is_crit {
-        head_col = mix_rgb(head_col, GOLD_TRAIL, 0.7);
+        head_col = mix_rgb(head_col, GOLD_TRAIL, 0.85);
     }
 
     let is_frag = p.weapon_name.is_empty() && p.projectile_type == "bullet" && shot_pal.is_none();
-    let streak_world: f32 = match p.projectile_type.as_str() {
-        "railgun" => 44.0,
-        "missile" => 26.0,
-        "plasma" => 18.0,
-        _ if is_frag => 14.0,
-        _ => 22.0,
+    let kind = match (p.weapon_name.as_str(), p.projectile_type.as_str()) {
+        ("wingman", _) => ShotKind::Wingman,
+        ("phase_missile", _) => ShotKind::Homing,
+        ("Rapid Fire", _) => ShotKind::Rapid,
+        ("singularity_lance", _) => ShotKind::Lance,
+        (_, "railgun") => ShotKind::Railgun,
+        (_, "spread") => ShotKind::Spread,
+        (_, "missile") => ShotKind::Heavy,
+        (_, "plasma") => ShotKind::Plasma,
+        (_, "flak") => ShotKind::Flak,
+        _ if is_frag => ShotKind::Frag,
+        _ => ShotKind::Basic,
     };
-    let thick = match p.projectile_type.as_str() {
-        "railgun" => 4.2,
-        "missile" => 6.4,
-        "plasma" => 5.6,
-        _ if is_frag => 3.3,
-        _ => 4.2,
-    } * 1.14;
-    let dir = if p.vel.length_squared() > 1e-6 {
-        p.vel.normalized()
-    } else {
-        Vec2::new(1.0, 0.0)
+    // Tail length and head radius.
+    let (length, radius): (f32, f32) = match kind {
+        ShotKind::Basic => (34.0, 4.8),
+        ShotKind::Rapid => (38.0, 2.9),
+        ShotKind::Spread => (21.0, 6.2),
+        ShotKind::Heavy => (44.0, 6.4),
+        ShotKind::Railgun => (104.0, 4.2),
+        ShotKind::Plasma => (28.0, 8.6),
+        ShotKind::Flak => (18.0, 7.0),
+        ShotKind::Lance => (58.0, 12.0),
+        ShotKind::Homing => (34.0, 5.0),
+        ShotKind::Wingman => (22.0, 2.8),
+        ShotKind::Frag => (15.0, 2.6),
     };
     // Grow the trail from the muzzle as the shot travels, so its first frames
     // never draw backward through the player hull.
@@ -7046,29 +6962,113 @@ fn draw_projectile(
     } else {
         0.0
     };
-    let trail_clearance = if p.owner == "player" { 32.0 } else { 0.0 };
-    let tail_room = ((pos - player_pos).length() - trail_clearance).max(0.0);
-    let visible_streak = streak_world.min(traveled).min(tail_room);
-    let (tx, ty) = to_iso_cam(pos - dir * visible_streak, cam_world, view_w, view_h, shake);
+    let tail_room = ((pos - player_pos).length() - 32.0).max(0.0);
+    let len = length.min(traveled).min(tail_room).max(radius);
+    let side = [-sd[1], sd[0]];
+    let at = |fwd: f32, lat: f32| {
+        [
+            sx + sd[0] * fwd + side[0] * lat,
+            sy + sd[1] * fwd + side[1] * lat,
+        ]
+    };
+    let radius = if p.is_crit { radius * 1.18 } else { radius };
+    let col = linear_rgba(head_col, 255, 1.1);
 
-    if glow_on {
-        // Keep the round and trail readable without washing out the nearby pod.
-        add_batch.glow(
-            sx,
-            sy,
-            if p.is_crit { 9.0 } else { 7.0 },
-            1.8,
-            linear_rgba(head_col, if p.is_crit { 65 } else { 40 }, 1.25),
-        );
+    if glow_on && p.is_crit {
+        add_batch.glow(sx, sy, radius * 3.4, 1.8, linear_rgba(GOLD_TRAIL, 80, 1.0));
     }
-    add_batch.line(tx, ty, sx, sy, thick, linear_rgba(head_col, 170, 1.25));
-    alpha_batch.circle(sx, sy, thick * 0.58, linear_rgba(head_col, 250, 1.0));
-    add_batch.circle(
-        sx,
-        sy,
-        (thick * 0.22).max(0.8),
-        linear_rgba([245, 250, 255], 175, 1.2),
-    );
+    match kind {
+        ShotKind::Basic => {
+            alpha_batch.comet(head, at(-len, 0.0), radius, CometStyle::Friendly, motion_t, seed, col);
+        }
+        ShotKind::Flak => {
+            // Glowing slug: a blunt, forward-pointing lump of hot metal in its own heat.
+            alpha_batch.comet(head, at(-len, 0.0), radius, CometStyle::Friendly, motion_t, seed, col);
+            let r = radius;
+            let slug = [at(r * 1.25, 0.0), at(r * 0.75, r * 0.68), at(-r * 0.75, r * 0.68), at(-r * 0.75, -r * 0.68), at(r * 0.75, -r * 0.68)];
+            alpha_batch.polygon(&slug, linear_rgba(mix_rgb(head_col, [120, 40, 16], 0.55), 255, 1.0));
+            // White-hot band around the casing, lit along its upper side.
+            alpha_batch.line(at(r * 0.15, -r * 0.6)[0], at(r * 0.15, -r * 0.6)[1], at(r * 0.15, r * 0.6)[0], at(r * 0.15, r * 0.6)[1], r * 0.42, linear_rgba([255, 236, 180], 255, 1.3));
+        }
+        ShotKind::Rapid | ShotKind::Frag => {
+            // A needle: all streak, no ball.
+            add_batch.comet(at(radius, 0.0), at(-len, 0.0), radius, CometStyle::Spark, motion_t, seed, col);
+            add_batch.comet(at(radius, 0.0), at(-len * 0.45, 0.0), radius * 0.55, CometStyle::Spark, motion_t, seed, linear_rgba([255, 250, 235], 230, 1.2));
+        }
+        ShotKind::Spread => {
+            alpha_batch.comet(at(4.0, 0.0), at(-len, 0.0), radius, CometStyle::Spark, motion_t, seed, col);
+            if motion_t > 0.0 {
+                let across = sd[1].atan2(sd[0]) + FRAC_PI_2;
+                add_batch.star_flash(head, radius * 2.3, 0.2, across, 0.0, linear_rgba(head_col, 190, 1.0));
+            }
+        }
+        ShotKind::Heavy => {
+            // Missile: casing and fins ahead of its own flame and smoke.
+            if len > 24.0 {
+                for (back, size, age) in [(44.0, 9.5, 0.66), (31.0, 8.0, 0.42)] {
+                    alpha_batch.smoke(at(-back, 0.0), size, age, seed + age, linear_rgba([112, 104, 112], 175, 1.0));
+                }
+            }
+            alpha_batch.comet(at(-11.0, 0.0), at(-len.max(18.0), 0.0), radius * 0.82, CometStyle::Friendly, motion_t, seed, linear_rgba(mix_rgb(head_col, [255, 176, 60], 0.75), 255, 1.15));
+            for s in [-1.0_f32, 1.0] {
+                alpha_batch.triangle(at(-3.0, s * 3.0), at(-10.0, s * 8.5), at(-9.0, s * 2.0), linear_rgba(head_col, 255, 1.1));
+            }
+            let (back, nose) = (at(-8.0, 0.0), at(5.0, 0.0));
+            alpha_batch.line(back[0], back[1], nose[0], nose[1], 8.6, linear_rgba(mix_rgb(head_col, [40, 24, 40], 0.45), 255, 1.0));
+            let (hb, hn) = (at(-6.0, 0.0), at(5.0, 0.0));
+            let lift = [side[0] * 1.6, side[1] * 1.6];
+            alpha_batch.line(hb[0] + lift[0], hb[1] + lift[1], hn[0] + lift[0], hn[1] + lift[1], 2.4, linear_rgba(mix_rgb(head_col, [255, 235, 220], 0.6), 255, 1.05));
+            alpha_batch.circle(nose[0], nose[1], 2.8, linear_rgba([255, 226, 160], 255, 1.3));
+        }
+        ShotKind::Railgun => {
+            alpha_batch.comet(at(8.0, 0.0), at(-len, 0.0), radius, CometStyle::Spark, motion_t, seed, col);
+            add_batch.comet(at(10.0, 0.0), at(-len * 0.6, 0.0), radius * 0.5, CometStyle::Spark, motion_t, seed, linear_rgba([240, 252, 255], 245, 1.2));
+            add_batch.lightning(at(-len, 0.0), at(8.0, 0.0), 0.9, 0.0, motion_t, seed, linear_rgba(head_col, 230, 1.1));
+        }
+        ShotKind::Plasma => {
+            alpha_batch.comet(head, at(-len, 0.0), radius, CometStyle::Plasma, motion_t, seed, col);
+            // Two motes orbit the orb, one half a turn behind the other.
+            for half in [0.0, PI] {
+                let a = motion_t * 17.0 + seed * TAU + half;
+                let (s, c) = a.sin_cos();
+                let mote = at(c * radius * 0.5, s * radius * 1.5);
+                add_batch.comet(mote, [mote[0] - sd[0] * 11.0, mote[1] - sd[1] * 11.0], 2.3, CometStyle::Spark, motion_t, seed, linear_rgba(head_col, 255, 1.25));
+            }
+        }
+        ShotKind::Lance => {
+            // A spear of bent space: violet plasma around a dark core.
+            alpha_batch.comet(head, at(-len, 0.0), radius, CometStyle::Plasma, motion_t, seed, col);
+            alpha_batch.black_hole(head, radius * 1.7, 3.0, motion_t, col);
+            add_batch.lightning(at(-len, 0.0), at(radius, 0.0), 1.1, 0.0, motion_t, seed, col);
+        }
+        ShotKind::Homing => {
+            alpha_batch.comet(head, at(-len, 0.0), radius, CometStyle::Friendly, motion_t, seed, col);
+            for s in [-1.0_f32, 1.0] {
+                add_batch.comet(at(-2.0, s * 4.0), at(-len * 0.7, s * 11.0), 2.4, CometStyle::Spark, motion_t, seed, col);
+            }
+        }
+        ShotKind::Wingman => {
+            // Twin pod needles.
+            for s in [-1.0_f32, 1.0] {
+                alpha_batch.comet(at(1.0, s * 4.6), at(-len, s * 4.6), radius, CometStyle::Friendly, motion_t, seed, col);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ShotKind {
+    Basic,
+    Rapid,
+    Spread,
+    Heavy,
+    Railgun,
+    Plasma,
+    Flak,
+    Lance,
+    Homing,
+    Wingman,
+    Frag,
 }
 
 #[cfg(test)]

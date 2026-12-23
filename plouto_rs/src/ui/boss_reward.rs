@@ -1,10 +1,13 @@
 use std::f32::consts::TAU;
 
 use crate::input::glyphs::InputDevice;
+use crate::render::icons::mutations::draw_mutation_icon;
 use crate::render::icons::{draw_icon, IconId};
 use crate::render::sdf::{linear_rgba_f, mix_rgb, SdfBatch};
 use crate::render::text::{AlignX, AlignY, FontId, FontPack, TextBatch};
-use crate::sim::mutations::{MutationOffer, MutationState, MUTATION_MAX_STACKS};
+use crate::sim::mutations::{
+    mutation_def, MutationOffer, MutationState, EVOLUTIONS, MUTATION_MAX_STACKS, SYNERGY_THRESHOLD,
+};
 use crate::sim::rpg::{
     category_color, reward_category, ActiveTempReward, PermRewardDef, TempRewardDef,
 };
@@ -12,6 +15,9 @@ use crate::sim::{achievements::BOSS_KINDS, config::enemy_color, enemy::boss_titl
 use crate::ui::theme::{draw_panel, ui_density, UiRect, MUTED, TEXT};
 
 const VICTORY_GOLD: [u8; 3] = [255, 203, 125];
+const EVOLUTION_GOLD: [u8; 3] = [255, 214, 120];
+/// Space under the mutation cards for the reroll button.
+const MUTATION_FOOTER: f32 = 34.0;
 
 // ---------------------------------------------------------------------------
 // Boss Reward Selection Screen (2-step: Temp Boon -> Perm Upgrade)
@@ -38,9 +44,28 @@ pub struct RewardCardEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BossRewardAction {
     None,
-    TempPicked { key: &'static str, duration: i32 },
-    PermPicked { key: &'static str },
-    MutationPicked { key: &'static str },
+    TempPicked {
+        key: &'static str,
+        duration: i32,
+    },
+    PermPicked {
+        key: &'static str,
+    },
+    /// Replace the open mutation draft (the app checks and spends the reroll).
+    MutationReroll,
+    MutationPicked {
+        key: &'static str,
+    },
+}
+
+/// Extras for a mutation draft card: level pips, evolution frame, synergy badge and hint line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MutationCardMeta {
+    evolution: bool,
+    owned: u8,
+    max: u8,
+    synergy: bool,
+    hint: Option<String>,
 }
 
 pub struct BossRewardScreen {
@@ -48,6 +73,9 @@ pub struct BossRewardScreen {
     pub temp_cards: Vec<RewardCardEntry>,
     pub perm_cards: Vec<RewardCardEntry>,
     pub mutation_cards: Vec<RewardCardEntry>,
+    mutation_meta: Vec<MutationCardMeta>,
+    /// Rerolls the player can still spend on mutation drafts this run.
+    pub rerolls_left: u8,
     draft_level: Option<i32>,
     selected_idx: usize,
     hovered_idx: Option<usize>,
@@ -77,6 +105,8 @@ impl BossRewardScreen {
             temp_cards: Vec::new(),
             perm_cards: Vec::new(),
             mutation_cards: Vec::new(),
+            mutation_meta: Vec::new(),
+            rerolls_left: 0,
             draft_level: None,
             selected_idx: 0,
             hovered_idx: None,
@@ -181,29 +211,70 @@ impl BossRewardScreen {
         self.picked_boon = None;
         self.temp_cards.clear();
         self.perm_cards.clear();
-        self.mutation_cards = offer
-            .options
-            .iter()
-            .map(|m| {
-                let cur = owned.stacks_of(m.key);
-                let next = (cur + 1).min(MUTATION_MAX_STACKS);
-                let tag = if cur == 0 {
-                    format!("NEW · LV 1/{MUTATION_MAX_STACKS}")
+        self.mutation_cards.clear();
+        self.mutation_meta.clear();
+        for m in &offer.options {
+            let cur = owned.stacks_of(m.key);
+            let evo = EVOLUTIONS.iter().find(|e| e.def.key == m.key);
+            let tag = if evo.is_some() {
+                "READY TO FUSE"
+            } else if cur == 0 {
+                "NEW"
+            } else {
+                "UPGRADE"
+            };
+            // A new card of a tag that already has one owned completes the pair.
+            let synergy =
+                evo.is_none() && cur == 0 && owned.tag_count(m.tag) + 1 == SYNERGY_THRESHOLD;
+            let hint = match evo {
+                // The recipe names both parents; the base is always at max stacks.
+                Some(e) => Some(format!(
+                    "{} III + {}",
+                    title_of(e.base),
+                    title_of(e.catalyst)
+                )),
+                None => EVOLUTIONS
+                    .iter()
+                    .find(|e| e.base == m.key)
+                    .map(|e| format!("Evolves with {}", title_of(e.catalyst)))
+                    .or_else(|| {
+                        EVOLUTIONS
+                            .iter()
+                            .find(|e| e.catalyst == m.key)
+                            .map(|e| format!("Evolves with {}", title_of(e.base)))
+                    }),
+            };
+            self.mutation_meta.push(MutationCardMeta {
+                evolution: evo.is_some(),
+                owned: cur,
+                max: if evo.is_some() {
+                    1
                 } else {
-                    format!("LV {cur} -> {next}/{MUTATION_MAX_STACKS}")
-                };
-                RewardCardEntry {
-                    key: m.key,
-                    title: m.title,
-                    desc: m.desc,
-                    duration: 0,
-                    tag,
-                    category: m.tag.label(),
-                    accent: m.accent,
-                }
-            })
-            .collect();
+                    MUTATION_MAX_STACKS
+                },
+                synergy,
+                hint,
+            });
+            self.mutation_cards.push(RewardCardEntry {
+                key: m.key,
+                title: m.title,
+                desc: m.desc,
+                duration: 0,
+                tag: tag.to_string(),
+                category: m.tag.label(),
+                accent: m.accent,
+            });
+        }
         self.reset_anim();
+    }
+
+    /// Extra room under the mutation cards for the reroll button.
+    fn footer(&self) -> f32 {
+        if self.step == BossRewardStep::MutationDraft {
+            MUTATION_FOOTER
+        } else {
+            0.0
+        }
     }
 
     pub fn set_victory(&mut self, wave: i32, boss_name: &str, colorblind: bool) {
@@ -247,7 +318,7 @@ impl BossRewardScreen {
                 self.enters[i] = ((self.t - delay) / 0.22).clamp(0.0, 1.0);
             }
         }
-        let layout = RewardLayout::new(view_w, view_h, self.active_cards().len());
+        let layout = RewardLayout::new(view_w, view_h, self.active_cards().len(), self.footer());
         self.hovered_idx = if self.has_pointer {
             layout
                 .cards
@@ -277,7 +348,14 @@ impl BossRewardScreen {
     }
 
     pub fn on_mouse_press(&mut self, x: f32, y: f32, view_w: u32, view_h: u32) -> BossRewardAction {
-        let layout = RewardLayout::new(view_w, view_h, self.active_cards().len());
+        let layout = RewardLayout::new(view_w, view_h, self.active_cards().len(), self.footer());
+        if self.step == BossRewardStep::MutationDraft && layout.reroll.contains(x, y) {
+            return if self.rerolls_left > 0 {
+                BossRewardAction::MutationReroll
+            } else {
+                BossRewardAction::None
+            };
+        }
         if let Some(idx) = layout.cards.iter().position(|r| r.contains(x, y)) {
             return self.pick_index(idx);
         }
@@ -352,7 +430,7 @@ impl BossRewardScreen {
         reduce_motion: bool,
     ) {
         let cards = self.active_cards();
-        let layout = RewardLayout::new(view_w, view_h, cards.len());
+        let layout = RewardLayout::new(view_w, view_h, cards.len(), self.footer());
         let s = layout.scale;
         let panel = layout.panel;
         let alpha = if reduce_motion { 1.0 } else { self.panel_enter };
@@ -519,7 +597,20 @@ impl BossRewardScreen {
             } else {
                 self.enters[index.min(2)]
             };
+            // Staggered entry: each card slides up while growing to full size.
+            let grow = 0.94 + 0.06 * entry;
+            let rect = UiRect::new(
+                rect.x + rect.w * (1.0 - grow) * 0.5,
+                rect.y + (1.0 - entry) * 26.0 * s,
+                rect.w * grow,
+                rect.h * grow,
+            );
             let focus = self.lifts[index.min(2)];
+            let meta = if is_mutation {
+                self.mutation_meta.get(index)
+            } else {
+                None
+            };
             self.draw_card(
                 card,
                 rect,
@@ -529,10 +620,35 @@ impl BossRewardScreen {
                 focus,
                 alpha * entry,
                 reduce_motion,
+                meta,
                 ui_alpha,
                 ui_add,
                 ui_text,
                 fonts,
+            );
+        }
+        if is_mutation {
+            let rr = layout.reroll;
+            let enabled = self.rerolls_left > 0;
+            let fill = if enabled { stage_color } else { [30, 38, 56] };
+            ui_alpha.panel(rr.x, rr.y, rr.w, rr.h, 6.0 * s, paint(fill, 1.0));
+            let prefix = match self.input_device {
+                InputDevice::KeyboardMouse => "[R]  ",
+                InputDevice::Gamepad => "[Y]  ",
+                InputDevice::Touch => "",
+            };
+            let label = format!("{prefix}REROLL  ·  {} LEFT", self.rerolls_left);
+            ui_text.draw(
+                label,
+                FontId::Bold,
+                12.0 * s,
+                rr.x + rr.w * 0.5,
+                rr.y + rr.h * 0.5,
+                AlignX::Center,
+                AlignY::Center,
+                if enabled { [10, 16, 27] } else { MUTED },
+                (255.0 * alpha) as u8,
+                false,
             );
         }
         let instruction = if is_mutation {
@@ -571,6 +687,7 @@ impl BossRewardScreen {
         focus: f32,
         alpha: f32,
         reduce_motion: bool,
+        meta: Option<&MutationCardMeta>,
         ui_alpha: &mut SdfBatch,
         ui_add: &mut SdfBatch,
         ui_text: &mut TextBatch,
@@ -581,7 +698,12 @@ impl BossRewardScreen {
         }
         let tone = card.accent;
         let paint = |color, opacity| linear_rgba_f(color, opacity * alpha, 1.0);
-        let edge = mix_rgb([84, 100, 128], tone, 0.36 + focus * 0.64);
+        let evo = meta.is_some_and(|m| m.evolution);
+        let edge = if evo {
+            EVOLUTION_GOLD
+        } else {
+            mix_rgb([84, 100, 128], tone, 0.36 + focus * 0.64)
+        };
         let top = r.y + r.h;
         let icon_x = if compact {
             r.x + 41.0 * s
@@ -656,19 +778,43 @@ impl BossRewardScreen {
             TAU * 0.24,
             paint(tone, 0.80),
         );
-        draw_icon(
-            IconId::from_reward_key(card.key)
-                .unwrap_or_else(|| IconId::from_category(card.category)),
-            icon_x,
-            icon_y,
-            icon_ring * 0.72,
-            tone,
-            alpha,
-            self.t + index as f32 * 0.55,
-            reduce_motion,
-            ui_alpha,
-            ui_add,
-        );
+        // The selected card glows a little more than its neighbours.
+        if focus > 0.01 {
+            ui_add.glow(
+                icon_x,
+                icon_y,
+                icon_ring * 2.6,
+                2.0,
+                linear_rgba_f(tone, 0.30 * focus * alpha, 1.3),
+            );
+        }
+        let emblem_drawn = meta.is_some()
+            && draw_mutation_icon(
+                card.key,
+                icon_x,
+                icon_y,
+                icon_ring * 0.72,
+                tone,
+                self.t + index as f32 * 0.55,
+                reduce_motion,
+                ui_alpha,
+                ui_add,
+            );
+        if !emblem_drawn {
+            draw_icon(
+                IconId::from_reward_key(card.key)
+                    .unwrap_or_else(|| IconId::from_category(card.category)),
+                icon_x,
+                icon_y,
+                icon_ring * 0.72,
+                tone,
+                alpha,
+                self.t + index as f32 * 0.55,
+                reduce_motion,
+                ui_alpha,
+                ui_add,
+            );
+        }
         ui_alpha.panel_outline(
             r.x,
             r.y,
@@ -678,6 +824,45 @@ impl BossRewardScreen {
             (1.0 + 0.9 * focus) * s,
             paint(edge, 0.92),
         );
+        if evo {
+            // Gold frame breathes so evolutions read as special at a glance.
+            let pulse = if reduce_motion {
+                0.5
+            } else {
+                0.5 + 0.5 * (self.t * 3.0).sin()
+            };
+            ui_alpha.panel_outline(
+                r.x - 2.0 * s,
+                r.y - 2.0 * s,
+                r.w + 4.0 * s,
+                r.h + 4.0 * s,
+                12.0 * s,
+                (2.0 + 1.2 * pulse) * s,
+                paint(EVOLUTION_GOLD, 0.45 + 0.4 * pulse),
+            );
+            if !compact {
+                ui_alpha.panel(
+                    r.x + r.w * 0.22,
+                    top - 9.0 * s,
+                    r.w * 0.56,
+                    18.0 * s,
+                    4.0 * s,
+                    paint(EVOLUTION_GOLD, 1.0),
+                );
+                ui_text.draw(
+                    "EVOLUTION",
+                    FontId::Bold,
+                    10.5 * s,
+                    r.x + r.w * 0.5,
+                    top,
+                    AlignX::Center,
+                    AlignY::Center,
+                    [28, 18, 6],
+                    (255.0 * alpha) as u8,
+                    false,
+                );
+            }
+        }
 
         let category_x = if compact { text_x } else { r.x + 19.0 * s };
         let category_y = top - if compact { 16.0 } else { 24.0 } * s;
@@ -765,7 +950,58 @@ impl BossRewardScreen {
             (255.0 * alpha) as u8,
             false,
         );
+        let Some(m) = meta else {
+            return;
+        };
+        // Level pips: filled for owned stacks, a ring for the slot this pick fills.
+        let pip_y = r.y + 15.0 * s;
+        for k in 0..m.max {
+            let px = r.x + r.w - (20.0 + (m.max - 1 - k) as f32 * 12.0) * s;
+            if k < m.owned {
+                ui_alpha.circle(px, pip_y, 3.8 * s, paint(tone, 1.0));
+            } else if k == m.owned {
+                ui_alpha.ring(px, pip_y, 3.8 * s, 3.8 * s, 1.2 * s, paint(tone, 0.9));
+            } else {
+                ui_alpha.circle(px, pip_y, 3.8 * s, paint([40, 50, 72], 1.0));
+            }
+        }
+        if m.synergy {
+            ui_text.draw(
+                "SYNERGY",
+                FontId::Bold,
+                10.0 * s,
+                text_x + 74.0 * s,
+                pip_y,
+                AlignX::Left,
+                AlignY::Center,
+                EVOLUTION_GOLD,
+                (255.0 * alpha) as u8,
+                false,
+            );
+        }
+        // Hint line: the recipe for an evolution, or the partner that unlocks one.
+        // Compact cards are too short for it.
+        if let Some(hint) = m.hint.as_ref().filter(|_| !compact) {
+            let color = if evo { EVOLUTION_GOLD } else { tone };
+            ui_text.draw(
+                fonts.fit_text(FontId::Regular, 11.5 * s, hint, text_w),
+                FontId::Regular,
+                11.5 * s,
+                text_x,
+                r.y + 33.0 * s,
+                AlignX::Left,
+                AlignY::Center,
+                color,
+                (235.0 * alpha) as u8,
+                false,
+            );
+        }
     }
+}
+
+/// Display title for a mutation key, falling back to the key itself.
+fn title_of(key: &str) -> &str {
+    mutation_def(key).map_or(key, |def| def.title)
 }
 
 struct RewardLayout {
@@ -773,10 +1009,12 @@ struct RewardLayout {
     compact: bool,
     panel: UiRect,
     cards: Vec<UiRect>,
+    reroll: UiRect,
 }
 
 impl RewardLayout {
-    fn new(width: u32, height: u32, count: usize) -> Self {
+    /// `footer` is extra design height under the cards (the mutation reroll row).
+    fn new(width: u32, height: u32, count: usize, footer: f32) -> Self {
         let w = width.max(1) as f32;
         let h = height.max(1) as f32;
         let compact = w < h * 1.25;
@@ -789,7 +1027,7 @@ impl RewardLayout {
         } else {
             card_h
         };
-        let design_h = 172.0 + grid_h;
+        let design_h = 172.0 + grid_h + footer;
         let scale = (w / (design_w + 24.0))
             .min(h / (design_h + 24.0))
             .min(1.35 * ui_density());
@@ -812,6 +1050,7 @@ impl RewardLayout {
                     18.0 + index as f32 * (card_w + gap)
                 };
                 let y = 42.0
+                    + footer
                     + if compact {
                         (count - index - 1) as f32 * (card_h + gap)
                     } else {
@@ -825,11 +1064,20 @@ impl RewardLayout {
                 )
             })
             .collect();
+        // Centred under the cards, above the instruction line.
+        let reroll_w = 168.0;
+        let reroll = UiRect::new(
+            panel.x + (design_w * 0.5 - reroll_w * 0.5) * scale,
+            panel.y + 44.0 * scale,
+            reroll_w * scale,
+            24.0 * scale,
+        );
         Self {
             scale,
             compact,
             panel,
             cards,
+            reroll,
         }
     }
 }
@@ -855,7 +1103,7 @@ mod tests {
         for (width, height) in [(1280, 720), (640, 360), (360, 640)] {
             let mut screen = BossRewardScreen::new();
             screen.open(&temps, &perms);
-            let layout = RewardLayout::new(width, height, 3);
+            let layout = RewardLayout::new(width, height, 3, 0.0);
             let second = layout.cards[1];
             assert_eq!(
                 screen.on_mouse_press(

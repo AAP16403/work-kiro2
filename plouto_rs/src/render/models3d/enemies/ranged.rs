@@ -274,6 +274,25 @@ pub(crate) fn build_mesh() -> Mesh {
         4,
         Material::Bone,
     );
+    // Outboard cannon pods give the gunship a twin-pronged front.
+    for side in [-1.0_f32, 1.0] {
+        tapered_rod(
+            &mut mesh,
+            V3::new(-10.0, side * 23.0, 6.0),
+            V3::new(18.0, side * 23.0, 6.0),
+            4.4,
+            3.0,
+            8,
+            Material::ShellLight,
+        );
+        mesh.ellipsoid(
+            V3::new(19.0, side * 23.0, 6.0),
+            V3::new(2.6, 3.0, 3.0),
+            8,
+            5,
+            Material::Glow,
+        );
+    }
     mesh.with_bias(f_start, -2.5);
     fit(mesh)
 }

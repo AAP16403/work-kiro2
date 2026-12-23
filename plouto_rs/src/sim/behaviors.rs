@@ -1,11 +1,13 @@
 use std::f32::consts::TAU;
 
 use crate::sim::ai_skill::AiSkill;
-use crate::sim::config::{MAX_ACTIVE_CONSTRUCTIONS, TANK_PROJ_SPEED, TANK_PROJ_TTL, TANK_RANGE};
+use crate::sim::config::{
+    MAX_ACTIVE_CONSTRUCTIONS, PLAYER_RADIUS, TANK_PROJ_SPEED, TANK_PROJ_TTL, TANK_RANGE,
+};
 use crate::sim::director::{attack_category_for_role, AttackDirector, AttackProposal};
 use crate::sim::enemy::{swarm_formation_key, Enemy, EnemyAi, EnemyRole, EnemySubState};
 use crate::sim::hazards::{
-    ArenaCage, BossMeteor, GravityField, LaserBeam, PhalanxSpear, RefractionNode, Trap,
+    ArenaCage, BossMeteor, GravityField, LaserBeam, PhalanxSpear, RefractionNode, ShockRing, Trap,
 };
 use crate::sim::layout::Obstacle;
 use crate::sim::locomotion::MoveIntent;
@@ -22,7 +24,7 @@ pub const TELEGRAPH_OWNER: &str = "telegraph";
 pub const TELEGRAPH_COLOR: [u8; 3] = [235, 235, 230];
 pub const TELEGRAPH_THICKNESS: f32 = 5.0;
 
-const LUNGE_WINDUP_S: f32 = 0.22;
+const LUNGE_WINDUP_S: f32 = 0.36;
 const PROJECTILE_DODGE_HORIZON_S: f32 = 0.42;
 const MAX_DODGE_CANDIDATES: usize = 8;
 const MAX_ATTACK_WAIT_SECONDS: f32 = 1.6;
@@ -32,6 +34,78 @@ pub const TANK_WINDUP_SECONDS: f32 = 0.48;
 pub const FLYER_WINDUP_SECONDS: f32 = 0.45;
 pub const FLYER_DASH_TIMEOUT_SECONDS: f32 = 1.35;
 pub const SWARM_SURGE_TELEGRAPH_SECONDS: f32 = 0.48;
+
+// Phase Stalker (chaser)
+const BLINK_COOLDOWN_S: f32 = 3.4;
+const BLINK_OUT_S: f32 = 0.16;
+const BLINK_WINDUP_S: f32 = 0.42;
+const BLINK_DISTANCE: f32 = 85.0;
+const BLINK_MIN_DISTANCE: f32 = 70.0;
+const BLINKS_PER_SECOND: usize = 2;
+const PHASE_COLOR: [u8; 3] = [190, 120, 255];
+// Comet Ram (charger)
+const RAM_OVERSHOOT: f32 = 130.0;
+const RAM_TRAIL_SPACING: f32 = 38.0;
+const RAM_DAZE_S: f32 = 1.0;
+// Strafing Run (flyer)
+const STRAFE_SPEED_MULT: f32 = 2.6;
+const STRAFE_OFFSET: f32 = 70.0;
+const STRAFE_DART_GAP_S: f32 = 0.09;
+const STRAFE_DART_SPEED: f32 = 150.0;
+// Discus (ranged)
+const DISCUS_WINDUP_S: f32 = 0.45;
+const DISCUS_APEX_PAUSE_S: f32 = 0.45;
+// Acid Mortar (spitter)
+const MORTAR_WINDUP_S: f32 = 0.45;
+const ACID_ARM_S: f32 = 0.75;
+const ACID_LIFE_S: f32 = 3.2;
+const MAX_ACID_POOLS: usize = 9;
+// Quake Guard (tank)
+const STOMP_RANGE: f32 = 170.0;
+const STOMP_WINDUP_S: f32 = 0.60;
+// Fence Builder (engineer)
+const FENCE_COOLDOWN_S: f32 = 4.0;
+const FENCE_WARN_S: f32 = 0.7;
+const FENCE_LIVE_S: f32 = 0.5;
+const FENCE_SPAN: f32 = 230.0;
+// Carpet Runner (bomber)
+const CARPET_GAP_S: f32 = 0.22;
+const CARPET_SPACING: f32 = 80.0;
+// Sniper follow-up shot
+const FOLLOW_UP_AIM_S: f32 = 0.55;
+const FOLLOW_UP_STEP_S: f32 = 0.3;
+const SNIPER_BEAM_WIDTH: f32 = 11.0;
+const SPIT_SPEED: f32 = 200.0;
+const SPIT_RANGE: f32 = 500.0;
+const QUAKE_COLOR: [u8; 3] = [255, 170, 90];
+
+fn discus_speed(wave: i32) -> f32 {
+    if early_wave(wave) {
+        190.0
+    } else {
+        (215.0 + wave as f32 * 1.5).min(270.0)
+    }
+}
+
+/// Charger lane: through the aimed point and on, stopping at the arena edge.
+/// `role_t` records that the lane ends on a wall, which dazes the charger.
+fn aim_ram(enemy: &mut Enemy, aim: Vec2, room_radius: f32, map_type: &str) {
+    let length = (aim - enemy.pos).length() + RAM_OVERSHOOT;
+    let end = ray_clip(
+        enemy.pos,
+        enemy.ai.charge_dir,
+        length,
+        enemy.radius + 6.0,
+        room_radius,
+        map_type,
+    );
+    enemy.ai.charge_target = end;
+    enemy.ai.role_t = if (end - enemy.pos).length() < length - 8.0 {
+        1.0
+    } else {
+        0.0
+    };
+}
 
 /// Enemy-time ramp from the previous aim-intent snapshot to the new one.
 const AIM_INTENT_BLEND_S: f32 = 0.12;
@@ -155,6 +229,7 @@ pub struct BehaviorContext<'a> {
     pub lasers: &'a mut Vec<LaserBeam>,
     pub arena_cages: &'a mut Vec<ArenaCage>,
     pub boss_meteors: &'a mut Vec<BossMeteor>,
+    pub shock_rings: &'a mut Vec<ShockRing>,
     pub phalanx_spears: &'a mut Vec<PhalanxSpear>,
     pub refraction_nodes: &'a mut Vec<RefractionNode>,
     pub gravity_fields: &'a mut Vec<GravityField>,
@@ -605,6 +680,10 @@ pub fn cancel_attack_for_interrupt(
     enemy.ai.engineer_bolt_mode = false;
     enemy.ai.shield_channel_left = 0.0;
     enemy.ai.summon_target_count = 0;
+    if !enemy.is_boss() {
+        // Drops a pending blink or follow-up; bosses keep their own use of these timers.
+        enemy.ai.role_t = 0.0;
+    }
     enemy.vel = Vec2::ZERO;
     enemy.attack_cd = enemy.attack_cd.max(recovery_seconds.max(0.0));
 }
@@ -615,6 +694,122 @@ pub fn append_trap_capped(traps: &mut Vec<Trap>, trap: Trap) -> bool {
     }
     traps.push(trap);
     true
+}
+
+/// The wave-1-to-3 versions of the role extras are smaller and weaker.
+fn early_wave(wave: i32) -> bool {
+    wave <= 3
+}
+
+/// Places a floor hazard made by a regular enemy. It leaves room in the shared trap cap for
+/// mines and, more of it while a boss is alive, for boss hazards.
+fn push_role_trap(ctx: &mut BehaviorContext<'_>, trap: Trap) -> bool {
+    let boss_alive = ctx.enemy_snaps.len() > ctx.live_non_boss_count;
+    let reserve = if boss_alive { 6 } else { 2 };
+    if ctx.traps.len() >= MAX_ACTIVE_CONSTRUCTIONS - reserve {
+        return false;
+    }
+    if trap.kind == "acid_pool" && acid_pools(ctx.traps) >= MAX_ACID_POOLS {
+        return false;
+    }
+    append_trap_capped(ctx.traps, trap)
+}
+
+fn acid_pools(traps: &[Trap]) -> usize {
+    traps.iter().filter(|t| t.kind == "acid_pool").count()
+}
+
+fn acid_pool(pos: Vec2, radius: f32, source: &str) -> Trap {
+    Trap::new(
+        pos,
+        radius,
+        5,
+        ACID_ARM_S + ACID_LIFE_S,
+        ACID_ARM_S,
+        "acid_pool",
+    )
+    .with_source(source)
+}
+
+/// Furthest point along `dir`, up to `length`, that an entity of size `pad` can reach in a
+/// straight line without crossing the arena edge.
+fn ray_clip(
+    start: Vec2,
+    dir: Vec2,
+    length: f32,
+    pad: f32,
+    room_radius: f32,
+    map_type: &str,
+) -> Vec2 {
+    let mut reached = start;
+    let mut travelled = 0.0;
+    while travelled < length {
+        travelled = (travelled + 8.0_f32).min(length);
+        let next = start + dir * travelled;
+        if (clamp_entity_to_map(next, room_radius, pad, map_type) - next).length_squared() > 1.0 {
+            break;
+        }
+        reached = next;
+    }
+    reached
+}
+
+/// Spot beside or behind the player (relative to their movement) for a phasing chaser.
+/// `None` when the arena leaves no spot at a fair distance.
+fn blink_spot(enemy: &Enemy, ctx: &BehaviorContext<'_>) -> Option<Vec2> {
+    let toward = safe_dir(ctx.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
+    let heading = if ctx.player_vel.length_squared() > 400.0 {
+        ctx.player_vel.normalized()
+    } else {
+        toward
+    };
+    let side = perp(heading) * det_sign(enemy, true);
+    let back = -heading;
+    let mut options = [side, -side, back, (back + side).normalized()];
+    if enemy.ai.role_n == 2 {
+        options = [back, side, -side, (back - side).normalized()];
+    }
+    options.iter().find_map(|&option| {
+        let spot = clamp_entity_to_map(
+            ctx.player_pos + option * BLINK_DISTANCE,
+            ctx.room_radius,
+            enemy.radius + 6.0,
+            ctx.map_type,
+        );
+        let fair = (spot - ctx.player_pos).length() >= BLINK_MIN_DISTANCE
+            && !ctx
+                .obstacles
+                .iter()
+                .any(|ob| (ob.pos - spot).length() < ob.radius + enemy.radius);
+        fair.then_some(spot)
+    })
+}
+
+/// Short-lived warning stroke that needs no owner to expire.
+fn flash_line(lasers: &mut Vec<LaserBeam>, next_id: &mut u64, a: Vec2, b: Vec2, secs: f32, color: [u8; 3]) {
+    let id = add_windup_telegraph(lasers, next_id, a, b, secs);
+    if let Some(beam) = lasers.iter_mut().find(|beam| beam.id == id) {
+        beam.color = color;
+    }
+}
+
+/// Closest pair of live mines a fence can span, in stable trap order.
+fn fence_pair(traps: &[Trap]) -> Option<(Vec2, Vec2)> {
+    let live: Vec<Vec2> = traps
+        .iter()
+        .filter(|t| t.kind == "mine" && t.ttl > FENCE_WARN_S + FENCE_LIVE_S)
+        .map(|t| t.pos)
+        .collect();
+    let mut best: Option<(f32, Vec2, Vec2)> = None;
+    for (i, &a) in live.iter().enumerate() {
+        for &b in &live[i + 1..] {
+            let d = (a - b).length();
+            if d <= FENCE_SPAN && best.is_none_or(|(len, _, _)| d < len) {
+                best = Some((d, a, b));
+            }
+        }
+    }
+    best.map(|(_, a, b)| (a, b))
 }
 
 fn det_sign(enemy: &Enemy, mix_seed: bool) -> f32 {
@@ -712,9 +907,10 @@ fn make_proposal(
     }
 }
 
+/// No attack starts in the middle of a dash; harder settings also wait out every i-frame.
 #[inline]
 fn can_propose_attack(skill: &AiSkill, perception: &Perception) -> bool {
-    !skill.respects_iframes || perception.invulnerable_left <= 0.0
+    !perception.is_dashing && (!skill.respects_iframes || perception.invulnerable_left <= 0.0)
 }
 
 /// Aim-awareness sidestep trigger for Ranged and Sniper: when the player keeps their
@@ -924,6 +1120,11 @@ pub fn commit_granted_attacks(
     room_radius: f32,
     map_type: &str,
 ) {
+    // Chasers that phased in the last second; keeps a pack from blinking all at once.
+    let mut recent_blinks = enemies
+        .iter()
+        .filter(|e| e.role == EnemyRole::Chaser && e.ai.role_cd > BLINK_COOLDOWN_S - 1.0)
+        .count();
     for (idx, enemy) in enemies.iter_mut().enumerate() {
         if !enemy.ai.director_granted {
             continue;
@@ -936,7 +1137,13 @@ pub fn commit_granted_attacks(
         let dir = safe_dir(perception.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
         match enemy.role {
             EnemyRole::Sniper => {
-                let aim_time = crate::sim::config::SNIPER_AIM_SECONDS;
+                // role_n 1 = the sidestep is done and this is the quick second shot.
+                let follow_up = enemy.ai.role_n == 1;
+                let aim_time = if follow_up {
+                    FOLLOW_UP_AIM_S
+                } else {
+                    crate::sim::config::SNIPER_AIM_SECONDS
+                };
                 let mut aim_pt = predict_target(
                     enemy.pos,
                     2000.0,
@@ -959,6 +1166,7 @@ pub fn commit_granted_attacks(
                     );
                 }
                 enemy.ai.sniper_aim = aim_pt;
+                enemy.ai.role_n = if follow_up { 2 } else { 0 };
                 enemy.ai.sub_state = EnemySubState::SniperWindup;
                 enemy.ai.sub_timer = aim_time;
                 let aim_dir = safe_dir(enemy.ai.sniper_aim - enemy.pos, dir);
@@ -970,6 +1178,16 @@ pub fn commit_granted_attacks(
                 }
             }
             EnemyRole::Chaser => {
+                let d = (perception.player_pos - enemy.pos).length();
+                let third = enemy.ai.role_n == 2;
+                let blink = !third
+                    && d >= 90.0
+                    && enemy.ai.role_cd <= 0.0
+                    && recent_blinks < BLINKS_PER_SECOND;
+                if !blink && !third {
+                    enemy.ai.lunge_cd = Some(0.25);
+                    continue;
+                }
                 let aim_pt = predict_target(
                     enemy.pos,
                     (enemy.speed * 1.7).max(120.0),
@@ -985,18 +1203,37 @@ pub fn commit_granted_attacks(
                 let lunge_dir = safe_dir(aim_pt - enemy.pos, dir);
                 let planned_t = 0.28 + rng.range_f32(0.0, 0.1);
                 enemy.ai.sub_timer = planned_t;
-                enemy.ai.lunge_windup = LUNGE_WINDUP_S;
                 enemy.ai.lunge_cd = Some(1.4 + rng.range_f32(0.0, 0.6));
                 enemy.ai.lunge_dir = lunge_dir;
-                let reach = enemy.speed * 1.7 * planned_t;
-                let bid = add_windup_telegraph(
-                    lasers,
-                    next_id,
-                    enemy.pos,
-                    enemy.pos + lunge_dir * reach,
-                    LUNGE_WINDUP_S,
-                );
-                enemy.ai.telegraph_beam_id = Some(bid);
+                enemy.ai.role_n = (enemy.ai.role_n + 1) % 3;
+                if blink {
+                    recent_blinks += 1;
+                    enemy.ai.role_cd = BLINK_COOLDOWN_S;
+                    enemy.ai.role_t = 1.0;
+                    enemy.ai.lunge_windup = BLINK_OUT_S + BLINK_WINDUP_S;
+                    // Collapsing cross where it phases out.
+                    for arm in [Vec2::new(14.0, 14.0), Vec2::new(14.0, -14.0)] {
+                        flash_line(
+                            lasers,
+                            next_id,
+                            enemy.pos - arm,
+                            enemy.pos + arm,
+                            BLINK_OUT_S,
+                            PHASE_COLOR,
+                        );
+                    }
+                } else {
+                    enemy.ai.lunge_windup = LUNGE_WINDUP_S;
+                    let reach = enemy.speed * 1.7 * planned_t;
+                    let bid = add_windup_telegraph(
+                        lasers,
+                        next_id,
+                        enemy.pos,
+                        enemy.pos + lunge_dir * reach,
+                        LUNGE_WINDUP_S,
+                    );
+                    enemy.ai.telegraph_beam_id = Some(bid);
+                }
                 if let Some(slot) = intents.get_mut(idx) {
                     *slot = Some(MoveIntent::hold());
                 }
@@ -1018,9 +1255,15 @@ pub fn commit_granted_attacks(
                 let aim = clamp_entity_to_map(raw_aim, room_radius, enemy.radius + 6.0, map_type);
                 enemy.ai.sub_state = EnemySubState::ChargerWindup;
                 enemy.ai.state_timer = Some(WINDUP_TIME);
-                enemy.ai.charge_target = aim;
                 enemy.ai.charge_dir = safe_dir(aim - enemy.pos, dir);
-                let bid = add_windup_telegraph(lasers, next_id, enemy.pos, aim, WINDUP_TIME);
+                aim_ram(enemy, aim, room_radius, map_type);
+                let bid = add_windup_telegraph(
+                    lasers,
+                    next_id,
+                    enemy.pos,
+                    enemy.ai.charge_target,
+                    WINDUP_TIME,
+                );
                 enemy.ai.telegraph_beam_id = Some(bid);
                 if let Some(slot) = intents.get_mut(idx) {
                     *slot = Some(MoveIntent::hold());
@@ -1028,28 +1271,53 @@ pub fn commit_granted_attacks(
             }
             EnemyRole::Flyer => {
                 let orbit_sign = *enemy.ai.orbit_sign.get_or_insert(det_sign(enemy, true));
-                let dash_speed = (enemy.speed * 4.0).max(120.0);
-                let est_t = (perception.player_pos - enemy.pos).length() / dash_speed;
-                let lead_vel = perception.smoothed_vel * 0.72 + perception.intent_vel * 0.28;
-                let mut intercept = perception.player_pos
-                    + lead_vel * ((FLYER_WINDUP_SECONDS + est_t * 0.60) * skill.lead_quality);
-                // ScissorsDive: cut perpendicularly across the player's escape/retreat line.
-                if squad.has(SquadPermutation::ScissorsDive) {
-                    intercept += squad.player_escape_dir * 48.0;
+                // ScissorsDive: pass on the side the player is escaping to.
+                let escape = squad.player_escape_dir.dot(perp(dir));
+                let preferred = if squad.has(SquadPermutation::ScissorsDive) && escape != 0.0 {
+                    escape.signum()
+                } else {
+                    orbit_sign
+                };
+                let d = (perception.player_pos - enemy.pos).length();
+                let lean = (STRAFE_OFFSET / d.max(1.0)).min(0.9).asin();
+                let along = d * lean.cos();
+                let run = |sign: f32| {
+                    let run_dir = dir.rotated_rad(lean * sign);
+                    let end = ray_clip(
+                        enemy.pos,
+                        run_dir,
+                        along + 150.0,
+                        enemy.radius + 6.0,
+                        room_radius,
+                        map_type,
+                    );
+                    (sign, run_dir, end)
+                };
+                let mut pass = run(preferred);
+                let other = run(-preferred);
+                if (pass.2 - enemy.pos).length() < along + 60.0
+                    && (other.2 - enemy.pos).length() > (pass.2 - enemy.pos).length()
+                {
+                    pass = other;
                 }
-                let to_intercept = safe_dir(intercept - enemy.pos, dir);
-                let lateral = perp(to_intercept) * orbit_sign;
-                let raw_target = intercept + to_intercept * 55.0 + lateral * 22.0;
-                let dash_target =
-                    clamp_entity_to_map(raw_target, room_radius, enemy.radius + 6.0, map_type);
+                let (sign, run_dir, end) = pass;
+                enemy.ai.charge_dir = run_dir;
+                // Darts go sideways, back toward the player's side of the line.
+                enemy.ai.lunge_dir = perp(run_dir) * -sign;
                 enemy.ai.sub_state = EnemySubState::FlyerWindup;
                 enemy.ai.state_timer = Some(FLYER_WINDUP_SECONDS);
-                enemy.ai.dash_target = dash_target;
+                enemy.ai.dash_target = end;
+                let darts: u8 = if early_wave(wave) { 4 } else { 6 };
+                enemy.ai.role_n = darts;
+                // Centre the dart string on the closest approach.
+                let lead = f32::from(darts - 1) * 0.5 * STRAFE_DART_GAP_S;
+                let speed = (enemy.speed * STRAFE_SPEED_MULT).max(1.0);
+                enemy.ai.role_t = (along / speed - lead).max(0.0);
                 let bid = add_windup_telegraph(
                     lasers,
                     next_id,
                     enemy.pos,
-                    dash_target,
+                    end,
                     FLYER_WINDUP_SECONDS,
                 );
                 enemy.ai.telegraph_beam_id = Some(bid);
@@ -1095,7 +1363,11 @@ pub fn commit_granted_attacks(
                 }
             }
             EnemyRole::Engineer => {
-                if enemy.ai.engineer_bolt_mode {
+                if enemy.ai.role_n == 1 {
+                    enemy.ai.sub_state = EnemySubState::EngineerWindup;
+                    enemy.ai.sub_timer = 0.25;
+                    enemy.ai.windup_span = 0.25;
+                } else if enemy.ai.engineer_bolt_mode {
                     let aim_pt = predict_target(
                         enemy.pos,
                         225.0,
@@ -1133,17 +1405,7 @@ pub fn commit_granted_attacks(
                 }
             }
             EnemyRole::Ranged => {
-                const WINDUP: f32 = 0.34;
-                enemy.ai.burst_left = if squad.has(SquadPermutation::FlushAndFire)
-                    || squad.has(SquadPermutation::KillboxCrossfire)
-                {
-                    2
-                } else {
-                    rng.range_i32(1, 2)
-                };
-                enemy.ai.burst_gap = 0.0;
-                let proj_speed = 205.0 + (wave as f32) * 2.2;
-                let telegraph_range = proj_speed * 2.4;
+                let proj_speed = discus_speed(wave);
                 let aim_pt = predict_target(
                     enemy.pos,
                     proj_speed,
@@ -1157,77 +1419,89 @@ pub fn commit_granted_attacks(
                     0.75,
                 );
                 let aim = safe_dir(aim_pt - enemy.pos, dir);
-                enemy.ai.sniper_aim = enemy.pos + aim * telegraph_range;
+                // The disc turns a little past the player so it crosses them both ways.
+                let reach = ((aim_pt - enemy.pos).length() + 90.0).clamp(150.0, 340.0);
+                enemy.ai.sniper_aim =
+                    ray_clip(enemy.pos, aim, reach, 8.0, room_radius, map_type);
                 enemy.ai.sub_state = EnemySubState::RangedWindup;
-                enemy.ai.sub_timer = WINDUP;
-                enemy.ai.windup_span = WINDUP;
+                enemy.ai.sub_timer = DISCUS_WINDUP_S;
+                enemy.ai.windup_span = DISCUS_WINDUP_S;
                 refresh_windup_telegraph(
                     lasers,
                     next_id,
                     &mut enemy.ai.telegraph_beam_id,
                     enemy.pos,
                     enemy.ai.sniper_aim,
-                    WINDUP,
+                    DISCUS_WINDUP_S,
                 );
                 if let Some(slot) = intents.get_mut(idx) {
                     *slot = Some(MoveIntent::hold());
                 }
             }
             EnemyRole::Spitter => {
-                const WINDUP: f32 = 0.38;
-                // Movement-reactive fan selection: wide 4-shot for lateral strafing / KillboxCrossfire;
-                // narrow 3-shot when player runs fast and straight.
-                let lateral = perception.intent_vel.dot(perp(dir)).abs();
-                let radial = perception.intent_vel.dot(dir).abs();
-                enemy.ai.volley_mode = if squad.has(SquadPermutation::KillboxCrossfire)
-                    || lateral > 75.0
-                    || (perception.intent_vel.length() < 40.0 && enemy.ai.volley_mode == 0)
-                {
-                    1
-                } else if radial > lateral * 1.15 && perception.intent_vel.length() > 90.0 {
-                    0
+                // volley_mode 0 = acid mortar, 1 = the aimed shot between lobs.
+                if enemy.ai.volley_mode == 0 {
+                    let heading_to = perception.player_pos + perception.smoothed_vel;
+                    enemy.ai.sniper_aim =
+                        clamp_entity_to_map(heading_to, room_radius, 20.0, map_type);
+                    enemy.ai.sub_timer = MORTAR_WINDUP_S;
                 } else {
-                    1 - enemy.ai.volley_mode
-                };
-                let telegraph_range = if enemy.ai.volley_mode == 0 {
-                    525.0
-                } else {
-                    487.5
-                };
-                let proj_speed = if enemy.ai.volley_mode == 0 {
-                    210.0
-                } else {
-                    195.0
-                };
-                let aim_pt = predict_target(
-                    enemy.pos,
-                    proj_speed,
-                    enemy,
-                    perception,
-                    skill,
-                    0.0,
-                    room_radius,
-                    map_type,
-                    rng,
-                    0.65,
-                );
-                let aim = safe_dir(aim_pt - enemy.pos, dir);
-                enemy.ai.sniper_aim = enemy.pos + aim * telegraph_range;
+                    let aim_pt = predict_target(
+                        enemy.pos,
+                        SPIT_SPEED,
+                        enemy,
+                        perception,
+                        skill,
+                        0.0,
+                        room_radius,
+                        map_type,
+                        rng,
+                        0.65,
+                    );
+                    let aim = safe_dir(aim_pt - enemy.pos, dir);
+                    enemy.ai.sniper_aim = enemy.pos + aim * SPIT_RANGE;
+                    enemy.ai.sub_timer = 0.38;
+                }
                 enemy.ai.sub_state = EnemySubState::SpitterWindup;
-                enemy.ai.sub_timer = WINDUP;
+                enemy.ai.windup_span = enemy.ai.sub_timer;
                 refresh_windup_telegraph(
                     lasers,
                     next_id,
                     &mut enemy.ai.telegraph_beam_id,
                     enemy.pos,
                     enemy.ai.sniper_aim,
-                    WINDUP,
+                    enemy.ai.sub_timer,
                 );
                 if let Some(slot) = intents.get_mut(idx) {
                     *slot = Some(MoveIntent::hold());
                 }
             }
             EnemyRole::Tank => {
+                if (perception.player_pos - enemy.pos).length() <= STOMP_RANGE {
+                    enemy.ai.role_n = 1;
+                    enemy.ai.sub_state = EnemySubState::TankWindup;
+                    enemy.ai.sub_timer = STOMP_WINDUP_S;
+                    enemy.ai.windup_span = STOMP_WINDUP_S;
+                    // Octagon around the feet: the stomp is coming.
+                    let reach = enemy.radius + 34.0;
+                    for i in 0..8 {
+                        let a = Vec2::new(reach, 0.0).rotated_deg(i as f32 * 45.0);
+                        let b = Vec2::new(reach, 0.0).rotated_deg((i + 1) as f32 * 45.0);
+                        flash_line(
+                            lasers,
+                            next_id,
+                            enemy.pos + a,
+                            enemy.pos + b,
+                            STOMP_WINDUP_S,
+                            QUAKE_COLOR,
+                        );
+                    }
+                    if let Some(slot) = intents.get_mut(idx) {
+                        *slot = Some(MoveIntent::hold());
+                    }
+                    continue;
+                }
+                enemy.ai.role_n = 0;
                 let aim_pt = predict_target(
                     enemy.pos,
                     TANK_PROJ_SPEED,
@@ -1429,7 +1703,7 @@ fn update_sniper(
                     enemy.pos,
                     end,
                     damage,
-                    11.0,
+                    SNIPER_BEAM_WIDTH,
                     0.12,
                     0.0,
                     [255, 92, 170],
@@ -1437,13 +1711,51 @@ fn update_sniper(
                 ));
                 enemy.attack_cd = (2.55 + ctx.rng.range_f32(0.25, 0.7)) / sustained_cd_scale(enemy);
                 enemy.ai.sub_state = EnemySubState::SniperRecover;
-                enemy.ai.sub_timer = recover_time;
                 enemy.ai.strafe_sign = Some(-sign);
+                // Same reach the beam's hit test uses: a miss earns one quick second shot.
+                let hit_r = SNIPER_BEAM_WIDTH * 0.55 + PLAYER_RADIUS * 0.35;
+                let missed = point_segment_distance_sq(perception.player_pos, enemy.pos, end)
+                    > hit_r * hit_r;
+                if enemy.ai.role_n == 0 && missed && !early_wave(ctx.wave) {
+                    enemy.ai.role_n = 1;
+                    enemy.ai.sub_timer = FOLLOW_UP_STEP_S;
+                } else {
+                    enemy.ai.role_n = 0;
+                    enemy.ai.sub_timer = recover_time;
+                }
             }
             MoveIntent::hold()
         }
         EnemySubState::SniperRecover => {
-            enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
+            enemy.ai.sub_timer -= ctx.dt;
+            if enemy.ai.role_n == 1 {
+                // Sidestep, then ask the director for the second shot; give up after a second.
+                if enemy.ai.sub_timer > 0.0 {
+                    let mut side = perp(dir) * sign;
+                    let probe = enemy.pos + side * 70.0;
+                    let pad = enemy.radius + 6.0;
+                    if clamp_entity_to_map(probe, ctx.room_radius, pad, ctx.map_type) != probe {
+                        side = -side;
+                    }
+                    return MoveIntent::committed(side, 2.4);
+                }
+                if enemy.ai.sub_timer > -1.0 && distance < SNIPER_FIRE_RANGE * 1.2 {
+                    if can_propose_attack(skill, perception) {
+                        director.propose(make_proposal(
+                            enemy_idx,
+                            enemy,
+                            2,
+                            SNIPER_FIRE_RANGE * 1.2,
+                            distance,
+                            perception,
+                            squad,
+                        ));
+                    }
+                    return MoveIntent::hold();
+                }
+                enemy.ai.role_n = 0;
+                enemy.ai.sub_timer = 0.0;
+            }
             let retreat = if distance < COMFORT_NEAR {
                 -dir * 0.45
             } else {
@@ -1487,7 +1799,10 @@ fn update_chase(
 ) -> MoveIntent {
     if enemy.ai.lunge_cd.is_none() {
         enemy.ai.lunge_cd = Some(ctx.rng.range_f32(0.4, 1.2));
+        // Spawn-order stagger so a pack does not phase together.
+        enemy.ai.role_cd = 0.6 + enemy.spawn_index.rem_euclid(4) as f32 * 0.45;
     }
+    enemy.ai.role_cd = (enemy.ai.role_cd - ctx.dt).max(0.0);
     let det_o = det_sign(enemy, true);
     let mut orbit_sign = *enemy.ai.orbit_sign.get_or_insert(det_o);
 
@@ -1571,6 +1886,32 @@ fn update_chase(
 
     if enemy.ai.lunge_windup > 0.0 {
         enemy.ai.lunge_windup = (enemy.ai.lunge_windup - ctx.dt).max(0.0);
+        if enemy.ai.role_t > 0.0 {
+            if enemy.ai.lunge_windup > BLINK_WINDUP_S {
+                return MoveIntent::hold();
+            }
+            // Phase in, then give the full windup from the new side.
+            enemy.ai.role_t = 0.0;
+            enemy.ai.lunge_windup = BLINK_WINDUP_S;
+            let from = enemy.pos;
+            if let Some(spot) = blink_spot(enemy, ctx) {
+                enemy.pos = spot;
+                enemy.prev_pos = spot;
+                enemy.vel = Vec2::ZERO;
+                flash_line(ctx.lasers, ctx.next_id, from, spot, BLINK_OUT_S, PHASE_COLOR);
+            }
+            enemy.ai.lunge_dir = safe_dir(perception.player_pos - enemy.pos, dir_to);
+            enemy.ai.heading = enemy.ai.lunge_dir;
+            let reach = enemy.speed * 1.7 * enemy.ai.sub_timer;
+            enemy.ai.telegraph_beam_id = Some(add_windup_telegraph(
+                ctx.lasers,
+                ctx.next_id,
+                enemy.pos,
+                enemy.pos + enemy.ai.lunge_dir * reach,
+                BLINK_WINDUP_S,
+            ));
+            return MoveIntent::hold();
+        }
         if enemy.ai.lunge_windup > 0.0 {
             return MoveIntent::hold();
         }
@@ -1582,21 +1923,23 @@ fn update_chase(
             0.33
         };
         enemy.ai.sub_timer = 0.0;
-    } else if enemy.ai.lunge_t <= 0.0
-        && lcd <= 0.0
-        && dist_to_player > 80.0
-        && dist_to_player < 240.0
-        && can_propose_attack(skill, perception)
-    {
-        director.propose(make_proposal(
-            enemy_idx,
-            enemy,
-            1,
-            240.0,
-            dist_to_player,
-            perception,
-            squad,
-        ));
+    } else if enemy.ai.lunge_t <= 0.0 && lcd <= 0.0 && can_propose_attack(skill, perception) {
+        // Two attacks in three phase to the flank; the third is a plain frontal lunge.
+        let third = enemy.ai.role_n == 2;
+        let blink_ready =
+            !third && (90.0..=260.0).contains(&dist_to_player) && enemy.ai.role_cd <= 0.0;
+        let lunge_ready = third && dist_to_player > 80.0 && dist_to_player < 240.0;
+        if blink_ready || lunge_ready {
+            director.propose(make_proposal(
+                enemy_idx,
+                enemy,
+                1,
+                260.0,
+                dist_to_player,
+                perception,
+                squad,
+            ));
+        }
     }
 
     if enemy.ai.lunge_t > 0.0 {
@@ -1663,7 +2006,8 @@ fn update_charger(
     director: &mut AttackDirector,
 ) -> MoveIntent {
     const CHARGE_SPEED_MULT: f32 = 3.0;
-    const COOLDOWN_TIME: f32 = 1.0;
+    const COOLDOWN_TIME: f32 = 0.7;
+    const BRAKE_TIME: f32 = 0.25;
     const REPOSITION_DIST: f32 = 215.0;
 
     if enemy.ai.sub_state == EnemySubState::None {
@@ -1743,9 +2087,14 @@ fn update_charger(
                 );
                 let aim =
                     clamp_entity_to_map(raw_aim, ctx.room_radius, enemy.radius + 6.0, ctx.map_type);
-                enemy.ai.charge_target = aim;
                 enemy.ai.charge_dir = safe_dir(aim - enemy.pos, dir_to_player);
-                set_windup_telegraph(ctx.lasers, enemy.ai.telegraph_beam_id, enemy.pos, aim);
+                aim_ram(enemy, aim, ctx.room_radius, ctx.map_type);
+                set_windup_telegraph(
+                    ctx.lasers,
+                    enemy.ai.telegraph_beam_id,
+                    enemy.pos,
+                    enemy.ai.charge_target,
+                );
             }
             if timer <= 0.0 {
                 remove_telegraph(ctx.lasers, enemy.ai.telegraph_beam_id);
@@ -1757,6 +2106,9 @@ fn update_charger(
                         safe_dir(enemy.ai.charge_target - enemy.pos, dir_to_player);
                 }
                 enemy.ai.state_timer = Some(1.15);
+                // Burning road: pieces laid and the spot of the last one.
+                enemy.ai.role_n = 0;
+                enemy.ai.move_target = enemy.pos;
             }
             MoveIntent::hold()
         }
@@ -1764,10 +2116,27 @@ fn update_charger(
             enemy.ai.charger_dashing = true;
             let cd = safe_dir(enemy.ai.charge_dir, dir_to_player);
             let rem = enemy.ai.charge_target - enemy.pos;
-            if timer <= 0.0 || rem.length() < 30.0 || cd.dot(rem.normalized()) < 0.0 {
+            let max_pieces: u8 = if early_wave(ctx.wave) { 6 } else { 9 };
+            if enemy.ai.role_n < max_pieces
+                && (enemy.pos - enemy.ai.move_target).length() >= RAM_TRAIL_SPACING
+            {
+                enemy.ai.move_target = enemy.pos;
+                let fire = Trap::new(enemy.pos, 20.0, 5, 2.2, 0.12, "fire_trail")
+                    .with_source("charger");
+                if push_role_trap(ctx, fire) {
+                    enemy.ai.role_n += 1;
+                }
+            }
+            let reached = rem.length() < 30.0 || cd.dot(rem.normalized()) < 0.0;
+            if timer <= 0.0 || reached {
+                let crashed = reached && enemy.ai.role_t > 0.0;
                 enemy.ai.sub_state = EnemySubState::ChargerCooldown;
-                enemy.ai.state_timer = Some(COOLDOWN_TIME);
-                enemy.ai.charge_brake_t = 0.25;
+                enemy.ai.state_timer = Some(if crashed {
+                    BRAKE_TIME + RAM_DAZE_S
+                } else {
+                    COOLDOWN_TIME
+                });
+                enemy.ai.charge_brake_t = BRAKE_TIME;
                 enemy.ai.charger_dashing = false;
                 return MoveIntent::committed(cd, 0.55);
             }
@@ -1780,7 +2149,7 @@ fn update_charger(
             }
             if enemy.ai.charge_brake_t > 0.0 {
                 enemy.ai.charge_brake_t = (enemy.ai.charge_brake_t - ctx.dt).max(0.0);
-                let frac = (enemy.ai.charge_brake_t / 0.25).clamp(0.0, 1.0);
+                let frac = (enemy.ai.charge_brake_t / BRAKE_TIME).clamp(0.0, 1.0);
                 let cd = safe_dir(enemy.ai.charge_dir, dir_to_player);
                 return MoveIntent::committed(cd, 0.55 * frac);
             }
@@ -1801,7 +2170,6 @@ fn update_flyer(
     director: &mut AttackDirector,
 ) -> MoveIntent {
     const CIRCLING_DUR: f32 = 2.05;
-    const DASH_SPEED_MULT: f32 = 4.0;
     const CIRCLING_DIST: f32 = 150.0;
 
     if enemy.ai.sub_state == EnemySubState::None {
@@ -1817,7 +2185,8 @@ fn update_flyer(
         EnemySubState::FlyerCircling => {
             let timer = enemy.ai.state_timer.unwrap_or(0.0) - ctx.dt;
             enemy.ai.state_timer = Some(timer.max(0.0));
-            if timer <= 0.0 && can_propose_attack(skill, perception) {
+            // A run needs room to pass beside the player.
+            if timer <= 0.0 && d >= 100.0 && can_propose_attack(skill, perception) {
                 director.propose(make_proposal(
                     enemy_idx, enemy, 1, 320.0, d, perception, squad,
                 ));
@@ -1890,9 +2259,9 @@ fn update_flyer(
                 remove_telegraph(ctx.lasers, enemy.ai.telegraph_beam_id);
                 enemy.ai.telegraph_beam_id = None;
                 enemy.ai.sub_state = EnemySubState::FlyerDashing;
-                let dash_speed = (enemy.speed * DASH_SPEED_MULT).max(1.0);
+                let dash_speed = (enemy.speed * STRAFE_SPEED_MULT).max(1.0);
                 enemy.ai.state_timer = Some(
-                    ((enemy.ai.dash_target - enemy.pos).length() / dash_speed)
+                    ((enemy.ai.dash_target - enemy.pos).length() / dash_speed + 0.2)
                         .clamp(0.18, FLYER_DASH_TIMEOUT_SECONDS),
                 );
             }
@@ -1901,6 +2270,22 @@ fn update_flyer(
         EnemySubState::FlyerDashing => {
             let dash_left = enemy.ai.state_timer.unwrap_or(0.0) - ctx.dt;
             enemy.ai.state_timer = Some(dash_left);
+            enemy.ai.role_t -= ctx.dt;
+            if enemy.ai.role_n > 0 && enemy.ai.role_t <= 0.0 {
+                enemy.ai.role_t += STRAFE_DART_GAP_S;
+                enemy.ai.role_n -= 1;
+                ctx.projectiles.push(
+                    Projectile::new(
+                        enemy.pos,
+                        enemy.ai.lunge_dir * STRAFE_DART_SPEED,
+                        (5 + ctx.wave / 4).min(10),
+                        1.6,
+                        "enemy",
+                        "bullet",
+                    )
+                    .with_source("flyer"),
+                );
+            }
             let dvec = enemy.ai.dash_target - enemy.pos;
             if dvec.length() < 20.0 || dash_left <= 0.0 {
                 // The strafe sign reverses through a ramp in FlyerCircling, not in one tick.
@@ -1909,7 +2294,7 @@ fn update_flyer(
                 enemy.ai.state_timer = Some(CIRCLING_DUR + ctx.rng.range_f32(-0.5, 0.5));
                 return MoveIntent::hold();
             }
-            MoveIntent::committed(dvec.normalized(), DASH_SPEED_MULT)
+            MoveIntent::committed(dvec.normalized(), STRAFE_SPEED_MULT)
         }
         _ => MoveIntent::hold(),
     }
@@ -1940,19 +2325,39 @@ fn update_bomber(
         }
         remove_telegraph(ctx.lasers, enemy.ai.telegraph_beam_id);
         enemy.ai.telegraph_beam_id = None;
-        let fuse = BOMBER_FUSE_SECONDS;
-        let velocity = (enemy.ai.move_target - enemy.pos) / fuse;
-        ctx.projectiles.push(
-            Projectile::new(
-                enemy.pos,
-                velocity,
-                14 + ctx.wave / 3,
-                fuse,
-                "enemy",
-                "bomb",
-            )
-            .with_source("bomber"),
-        );
+        // Every second attack is a carpet: a row of bombs walking along the player's path.
+        let carpet = enemy.ai.role_n % 2 == 1;
+        enemy.ai.role_n = (enemy.ai.role_n + 1) % 2;
+        let bombs = match (carpet, early_wave(ctx.wave)) {
+            (false, _) => 1,
+            (true, true) => 2,
+            (true, false) => 3,
+        };
+        let path = if perception.smoothed_vel.length_squared() > 400.0 {
+            perception.smoothed_vel.normalized()
+        } else {
+            safe_dir(enemy.ai.move_target - enemy.pos, Vec2::new(1.0, 0.0))
+        };
+        for i in 0..bombs {
+            let target = clamp_entity_to_map(
+                enemy.ai.move_target + path * (i as f32 * CARPET_SPACING),
+                ctx.room_radius,
+                8.0,
+                ctx.map_type,
+            );
+            let fuse = BOMBER_FUSE_SECONDS + i as f32 * CARPET_GAP_S;
+            ctx.projectiles.push(
+                Projectile::new(
+                    enemy.pos,
+                    (target - enemy.pos) / fuse,
+                    14 + ctx.wave / 3,
+                    fuse,
+                    "enemy",
+                    "bomb",
+                )
+                .with_source("bomber"),
+            );
+        }
         enemy.attack_cd = (2.8 + ctx.rng.range_f32(0.0, 0.5)) / sustained_cd_scale(enemy);
         enemy.ai.sub_state = EnemySubState::None;
         return MoveIntent::hold();
@@ -2023,8 +2428,42 @@ fn update_engineer(
     squad: &SquadContext,
     director: &mut AttackDirector,
 ) -> MoveIntent {
+    // role_t marks the first tick: no fence until the Engineer has had time to set up.
+    if enemy.ai.role_t == 0.0 {
+        enemy.ai.role_t = 1.0;
+        enemy.ai.role_cd = enemy.ai.role_cd.max(2.0);
+    }
+    enemy.ai.role_cd = (enemy.ai.role_cd - ctx.dt).max(0.0);
+
     if enemy.ai.sub_state == EnemySubState::EngineerWindup {
         enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
+        if enemy.ai.role_n == 1 {
+            if enemy.ai.sub_timer > 0.0 {
+                return MoveIntent::hold();
+            }
+            if let Some((a, b)) = fence_pair(ctx.traps) {
+                // Two Engineers never stack a fence on the same span.
+                if !ctx.lasers.iter().any(|l| l.start == a && l.end == b) {
+                    ctx.lasers.push(
+                        LaserBeam::new(
+                            a,
+                            b,
+                            9,
+                            8.0,
+                            FENCE_LIVE_S,
+                            FENCE_WARN_S,
+                            [90, 235, 255],
+                            "enemy",
+                        )
+                        .with_source("engineer"),
+                    );
+                }
+            }
+            enemy.ai.role_cd = FENCE_COOLDOWN_S;
+            enemy.ai.role_n = 0;
+            enemy.ai.sub_state = EnemySubState::None;
+            return MoveIntent::hold();
+        }
         if enemy.ai.engineer_bolt_mode {
             refresh_windup_telegraph(
                 ctx.lasers,
@@ -2109,7 +2548,16 @@ fn update_engineer(
     };
 
     enemy.attack_cd -= ctx.dt;
-    if enemy.attack_cd <= 0.0 && d < 420.0 && can_propose_attack(skill, perception) {
+    enemy.ai.role_n = 0;
+    if enemy.ai.role_cd <= 0.0
+        && can_propose_attack(skill, perception)
+        && fence_pair(ctx.traps).is_some()
+    {
+        enemy.ai.role_n = 1;
+        director.propose(make_proposal(
+            enemy_idx, enemy, 1, 600.0, d, perception, squad,
+        ));
+    } else if enemy.attack_cd <= 0.0 && d < 420.0 && can_propose_attack(skill, perception) {
         if ctx.traps.len() >= MAX_ACTIVE_CONSTRUCTIONS {
             // Do not waste a director slot when first hitting construction cap; after a short pause,
             // fall back to a telegraphed arc-bolt on the next ready cycle instead of idling forever.
@@ -2200,18 +2648,14 @@ fn update_ranged(
     squad: &SquadContext,
     director: &mut AttackDirector,
 ) -> MoveIntent {
-    let proj_speed = 205.0 + (ctx.wave as f32) * 2.2;
-    let telegraph_range = proj_speed * 2.4;
-
     if enemy.ai.sub_state == EnemySubState::RangedWindup {
         enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
-        let aim = safe_dir(enemy.ai.sniper_aim - enemy.pos, Vec2::new(1.0, 0.0));
         refresh_windup_telegraph(
             ctx.lasers,
             ctx.next_id,
             &mut enemy.ai.telegraph_beam_id,
             enemy.pos,
-            enemy.pos + aim * telegraph_range,
+            enemy.ai.sniper_aim,
             enemy.ai.sub_timer,
         );
         if enemy.ai.sub_timer > 0.0 {
@@ -2220,66 +2664,45 @@ fn update_ranged(
 
         remove_telegraph(ctx.lasers, enemy.ai.telegraph_beam_id);
         enemy.ai.telegraph_beam_id = None;
-        ctx.projectiles.push(
-            Projectile::new(
-                enemy.pos,
-                aim * proj_speed,
-                6 + ctx.wave / 3,
-                2.4,
-                "enemy",
-                "bullet",
-            )
-            .with_source("ranged"),
-        );
-        enemy.ai.burst_left -= 1;
-        if enemy.ai.burst_left > 0 {
-            let dir_to = safe_dir(perception.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
-            let aim_pt = predict_target(
-                enemy.pos,
-                proj_speed,
-                enemy,
-                perception,
-                skill,
-                ctx.dt,
-                ctx.room_radius,
-                ctx.map_type,
-                ctx.rng,
-                0.7,
-            );
-            let mut next_aim = safe_dir(aim_pt - enemy.pos, dir_to);
-            // Shot #2 cuts off strafing by offsetting ±10° toward the player's lateral move side.
-            let strafe_dot = perception.intent_vel.dot(perp(next_aim));
-            let cutoff_deg = if strafe_dot.abs() > 16.0 {
-                10.0 * strafe_dot.signum()
-            } else {
-                8.0 * det_sign(enemy, false)
-            };
-            next_aim = next_aim.rotated_deg(cutoff_deg);
-            enemy.ai.sniper_aim = enemy.pos + next_aim * telegraph_range;
-            enemy.ai.sub_state = EnemySubState::RangedWindup;
-            enemy.ai.sub_timer = 0.20;
-            // Follow-up keeps its 0.20 s windup; windup_span makes attack_phase() start at 0.
-            enemy.ai.windup_span = 0.20;
-            refresh_windup_telegraph(
-                ctx.lasers,
-                ctx.next_id,
-                &mut enemy.ai.telegraph_beam_id,
-                enemy.pos,
-                enemy.ai.sniper_aim,
-                0.20,
-            );
+        let speed = discus_speed(ctx.wave);
+        let lane = enemy.ai.sniper_aim - enemy.pos;
+        let aim = safe_dir(lane, Vec2::new(1.0, 0.0));
+        let out_s = (lane.length() / speed).max(0.3);
+        // Matches the return speed step() gives the disc, plus slack for a moving owner.
+        let back_s = lane.length() / (speed.max(240.0) * 1.18);
+        let flight = out_s + DISCUS_APEX_PAUSE_S + back_s + 0.15;
+        let damage = if early_wave(ctx.wave) {
+            6
         } else {
-            enemy.attack_cd = (1.45 + ctx.rng.range_f32(0.2, 0.55)) / sustained_cd_scale(enemy);
-            enemy.ai.relocate_t = 0.5 + ctx.rng.range_f32(0.0, 0.6);
-            let dir_to = safe_dir(perception.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
-            let perp_dot = perception.intent_vel.dot(perp(dir_to));
-            if perp_dot.abs() > 12.0 {
-                enemy.ai.strafe_sign = Some(if perp_dot > 0.0 { 1.0 } else { -1.0 });
-            } else if let Some(sign) = enemy.ai.strafe_sign {
-                enemy.ai.strafe_sign = Some(-sign);
-            }
-            enemy.ai.sub_state = EnemySubState::None;
+            (8 + ctx.wave / 3).min(18)
+        };
+        let mut disc = Projectile::new(
+            enemy.pos,
+            aim * speed,
+            damage,
+            flight,
+            "enemy",
+            "boomerang_lance",
+        )
+        .with_source("ranged");
+        disc.boomerang_timer = out_s;
+        disc.boomerang_owner_id = enemy.id;
+        disc.boomerang_speed = speed;
+        ctx.projectiles.push(disc);
+        enemy.ai.burst_left = 0;
+        // Empty-handed until the disc is due back.
+        enemy.ai.role_cd = flight;
+        enemy.attack_cd =
+            ((1.45 + ctx.rng.range_f32(0.2, 0.55)) / sustained_cd_scale(enemy)).max(flight);
+        enemy.ai.relocate_t = 0.5 + ctx.rng.range_f32(0.0, 0.6);
+        let dir_to = safe_dir(perception.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
+        let perp_dot = perception.intent_vel.dot(perp(dir_to));
+        if perp_dot.abs() > 12.0 {
+            enemy.ai.strafe_sign = Some(if perp_dot > 0.0 { 1.0 } else { -1.0 });
+        } else if let Some(sign) = enemy.ai.strafe_sign {
+            enemy.ai.strafe_sign = Some(-sign);
         }
+        enemy.ai.sub_state = EnemySubState::None;
         return MoveIntent::hold();
     }
 
@@ -2326,9 +2749,13 @@ fn update_ranged(
     let move_dir = steer_clear_of_obstacles(enemy, mv, ctx.obstacles);
 
     enemy.attack_cd -= ctx.dt;
-    enemy.ai.burst_gap = (enemy.ai.burst_gap - ctx.dt).max(0.0);
+    enemy.ai.role_cd = (enemy.ai.role_cd - ctx.dt).max(0.0);
 
-    if d < 350.0 && enemy.attack_cd <= 0.0 && can_propose_attack(skill, perception) {
+    if d < 350.0
+        && enemy.attack_cd <= 0.0
+        && enemy.ai.role_cd <= 0.0
+        && can_propose_attack(skill, perception)
+    {
         director.propose(make_proposal(
             enemy_idx, enemy, 1, 350.0, d, perception, squad,
         ));
@@ -2351,21 +2778,14 @@ fn update_spitter(
     squad: &SquadContext,
     director: &mut AttackDirector,
 ) -> MoveIntent {
-    let telegraph_range = if enemy.ai.volley_mode == 0 {
-        525.0
-    } else {
-        487.5
-    };
-
     if enemy.ai.sub_state == EnemySubState::SpitterWindup {
         enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
-        let aim = safe_dir(enemy.ai.sniper_aim - enemy.pos, Vec2::new(1.0, 0.0));
         refresh_windup_telegraph(
             ctx.lasers,
             ctx.next_id,
             &mut enemy.ai.telegraph_beam_id,
             enemy.pos,
-            enemy.pos + aim * telegraph_range,
+            enemy.ai.sniper_aim,
             enemy.ai.sub_timer,
         );
         if enemy.ai.sub_timer > 0.0 {
@@ -2375,26 +2795,50 @@ fn update_spitter(
         remove_telegraph(ctx.lasers, enemy.ai.telegraph_beam_id);
         enemy.ai.telegraph_beam_id = None;
         let cd_scale = sustained_cd_scale(enemy);
-        let (angles, speed, damage): (&[f32], f32, i32) = if enemy.ai.volley_mode == 0 {
-            enemy.attack_cd = (1.4 + ctx.rng.range_f32(0.0, 0.3)) / cd_scale;
-            (&[-22.0, 0.0, 22.0], 210.0, (6 + ctx.wave / 4).min(14))
+        let aim = safe_dir(enemy.ai.sniper_aim - enemy.pos, Vec2::new(1.0, 0.0));
+        if enemy.ai.volley_mode == 0 {
+            // Globs around the spot the player is heading to, across their path.
+            let center = enemy.ai.sniper_aim;
+            let path = if perception.smoothed_vel.length_squared() > 400.0 {
+                perception.smoothed_vel.normalized()
+            } else {
+                aim
+            };
+            let early = early_wave(ctx.wave);
+            let spots: &[f32] = if early {
+                &[0.0, 1.0]
+            } else {
+                &[0.0, 1.0, -1.0]
+            };
+            for &side in spots {
+                let pos = clamp_entity_to_map(
+                    center + perp(path) * (side * 64.0),
+                    ctx.room_radius,
+                    20.0,
+                    ctx.map_type,
+                );
+                push_role_trap(
+                    ctx,
+                    acid_pool(pos, if early { 30.0 } else { 34.0 }, "spitter"),
+                );
+            }
+            enemy.attack_cd = (2.0 + ctx.rng.range_f32(0.0, 0.3)) / cd_scale;
         } else {
-            enemy.attack_cd = (1.75 + ctx.rng.range_f32(0.0, 0.35)) / cd_scale;
+            ctx.projectiles.push(
+                Projectile::new(
+                    enemy.pos,
+                    aim * SPIT_SPEED,
+                    (6 + ctx.wave / 4).min(14),
+                    2.5,
+                    "enemy",
+                    "spread",
+                )
+                .with_source("spitter"),
+            );
             if let Some(sign) = enemy.ai.strafe_sign {
                 enemy.ai.strafe_sign = Some(-sign);
             }
-            (
-                &[-40.0, -14.0, 14.0, 40.0],
-                195.0,
-                (5 + ctx.wave / 4).min(12),
-            )
-        };
-        for &angle in angles {
-            let shot_dir = aim.rotated_deg(angle);
-            ctx.projectiles.push(
-                Projectile::new(enemy.pos, shot_dir * speed, damage, 2.5, "enemy", "spread")
-                    .with_source("spitter"),
-            );
+            enemy.attack_cd = (1.3 + ctx.rng.range_f32(0.0, 0.35)) / cd_scale;
         }
         enemy.ai.volley_mode = 1 - enemy.ai.volley_mode;
         enemy.ai.sub_state = EnemySubState::None;
@@ -2442,6 +2886,10 @@ fn update_spitter(
 
     enemy.attack_cd -= ctx.dt;
     if enemy.attack_cd <= 0.0 && d < 340.0 && can_propose_attack(skill, perception) {
+        // No room for more acid: spit instead of lobbing nothing.
+        if enemy.ai.volley_mode == 0 && acid_pools(ctx.traps) >= MAX_ACID_POOLS {
+            enemy.ai.volley_mode = 1;
+        }
         director.propose(make_proposal(
             enemy_idx, enemy, 2, 340.0, d, perception, squad,
         ));
@@ -2753,6 +3201,25 @@ fn update_tank(
 
     if enemy.ai.sub_state == EnemySubState::TankWindup {
         enemy.ai.sub_timer = (enemy.ai.sub_timer - ctx.dt).max(0.0);
+        if enemy.ai.role_n == 1 {
+            if enemy.ai.sub_timer > 0.0 {
+                return MoveIntent::hold();
+            }
+            let (reach, damage) = if early_wave(ctx.wave) {
+                (160.0, 8)
+            } else {
+                (190.0, 10)
+            };
+            ctx.shock_rings.push(
+                ShockRing::new(enemy.id, "tank", enemy.pos, reach, damage)
+                    .with_speed(190.0)
+                    .with_color(QUAKE_COLOR),
+            );
+            enemy.attack_cd = (2.4 + ctx.rng.range_f32(0.0, 0.4)) / sustained_cd_scale(enemy);
+            enemy.ai.role_n = 0;
+            enemy.ai.sub_state = EnemySubState::None;
+            return MoveIntent::hold();
+        }
         refresh_windup_telegraph(
             ctx.lasers,
             ctx.next_id,
@@ -2912,6 +3379,8 @@ fn update_egg_sac(enemy: &mut Enemy, ctx: &mut BehaviorContext<'_>) {
     enemy.ai.hatch_timer -= ctx.dt;
     if enemy.ai.hatch_timer <= 0.0 {
         enemy.hp = -1;
+        let radius = if early_wave(ctx.wave) { 28.0 } else { 34.0 };
+        push_role_trap(ctx, acid_pool(enemy.pos, radius, "egg_sac"));
         let queued_non_boss = ctx
             .queued_spawns
             .iter()

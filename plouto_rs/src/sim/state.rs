@@ -9,16 +9,20 @@ use crate::sim::config::{
     SHAKE_CAP,
 };
 use crate::sim::director::AttackDirectorState;
+use crate::sim::dodge::FocusState;
 use crate::sim::drone::DroneState;
 use crate::sim::enemy::Enemy;
 use crate::sim::events::ArenaEvent;
+use crate::sim::evolution::EvolutionState;
 use crate::sim::hazards::{
     ArenaCage, BossMeteor, GravityField, LaserBeam, PendingSplit, PhalanxSpear, RefractionNode,
+    ShockRing,
     ThunderLine, Trap, UltraWave,
 };
 use crate::sim::layout::Obstacle;
 use crate::sim::level::{difficulty_mods, UltraPityTracker};
 use crate::sim::math::{clamp_entity_to_map, compute_room_radius, Vec2};
+use crate::sim::meta::MetaUpgrades;
 use crate::sim::mutations::{xp_threshold_for_level, MutationOffer, MutationState};
 use crate::sim::mutators::{
     apply_mutators, combined_score_multiplier, normalize_selection, scaled_max_hp, RunRules,
@@ -229,6 +233,26 @@ pub enum SimEvent {
         radius: f32,
         color: [u8; 3],
     },
+    /// The player dashed through a threat; a short Focus slow-down follows.
+    PerfectDodge {
+        pos: Vec2,
+    },
+    /// A boss's break gauge filled.
+    BossBroken {
+        pos: Vec2,
+        color: [u8; 3],
+    },
+    /// A boss started its signature attack.
+    BossSignature {
+        pos: Vec2,
+        name: &'static str,
+        color: [u8; 3],
+    },
+    /// A mutation evolved.
+    EvolutionForged {
+        pos: Vec2,
+        color: [u8; 3],
+    },
     GameOver,
 }
 
@@ -246,6 +270,8 @@ pub struct RunSetup {
     pub arena_margin: f32,
     pub auto_shoot: bool,
     pub runtime: RuntimeConfig,
+    /// Hangar upgrades. Ignored for Daily Challenge runs.
+    pub meta: MetaUpgrades,
 }
 
 impl Default for RunSetup {
@@ -263,6 +289,7 @@ impl Default for RunSetup {
             arena_margin: ARENA_MARGIN_DEFAULT,
             auto_shoot: true,
             runtime: RuntimeConfig::default(),
+            meta: MetaUpgrades::default(),
         }
     }
 }
@@ -304,6 +331,7 @@ pub struct SimState {
     pub thunders: Vec<ThunderLine>,
     pub arena_cages: Vec<ArenaCage>,
     pub boss_meteors: Vec<BossMeteor>,
+    pub shock_rings: Vec<ShockRing>,
     pub phalanx_spears: Vec<PhalanxSpear>,
     pub refraction_nodes: Vec<RefractionNode>,
     pub gravity_fields: Vec<GravityField>,
@@ -361,6 +389,11 @@ pub struct SimState {
     pub vampire_kill_counter: u32,
     pub shock_nova_counter: u32,
 
+    pub focus: FocusState,
+    pub evolution: EvolutionState,
+    pub meta: MetaUpgrades,
+    pub rerolls_left: u8,
+
     pub score: ScoreTracker,
     pub run_stats: RunStats,
     pub pending_reflects: Vec<PendingReflect>,
@@ -404,6 +437,12 @@ impl SimState {
         };
         let mut player = Player::new(spawn_pos, max_hp);
         apply_archetype_to_player(&mut player, arch);
+        let meta = if setup.daily_date.is_some() {
+            MetaUpgrades::default()
+        } else {
+            setup.meta
+        };
+        meta.apply_to_player(&mut player);
         player.current_weapon = get_weapon_for_wave(1, &mut rng);
 
         let mut mutations = MutationState::default();
@@ -451,6 +490,7 @@ impl SimState {
             thunders: Vec::with_capacity(8),
             arena_cages: Vec::with_capacity(2),
             boss_meteors: Vec::with_capacity(16),
+            shock_rings: Vec::with_capacity(8),
             phalanx_spears: Vec::with_capacity(16),
             refraction_nodes: Vec::with_capacity(4),
             gravity_fields: Vec::with_capacity(2),
@@ -501,6 +541,10 @@ impl SimState {
             ultra_capacitor: 0.0,
             vampire_kill_counter: 0,
             shock_nova_counter: 0,
+            focus: FocusState::default(),
+            evolution: EvolutionState::default(),
+            meta,
+            rerolls_left: meta.rerolls(),
             score: ScoreTracker::new(&difficulty, score_mult),
             run_stats: RunStats::default(),
             pending_reflects: Vec::with_capacity(4),

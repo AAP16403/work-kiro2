@@ -144,6 +144,25 @@ pub(crate) fn build_mesh() -> Mesh {
     build_canopy(&mut mesh);
     build_engine(&mut mesh);
     mesh.with_bias(f_start, -2.5);
+    // Tall twin tail fins and an oversized scope: a long cross-shaped outline.
+    for side in [-1.0_f32, 1.0] {
+        extruded_xz_plate(
+            &mut mesh,
+            &[(-16.0, 5.0), (-29.0, 20.0), (-36.0, 20.0), (-29.0, 4.0)],
+            side * 9.0,
+            side * 10.6,
+            Material::Accent,
+            Material::Accent,
+            Material::ShellLight,
+        );
+    }
+    mesh.ellipsoid(
+        V3::new(3.0, 0.0, 11.0),
+        V3::new(4.2, 3.4, 3.4),
+        10,
+        6,
+        Material::Core,
+    );
     mesh
 }
 

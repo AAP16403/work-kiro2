@@ -4,7 +4,7 @@ use std::fs;
 use plouto_rs::sim::math::Vec2;
 use plouto_rs::sim::replay::SIMULATION_RULES_VERSION;
 use plouto_rs::sim::state::{DamageTarget, RunSetup, SimEvent, SimInput, SimState};
-use plouto_rs::sim::step::{apply_boss_perm_reward, apply_boss_temp_reward, step};
+use plouto_rs::sim::step::{apply_boss_perm_reward, apply_boss_temp_reward, apply_mutation_choice, step};
 use serde::Serialize;
 
 const DT: f32 = 1.0 / 60.0;
@@ -123,6 +123,11 @@ fn profile_run(difficulty: &str, seed: u64, guarantee_ultra: bool) -> RunResult 
             break;
         }
         apply_first_boss_reward(&mut state);
+        // An open draft pauses the simulation, so the bot always takes the first card.
+        let draft = state.pending_mutation_offer.as_ref().and_then(|o| o.options.first());
+        if let Some(key) = draft.map(|m| m.key) {
+            apply_mutation_choice(&mut state, key);
+        }
 
         let time_before = state.time;
         let boss_before = state

@@ -228,6 +228,17 @@ pub(crate) fn build_mesh() -> Mesh {
         Material::Accent,
     );
     mesh.with_bias(canopy_first_face, -2.5);
+    // Ivory ram tusks jutting past the nose.
+    for side in [-1.0_f32, 1.0] {
+        extruded_plate(
+            &mut mesh,
+            &[(11.0, side * 13.0), (13.0, side * 22.0), (23.9, side * 6.5), (18.0, side * 10.0)],
+            1.0,
+            7.0,
+            Material::Bone,
+            Material::Accent,
+        );
+    }
     mesh
 }
 

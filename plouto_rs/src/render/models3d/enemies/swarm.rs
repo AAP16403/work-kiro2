@@ -162,6 +162,27 @@ pub(crate) fn build_mesh() -> Mesh {
         Material::Dark,
     );
     mesh.torus(V3::new(-19.5, 0.0, 0.8), 2.1, 0.5, 12, 5, 0, Material::Glow);
+    // Forked fangs and trailing stingers: a dart, not a wedge.
+    for side in [-1.0_f32, 1.0] {
+        tapered_rod(
+            &mut mesh,
+            V3::new(11.0, side * 8.0, 4.0),
+            V3::new(30.0, side * 3.5, 3.0),
+            2.0,
+            0.3,
+            6,
+            Material::Bone,
+        );
+        tapered_rod(
+            &mut mesh,
+            V3::new(-12.0, side * 9.0, 4.0),
+            V3::new(-31.0, side * 17.0, 4.0),
+            2.2,
+            0.3,
+            6,
+            Material::Accent,
+        );
+    }
     mesh
 }
 

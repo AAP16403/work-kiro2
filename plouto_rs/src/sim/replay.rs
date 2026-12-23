@@ -8,12 +8,14 @@ use sha2::{Digest, Sha256};
 use crate::sim::archetypes::DEFAULT_ARCHETYPE_ID;
 use crate::sim::config::RuntimeConfig;
 use crate::sim::math::Vec2;
+use crate::sim::meta::MetaUpgrades;
 use crate::sim::state::{RunSetup, SimInput, SimState};
 use crate::sim::step::{
-    apply_boss_perm_reward, apply_boss_temp_reward, apply_mutation_choice, step,
+    apply_boss_perm_reward, apply_boss_temp_reward, apply_mutation_choice, reroll_mutation_offer,
+    step,
 };
 
-pub const SIMULATION_RULES_VERSION: u32 = 25;
+pub const SIMULATION_RULES_VERSION: u32 = 27;
 pub const REPLAY_CHECKPOINT_INTERVAL: usize = 300;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +81,7 @@ pub enum RunChangeKind {
     Resize { width: u32, height: u32 },
     AutoShoot(bool),
     MutationPicked(String),
+    MutationRerolled,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +116,8 @@ pub struct Recording {
     pub skin: String,
     #[serde(default = "default_archetype_id")]
     pub archetype: String,
+    #[serde(default)]
+    pub meta: MetaUpgrades,
     pub mutators: Vec<String>,
     pub view_w: u32,
     pub view_h: u32,
@@ -236,6 +241,7 @@ pub fn state_hash(state: &SimState) -> String {
             (
                 &state.arena_cages,
                 &state.boss_meteors,
+                &state.shock_rings,
                 &state.phalanx_spears,
                 &state.refraction_nodes,
                 &state.gravity_fields,
@@ -325,6 +331,15 @@ pub fn state_hash(state: &SimState) -> String {
                 state.game_over,
             )
         ),
+        format!(
+            "{:?}",
+            (
+                &state.focus,
+                &state.evolution,
+                state.meta,
+                state.rerolls_left,
+            )
+        ),
     ];
     for section in sections {
         hasher.update((section.len() as u64).to_le_bytes());
@@ -356,6 +371,7 @@ pub struct Recorder {
     pub view_h: u32,
     pub arena_margin: f32,
     pub archetype: String,
+    pub meta: MetaUpgrades,
     pub enable_obstacles: bool,
     pub enable_destructible_crates: bool,
     pub auto_shoot: bool,
@@ -375,6 +391,7 @@ impl Recorder {
             map_type: state.map_type.clone(),
             skin: state.run_skin.skin_id.clone(),
             archetype: state.archetype_id.clone(),
+            meta: state.meta,
             mutators: state.mutators.clone(),
             view_w,
             view_h,
@@ -455,6 +472,7 @@ impl Recorder {
             map_type: self.map_type,
             skin: self.skin,
             archetype: self.archetype,
+            meta: self.meta,
             mutators: self.mutators,
             view_w: self.view_w,
             view_h: self.view_h,
@@ -566,6 +584,7 @@ pub fn replay_and_verify(rec: &Recording) -> ReplayVerification {
         arena_margin: rec.arena_margin,
         runtime,
         auto_shoot: rec.auto_shoot,
+        meta: rec.meta,
     };
     let mut state = SimState::new(setup);
     let fixed_dt = 1.0_f32 / 60.0_f32;
@@ -588,6 +607,9 @@ pub fn replay_and_verify(rec: &Recording) -> ReplayVerification {
                 RunChangeKind::AutoShoot(enabled) => state.auto_shoot = *enabled,
                 RunChangeKind::MutationPicked(key) => {
                     apply_mutation_choice(&mut state, key);
+                }
+                RunChangeKind::MutationRerolled => {
+                    reroll_mutation_offer(&mut state);
                 }
             }
         }

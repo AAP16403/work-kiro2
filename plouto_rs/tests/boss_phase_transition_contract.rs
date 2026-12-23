@@ -172,7 +172,7 @@ fn phase_transition_and_boss_death_clean_up_all_new_boss_hazards_under_normal_an
             warn_total: 0.5,
             warn_left: 0.0,
             ttl: 6.0,
-            contact_damage: 10,
+            escaped: false,
         });
         state.boss_meteors.push(BossMeteor {
             owner_id: boss_id,
@@ -263,7 +263,7 @@ fn phase_transition_and_boss_death_clean_up_all_new_boss_hazards_under_normal_an
             warn_total: 0.5,
             warn_left: 0.0,
             ttl: 6.0,
-            contact_damage: 10,
+            escaped: false,
         });
         state.gravity_fields.push(GravityField {
             owner_id: boss_id,

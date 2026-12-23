@@ -2,7 +2,9 @@
 //! amber V-visor, shoulder heat vents and twin rear exhaust stacks.
 
 use super::super::geom::*;
+use crate::sim::bosses::brute_pound_ramp;
 use crate::sim::enemy::{Enemy, EnemySubState};
+use crate::sim::signature::worldbreaker_raise;
 
 /// Leg columns as (hip x, stride phase); the rear pair strides against the front pair.
 const LEG_COLUMNS: [(f32, f32); 2] = [(-19.0, 1.0), (13.0, -1.0)];
@@ -190,11 +192,35 @@ pub(crate) fn build_mesh() -> Mesh {
     mesh
 }
 
+/// How high the fists are raised in a pound (0..1), or whether they are driven into the floor.
+fn fists(e: &Enemy) -> (Option<f32>, bool) {
+    if let Some(cast) = e.ai.signature {
+        let up = worldbreaker_raise(&cast);
+        return if up > 0.0 {
+            (Some(up), false)
+        } else {
+            (None, true)
+        };
+    }
+    match e.ai.sub_state {
+        // Between pounds the fists stay down while it strides in.
+        EnemySubState::BrutePoundWindup => match brute_pound_ramp(e) {
+            up if up > 0.0 => (Some(up), false),
+            _ => (None, e.ai.volley_mode > 0),
+        },
+        EnemySubState::BruteRecover => (None, true),
+        _ => (None, false),
+    }
+}
+
 /// Articulated (pose-driven) parts. Reads only sub_state, rage, seed, time and windup.
 pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: bool) -> Mesh {
     let mut mesh = Mesh::default();
     let state = e.ai.sub_state;
     let charge = state == EnemySubState::BruteCharge;
+    let (raised, planted) = fists(e);
+    let crouch = state == EnemySubState::BruteLeapWindup;
+    let airborne = state == EnemySubState::BruteLeap;
     let daze = state == EnemySubState::BruteStun;
     // Walking and charging stride, recovering slows, telegraph and daze plant the legs.
     let gait = match state {
@@ -238,6 +264,29 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
             side * (31.5 + droop * 3.0 - boulder * 11.0),
             -8.5 - ramp * 4.0 * (1.0 - seismic - boulder) + seismic * 14.0 + boulder * 18.0 - droop * 6.5,
         );
+        // Pounding, crouching and leaping replace the walking arm with a two-bone pose.
+        let pose = if let Some(up) = raised {
+            // From the hips up and over the head.
+            let low = (V3::new(9.0, side * 27.0, -2.0), V3::new(20.0, side * 26.0, -10.0));
+            let high = (V3::new(0.0, side * 34.0, 26.0), V3::new(8.0, side * 25.0, 52.0));
+            Some((low.0 + (high.0 - low.0) * up, low.1 + (high.1 - low.1) * up, 11.0))
+        } else if planted {
+            Some((V3::new(19.0, side * 31.0, 0.0), V3::new(40.0, side * 27.0, -17.0), 11.0))
+        } else if crouch {
+            Some((V3::new(-2.0, side * 33.0, -6.0), V3::new(12.0, side * 31.0, -17.0), 7.0))
+        } else if airborne {
+            Some((V3::new(6.0, side * 29.0, 17.0), V3::new(27.0, side * 21.0, 24.0), 7.5))
+        } else {
+            None
+        };
+        if let Some((elbow, hand, fist)) = pose {
+            tapered_rod(&mut mesh, shoulder, elbow, 7.0, 5.2, 8, Material::ShellLight);
+            mesh.ellipsoid(elbow, V3::new(5.6, 5.6, 4.6), 9, 6, Material::Dark);
+            tapered_rod(&mut mesh, elbow, hand, 5.2, 4.2, 8, Material::Dark);
+            mesh.ellipsoid(hand, V3::new(fist, fist * 0.9, fist * 0.8), 10, 7, Material::Bone);
+            mesh.ellipsoid(hand, V3::new(fist * 0.5, fist * 1.02, fist * 0.3), 8, 5, Material::Glow);
+            continue;
+        }
         tapered_rod(
             &mut mesh,
             shoulder,
@@ -257,8 +306,24 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
         for side in [-1.0_f32, 1.0] {
             let stride_x = stride * side * phase;
             let hip = V3::new(x, side * 13.5, -1.0 + front_lift * 0.25);
-            let knee = V3::new(x - 2.5 + stride_x * 0.4, side * 19.5, -10.5 + front_lift * 0.7);
-            let foot = V3::new(x - 4.0 + stride_x, side * 22.5, -17.5 + front_lift);
+            let (knee, foot) = if crouch {
+                // Folded deep: knees jut out level with the hull.
+                (
+                    V3::new(x + 4.0, side * 30.0, -3.0),
+                    V3::new(x - 7.0, side * 25.0, -13.0),
+                )
+            } else if airborne {
+                // Tucked, feet drawn up under the flanks.
+                (
+                    V3::new(x + 9.0, side * 25.0, -2.0),
+                    V3::new(x - 3.0, side * 27.0, 3.0),
+                )
+            } else {
+                (
+                    V3::new(x - 2.5 + stride_x * 0.4, side * 19.5, -10.5 + front_lift * 0.7),
+                    V3::new(x - 4.0 + stride_x, side * 22.5, -17.5 + front_lift),
+                )
+            };
             tapered_rod(&mut mesh, hip, knee, 6.4, 4.8, 8, Material::Shell);
             tapered_rod(&mut mesh, knee, foot, 4.8, 3.6, 8, Material::ShellLight);
             mesh.ellipsoid(foot, V3::new(9.5, 9.5, 4.2), 10, 7, Material::Bone);

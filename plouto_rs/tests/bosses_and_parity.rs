@@ -55,6 +55,7 @@ fn prisma_overlord_stops_its_beams_when_the_sweep_finishes() {
         boss.ai.boss_initialized = true;
         boss.ai.boss_max_hp = 3000;
         boss.ai.phase = 2;
+        boss.ai.signature_cd = 26.0;
         boss.ai.sub_state = EnemySubState::LaserAttack;
         boss.ai.sub_timer = DT * 1.2;
         boss.ai.charge_dir = Vec2::new(-1.0, 0.0);
@@ -280,6 +281,7 @@ fn boss_summoned_adds_inherit_difficulty_frenzy_and_spawn_cooldown() {
         warden_hard.enemies[0].ai.boss_initialized = true;
         warden_hard.enemies[0].ai.boss_max_hp = 3_000;
         warden_hard.enemies[0].ai.phase = 1;
+        warden_hard.enemies[0].ai.signature_cd = 26.0;
         let mut collected = Vec::new();
         for _ in 0..4_000 {
             step(&mut warden_hard, &SimInput::default(), DT);
@@ -384,6 +386,7 @@ fn prisma_overlord_sweep_is_continuous_and_clears_on_interrupt() {
     state.enemies[0].ai.boss_initialized = true;
     state.enemies[0].ai.boss_max_hp = 3_000;
     state.enemies[0].ai.phase = 1;
+    state.enemies[0].ai.signature_cd = 26.0;
     state.enemies[0].ai.persona = BossPersona::Aggressive;
     state.enemies[0].ai.charge_dir = Vec2::new(-1.0, 0.0);
     state.enemies[0].ai.sub_state = EnemySubState::LaserCharge;
@@ -445,6 +448,7 @@ fn prisma_overlord_sweep_is_continuous_and_clears_on_interrupt() {
     wing_state.enemies[0].ai.boss_initialized = true;
     wing_state.enemies[0].ai.boss_max_hp = 3_000;
     wing_state.enemies[0].ai.phase = 2;
+    wing_state.enemies[0].ai.signature_cd = 26.0;
     wing_state.enemies[0].ai.charge_dir = Vec2::new(-1.0, 0.0);
     wing_state.enemies[0].ai.sub_state = EnemySubState::LaserAttack;
     wing_state.enemies[0].ai.sub_timer = 0.02;
@@ -544,6 +548,7 @@ fn forge_warden_prunes_old_traps_so_telegraphed_spikes_deploy() {
     state.enemies[0].ai.boss_initialized = true;
     state.enemies[0].ai.boss_max_hp = 3_000;
     state.enemies[0].ai.phase = 1; // deploys 4 spikes
+    state.enemies[0].ai.signature_cd = 26.0;
 
     for i in 0..6 {
         let mut tr = Trap::new(
@@ -640,6 +645,7 @@ fn forge_warden_prunes_old_traps_so_telegraphed_spikes_deploy() {
     tight.enemies[0].ai.boss_initialized = true;
     tight.enemies[0].ai.boss_max_hp = 3_000;
     tight.enemies[0].ai.phase = 1;
+    tight.enemies[0].ai.signature_cd = 26.0;
     for i in 0..12 {
         tight.traps.push(Trap::new(
             Vec2::new(i as f32 * 15.0, 150.0),
@@ -801,44 +807,37 @@ fn gorgon_juggernaut_slam_warn_expires_when_slam_arms() {
         state.enemies[0].ai.boss_initialized = true;
         state.enemies[0].ai.boss_max_hp = 3_000;
         state.enemies[0].ai.phase = 1; // phase II spawns slam_warn + slam on wall impact
-        state.enemies[0].ai.volley_mode = 0;
-        state.enemies[0].ai.sub_state = EnemySubState::BruteCharge;
-        state.enemies[0].ai.sub_timer = 1.0;
-        state.enemies[0].ai.charge_dir = Vec2::new(1.0, 0.0);
+        state.enemies[0].ai.signature_cd = 26.0;
+        state.enemies[0].ai.sub_state = EnemySubState::BruteChase;
+        state.enemies[0].ai.sub_timer = 0.0;
         if time_slow {
             state.player.time_slow_until = 10.0;
         }
+        // Close enough for the first move to be a ground pound.
+        state.player.pos = Vec2::new(start_x - 150.0, 0.0);
 
-        // Step until Brute impacts wall and spawns slam_warn + slam
-        let mut spawned = false;
-        for _ in 0..90 {
-            step(&mut state, &SimInput::default(), DT);
-            if state.traps.iter().any(|t| t.kind == "slam_warn") {
-                spawned = true;
-                break;
-            }
-        }
+        step(&mut state, &SimInput::default(), DT);
         assert!(
-            spawned,
-            "Brute wall impact in phase II must spawn slam_warn"
+            state.traps.iter().any(|t| t.kind == "slam_warn"),
+            "a ground pound must warn with slam_warn"
         );
 
         let warn = state.traps.iter().find(|t| t.kind == "slam_warn").unwrap();
         let slam = state.traps.iter().find(|t| t.kind == "slam").unwrap();
-        assert!((warn.armed_delay - 0.62).abs() < 1e-4);
+        assert!((warn.armed_delay - 0.55).abs() < 1e-4);
         assert!(
-            (warn.ttl + warn.t - 0.62).abs() < 1e-4,
-            "slam_warn initial ttl must be 0.62"
+            (warn.ttl + warn.t - 0.55).abs() < 1e-4,
+            "slam_warn initial ttl must be 0.55"
         );
-        assert!((slam.armed_delay - 0.62).abs() < 1e-4);
+        assert!((slam.armed_delay - 0.55).abs() < 1e-4);
         assert!(slam.damage > 0);
         assert_eq!(warn.damage, 0);
 
-        // Clear shockwave projectiles and position player inside slam radius (78.0)
-        // but outside boss body contact radius (30 + player_radius) so only slam can hit.
+        // Position the player inside the slam radius (95) but outside boss body contact
+        // radius (30 + player_radius) so only the slam can hit.
         state.projectiles.clear();
         let slam_pos = slam.pos;
-        state.player.pos = slam_pos + Vec2::new(-62.0, 0.0);
+        state.player.pos = slam_pos + Vec2::new(-70.0, 0.0);
         let hp_before = state.player.hp;
 
         let mut expired_and_armed_together = false;
@@ -886,6 +885,7 @@ fn ocular_abyss_telegraphs_phase_two_ring_and_fan() {
     state.enemies[0].ai.boss_initialized = true;
     state.enemies[0].ai.boss_max_hp = 3_000;
     state.enemies[0].ai.phase = 1; // phase II
+    state.enemies[0].ai.signature_cd = 26.0;
     state.enemies[0].ai.gun_idx = 0;
     // With an active ArenaCage already present, slot 0 goes directly into AbyssTelegraph salvo.
     state.arena_cages.push(ArenaCage {
@@ -898,7 +898,7 @@ fn ocular_abyss_telegraphs_phase_two_ring_and_fan() {
         warn_total: 0.5,
         warn_left: 0.0,
         ttl: 8.0,
-        contact_damage: 10,
+        escaped: false,
     });
 
     // Enter AbyssTelegraph
@@ -1024,6 +1024,7 @@ fn origin_nexus_delays_projectiles_until_telegraph_completes() {
     state.enemies[0].ai.boss_initialized = true;
     state.enemies[0].ai.boss_max_hp = 3_000;
     state.enemies[0].ai.phase = 1;
+    state.enemies[0].ai.signature_cd = 26.0;
     state.enemies[0].ai.gun_idx = 2; // Select Heartbeat Nova (WombPulseTelegraph) slot
                                      // Cautious places womb_pulse between boss and player (away from player_pos)
                                      // so it doesn't immediately detonate on the player before render inspection.
@@ -1040,13 +1041,13 @@ fn origin_nexus_delays_projectiles_until_telegraph_completes() {
 
     // Render while womb_warn is active and womb_pulse is unarmed
     let (wa_warn, _) = render_world(&state);
-    let warn_fill = linear_rgba_f([150, 110, 255], 0.25, 1.05);
+    let warn_fill = linear_rgba_f([150, 110, 255], 0.92, 1.0);
     assert!(
         wa_warn
             .instances
             .iter()
-            .any(|inst| inst.kind == 0 && color_matches(inst.color, warn_fill, 0.15)),
-        "WorldRenderer must draw womb_warn ellipse while telegraphing"
+            .any(|inst| inst.kind == 19 && color_matches(inst.color, warn_fill, 0.05)),
+        "WorldRenderer must draw womb_warn danger zone while telegraphing"
     );
 
     // Step until WombPulseTelegraph completes (~0.52s = 32 steps)
@@ -1087,20 +1088,21 @@ fn origin_nexus_delays_projectiles_until_telegraph_completes() {
 
     // Verify WorldRenderer draws armed "womb_pulse" using its magenta pulse tint (not fallback red `_ =>`)
     let (wa_armed, _) = render_world(&state);
-    let pulse_fill = linear_rgba_f([220, 85, 225], 0.26, 1.05);
+    // The eruption tints its whole damage area with a danger zone in the pulse colour.
+    let pulse_fill = linear_rgba_f([206, 84, 232], 0.85, 1.0);
     let fallback_red = linear_rgba_f([255, 80, 80], 0.26, 1.05);
     assert!(
         wa_armed
             .instances
             .iter()
-            .any(|inst| inst.kind == 0 && color_matches(inst.color, pulse_fill, 0.05)),
+            .any(|inst| inst.kind == 19 && color_matches(inst.color, pulse_fill, 0.05)),
         "WorldRenderer must draw armed womb_pulse with magenta pulse tint"
     );
     assert!(
         !wa_armed
             .instances
             .iter()
-            .any(|inst| inst.kind == 0 && color_matches(inst.color, fallback_red, 0.02)),
+            .any(|inst| inst.kind == 19 && color_matches(inst.color, fallback_red, 0.02)),
         "womb_pulse must not fall into fallback red trap rendering"
     );
 }
@@ -1119,6 +1121,7 @@ fn eclipse_archon_rotates_safe_sector_in_phase_two_and_three() {
         state.enemies[0].ai.boss_initialized = true;
         state.enemies[0].ai.boss_max_hp = 3_000;
         state.enemies[0].ai.phase = phase;
+        state.enemies[0].ai.signature_cd = 26.0;
         state.enemies[0].ai.persona = BossPersona::Aggressive;
         state.enemies[0].ai.charge_dir = Vec2::new(-1.0, 0.0);
         state.enemies[0].ai.sub_state = EnemySubState::EclipseCharge;
@@ -1272,9 +1275,9 @@ fn boss_hp_curve_is_monotonic_across_waves_and_difficulties() {
     }
     let (w5_hp, _, _) = enemy_stats("boss_thunder", 5, "normal");
     let (w40_hp, _, _) = enemy_stats("boss_eclipse_archon", 40, "normal");
-    assert!(w5_hp >= 1_150 && w5_hp <= 1_350, "W5 Normal HP={w5_hp}");
+    assert!(w5_hp >= 1_300 && w5_hp <= 1_500, "W5 Normal HP={w5_hp}");
     assert!(
-        w40_hp >= 12_500 && w40_hp <= 14_000,
+        w40_hp >= 17_500 && w40_hp <= 19_500,
         "W40 Normal HP={w40_hp}"
     );
 }
@@ -1449,6 +1452,7 @@ fn eclipse_archon_totality_gravity_boomerang_lances_and_fixed_return_volley() {
     // 1. Verify fixed volley_mode == 2 returns to opening safe wedge (step 0) on volley 2!
     let mut dummy = Enemy::new(1, Vec2::ZERO, 10_000, 80.0, "boss_eclipse_archon");
     dummy.ai.phase = 2;
+    dummy.ai.signature_cd = 26.0;
     dummy.ai.volley_mode = 2;
     dummy.ai.charge_dir = Vec2::new(1.0, 0.0);
     let a0 = eclipse_safe_angle(&dummy, 0);
@@ -1476,6 +1480,7 @@ fn eclipse_archon_totality_gravity_boomerang_lances_and_fixed_return_volley() {
     state.enemies[0].ai.boss_initialized = true;
     state.enemies[0].ai.boss_max_hp = 13_000;
     state.enemies[0].ai.phase = 1;
+    state.enemies[0].ai.signature_cd = 26.0;
     state.enemies[0].ai.gun_idx = 0; // Boomerang Lances first
 
     let mut saw_out = false;
@@ -1636,7 +1641,7 @@ fn early_and_mid_boss_reworks_deploy_signature_mechanics() {
         "Forge Warden Molten Slag Bombs must leave molten_pool traps"
     );
 
-    // 4. Gorgon Juggernaut: Close circling triggers Open-Arena Seismic Stomp + 3 Seismic Fissures.
+    // 4. Gorgon Juggernaut: close circling triggers the ground pound and its shockwave.
     let mut b = new_boss_arena("circle", "normal", vec![], 2525);
     b.player.pos = Vec2::ZERO;
     spawn_boss(&mut b, "boss_brute", Vec2::new(115.0, 0.0), 6_100, 80.0);
@@ -1644,25 +1649,15 @@ fn early_and_mid_boss_reworks_deploy_signature_mechanics() {
     b.enemies[0].ai.boss_max_hp = 6_100;
     b.enemies[0].ai.sub_state = EnemySubState::BruteChase;
     b.enemies[0].ai.sub_timer = 0.0;
-    let mut saw_seismic = false;
-    let mut saw_fissures = false;
+    let mut saw_pound = false;
+    let mut saw_ring = false;
     for _ in 0..90 {
         step(&mut b, &SimInput::default(), DT);
-        if b.enemies[0].ai.sub_state == EnemySubState::BruteSeismicWindup {
-            saw_seismic = true;
-        }
-        if b.thunders
-            .iter()
-            .filter(|t| t.source == "boss_brute")
-            .count()
-            >= 3
-        {
-            saw_fissures = true;
-            break;
-        }
+        saw_pound |= b.enemies[0].ai.sub_state == EnemySubState::BrutePoundWindup;
+        saw_ring |= b.shock_rings.iter().any(|r| r.source == "boss_brute");
     }
     assert!(
-        saw_seismic && saw_fissures,
-        "Gorgon Juggernaut must trigger open-arena Seismic Stomp + 3 fissures"
+        saw_pound && saw_ring,
+        "Gorgon Juggernaut must ground pound and raise a shockwave"
     );
 }

@@ -416,7 +416,7 @@ pub(crate) fn animated_parts(e: &Enemy, time: f32, windup: f32, reduce_motion: b
             hinge,
             flap,
             WING_HALF_DEPTH,
-            Material::Core,
+            Material::ShellLight,
             Material::Shell,
         );
         let (sa, ca) = (flap * side).sin_cos();

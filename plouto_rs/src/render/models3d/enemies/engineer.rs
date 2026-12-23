@@ -233,6 +233,22 @@ pub(crate) fn build_mesh() -> Mesh {
         build_bracket(&mut mesh, side);
     }
     mesh.with_bias(f_start, -2.5);
+    // Amber tool packs widen the body into a utility silhouette.
+    for side in [-1.0_f32, 1.0] {
+        extruded_plate(
+            &mut mesh,
+            &[
+                (-9.0, side * 13.0),
+                (-9.0, side * 20.0),
+                (5.0, side * 20.0),
+                (7.0, side * 13.0),
+            ],
+            2.0,
+            10.0,
+            Material::Accent,
+            Material::Dark,
+        );
+    }
     mesh
 }
 

@@ -343,6 +343,22 @@ pub(crate) fn build_mesh() -> Mesh {
     }
     add_reactor(&mut mesh);
     add_nose(&mut mesh);
+    // Broad dozer blade: the unmistakable front of the heavy.
+    extruded_plate(
+        &mut mesh,
+        &[
+            (23.0, -19.0),
+            (29.0, -15.0),
+            (32.0, 0.0),
+            (29.0, 15.0),
+            (23.0, 19.0),
+            (25.0, 0.0),
+        ],
+        -5.0,
+        3.0,
+        Material::ShellLight,
+        Material::Accent,
+    );
     mesh
 }
 

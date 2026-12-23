@@ -12,7 +12,9 @@ use crate::sim::achievements::{
 use crate::sim::archetypes::{
     get_archetype, normalize_archetype_id, ARCHETYPES, DEFAULT_ARCHETYPE_ID,
 };
-use crate::sim::skins::{get_skin, unlock_hint, UnlockRule, DEFAULT_SKIN_ID, SKINS};
+use crate::sim::meta::{META_COUNT, META_UPGRADES};
+use crate::ui::hud::format_score_commas;
+use crate::sim::skins::{get_skin, unlock_hint, Palette, UnlockRule, DEFAULT_SKIN_ID, SKINS};
 use crate::ui::theme::{
     draw_button, draw_chip, draw_panel, pt_px, ui_scale, ui_scale_cap, ButtonStyle, UiRect, ACCENT,
     BACKGROUND, DANGER, GOLD, MUTED, PANEL, SUCCESS, TEXT,
@@ -24,10 +26,17 @@ const CARD_MAX_H: f32 = 160.0;
 const CARD_GAP: f32 = 14.0;
 const ROW_H: f32 = 82.0;
 const ROW_GAP: f32 = 10.0;
+const UPGRADE_MIN_CARD_W: f32 = 196.0;
+const UPGRADE_CARD_MAX_H: f32 = 150.0;
+const UPGRADE_NOTE_H: f32 = 26.0;
+/// Band above the upgrade cards that holds the Stardust balance.
+const UPGRADE_BALANCE_H: f32 = 24.0;
+const SHAKE_SECONDS: f32 = 0.3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HangarTab {
     Ships,
+    Upgrades,
     Skins,
     Achievements,
 }
@@ -104,10 +113,14 @@ struct HangarLayout {
     btn_back: UiRect,
     btn_prev: UiRect,
     btn_next: UiRect,
+    btn_upgrades: UiRect,
     cols: usize,
     cards: Vec<(UiRect, &'static str)>,
     ship_cols: usize,
     ship_cards: Vec<(UiRect, &'static str)>,
+    upgrade_cols: usize,
+    upgrade_cards: Vec<UiRect>,
+    upgrade_note_y: f32,
     ach_per_page: usize,
     ach_page_count: usize,
 }
@@ -121,8 +134,12 @@ pub struct HangarScreen {
     message: String,
     message_color: [u8; 3],
     message_left: f32,
+    /// Seconds left of the failed-purchase shake on the cursor card.
+    shake_left: f32,
+    reduce_motion: bool,
 
     btn_ships: ButtonStyle,
+    btn_upgrades: ButtonStyle,
     btn_skins: ButtonStyle,
     btn_ach: ButtonStyle,
     btn_back: ButtonStyle,
@@ -150,7 +167,10 @@ impl HangarScreen {
             message: String::new(),
             message_color: MUTED,
             message_left: 0.0,
-            btn_ships: ButtonStyle::new("Ships", ACCENT, [185, 225, 255]),
+            shake_left: 0.0,
+            reduce_motion: false,
+            btn_ships: ButtonStyle::new("Ships", PANEL, ACCENT),
+            btn_upgrades: ButtonStyle::new("Upgrades", PANEL, ACCENT),
             btn_skins: ButtonStyle::new("Skins", PANEL, ACCENT),
             btn_ach: ButtonStyle::new("Achievements", PANEL, ACCENT),
             btn_back: ButtonStyle::new("Back", [90, 110, 145], ACCENT),
@@ -184,6 +204,7 @@ impl HangarScreen {
                 let sel = self.selected_archetype_id().to_string();
                 self.cursor = ARCHETYPES.iter().position(|a| a.id == sel).unwrap_or(0);
             }
+            HangarTab::Upgrades => self.cursor = 0,
             HangarTab::Skins => {
                 let sel = self.selected_id().to_string();
                 self.cursor = SKINS.iter().position(|s| s.id == sel).unwrap_or(0);
@@ -255,7 +276,48 @@ impl HangarScreen {
         HangarAction::SkinEquipped(skin.id.to_string())
     }
 
+    /// Buys the next level of permanent upgrade `idx`. The file is reloaded first so Stardust
+    /// earned or spent elsewhere since the screen opened is never overwritten.
+    fn buy_upgrade(&mut self, idx: usize, progress_path: Option<&Path>) -> HangarAction {
+        let Some(def) = META_UPGRADES.get(idx) else {
+            return HangarAction::None;
+        };
+        let mut data = match progress_path {
+            Some(p) if p.is_file() => load_progress(p),
+            _ => self.progress.clone(),
+        };
+        let Some(cost) = data.meta.next_cost(idx) else {
+            self.progress = data;
+            self.flash(format!("{} is already maxed", def.name), DANGER);
+            return HangarAction::LockedRefused;
+        };
+        let mut stardust = data.stardust;
+        if !data.meta.try_buy(idx, &mut stardust) {
+            let need = (cost - data.stardust).max(1);
+            self.progress = data;
+            self.flash(format!("Need {need} more Stardust"), DANGER);
+            if !self.reduce_motion {
+                self.shake_left = SHAKE_SECONDS;
+            }
+            return HangarAction::LockedRefused;
+        }
+        data.stardust = stardust;
+        self.progress = data;
+        if let Some(p) = progress_path {
+            save_progress(p, &self.progress);
+        }
+        let level = self.progress.meta.level(idx);
+        self.flash(format!("{} level {level}", def.name), SUCCESS);
+        // Reuses the equip cue; the payload is not read by the caller.
+        HangarAction::SkinEquipped(def.key.to_string())
+    }
+
     pub fn update(&mut self, dt: f32, view_w: u32, view_h: u32, reduce_motion: bool) {
+        self.reduce_motion = reduce_motion;
+        if reduce_motion {
+            self.shake_left = 0.0;
+        }
+        self.shake_left = (self.shake_left - dt).max(0.0);
         if !reduce_motion {
             self.t += dt;
         }
@@ -271,13 +333,20 @@ impl HangarScreen {
         self.ach_page = self.clamped_ach_page(&layout);
         let [mx, my] = self.hovered_pos;
         let on_ships = self.tab == HangarTab::Ships;
+        let on_upgrades = self.tab == HangarTab::Upgrades;
         let on_skins = self.tab == HangarTab::Skins;
         let on_ach = self.tab == HangarTab::Achievements;
         self.btn_ships.selected = on_ships;
+        self.btn_upgrades.selected = on_upgrades;
         self.btn_skins.selected = on_skins;
         self.btn_ach.selected = on_ach;
         self.btn_ships.update_hover(
             self.has_pointer && layout.btn_ships.contains(mx, my),
+            dt,
+            reduce_motion,
+        );
+        self.btn_upgrades.update_hover(
+            self.has_pointer && layout.btn_upgrades.contains(mx, my),
             dt,
             reduce_motion,
         );
@@ -333,6 +402,10 @@ impl HangarScreen {
             self.set_tab(HangarTab::Ships);
             return HangarAction::None;
         }
+        if layout.btn_upgrades.contains(x, y) {
+            self.set_tab(HangarTab::Upgrades);
+            return HangarAction::None;
+        }
         if layout.btn_skins.contains(x, y) {
             self.set_tab(HangarTab::Skins);
             return HangarAction::None;
@@ -346,6 +419,13 @@ impl HangarScreen {
                 if rect.contains(x, y) {
                     self.cursor = i;
                     return self.choose_archetype(aid, progress_path);
+                }
+            }
+        } else if self.tab == HangarTab::Upgrades {
+            for (i, rect) in layout.upgrade_cards.iter().enumerate() {
+                if rect.contains(x, y) {
+                    self.cursor = i;
+                    return self.buy_upgrade(i, progress_path);
                 }
             }
         } else if self.tab == HangarTab::Skins {
@@ -390,7 +470,8 @@ impl HangarScreen {
         }
         if toggle_tab {
             self.set_tab(match self.tab {
-                HangarTab::Ships => HangarTab::Skins,
+                HangarTab::Ships => HangarTab::Upgrades,
+                HangarTab::Upgrades => HangarTab::Skins,
                 HangarTab::Skins => HangarTab::Achievements,
                 HangarTab::Achievements => HangarTab::Ships,
             });
@@ -410,6 +491,19 @@ impl HangarScreen {
             if activate && !ARCHETYPES.is_empty() {
                 let aid = ARCHETYPES[self.cursor.min(ARCHETYPES.len() - 1)].id;
                 return self.choose_archetype(aid, progress_path);
+            }
+        } else if self.tab == HangarTab::Upgrades {
+            if let Some(d) = dir {
+                let before = self.cursor;
+                self.cursor = grid_step(self.cursor, d, META_COUNT, layout.upgrade_cols);
+                return if self.cursor != before {
+                    HangarAction::Moved
+                } else {
+                    HangarAction::None
+                };
+            }
+            if activate {
+                return self.buy_upgrade(self.cursor.min(META_COUNT - 1), progress_path);
             }
         } else if self.tab == HangarTab::Skins {
             if let Some(d) = dir {
@@ -450,11 +544,12 @@ impl HangarScreen {
             .min(w / 620.0);
         let cx = safe.x + w * 0.5;
         let title_y = safe.y + h - 40.0 * s;
-        let sub_y = title_y - 32.0 * s;
+        let sub_y = title_y - 38.0 * s;
 
         let pad = 16.0 * s;
         let panel_w = (w * 0.94).min(1220.0 * s);
-        let panel_top = sub_y - 14.0 * s;
+        // Panel top sits clear of the subtitle, whose centre is 38 units below the title.
+        let panel_top = sub_y - 20.0 * s;
         let panel_h = (panel_top - safe.y - 26.0 * s).min(760.0 * s).max(180.0);
         let panel_x = cx - panel_w * 0.5;
         let panel_y = (panel_top - panel_h).max(safe.y + 26.0 * s);
@@ -464,12 +559,14 @@ impl HangarScreen {
         let top_row_y = panel_y + panel_h - pad - btn_h;
         let gap = 8.0 * s;
         let back_w = (140.0 * s).min(panel_w * 0.22);
-        let avail_tabs = (panel_w - pad * 2.0 - back_w - gap * 3.0).max(210.0 * s);
-        let ships_w = (128.0 * s).min(avail_tabs * 0.30);
-        let skins_w = (128.0 * s).min(avail_tabs * 0.30);
-        let ach_w = (176.0 * s).min(avail_tabs - ships_w - skins_w);
+        let avail_tabs = (panel_w - pad * 2.0 - back_w - gap * 4.0).max(260.0 * s);
+        let ships_w = (120.0 * s).min(avail_tabs * 0.22);
+        let upgrades_w = (146.0 * s).min(avail_tabs * 0.26);
+        let skins_w = (120.0 * s).min(avail_tabs * 0.22);
+        let ach_w = (176.0 * s).min(avail_tabs - ships_w - upgrades_w - skins_w);
         let btn_ships = UiRect::new(panel_x + pad, top_row_y, ships_w, btn_h);
-        let btn_skins = UiRect::new(btn_ships.x + btn_ships.w + gap, top_row_y, skins_w, btn_h);
+        let btn_upgrades = UiRect::new(btn_ships.x + btn_ships.w + gap, top_row_y, upgrades_w, btn_h);
+        let btn_skins = UiRect::new(btn_upgrades.x + btn_upgrades.w + gap, top_row_y, skins_w, btn_h);
         let btn_ach = UiRect::new(btn_skins.x + btn_skins.w + gap, top_row_y, ach_w, btn_h);
         let btn_back = UiRect::new(panel_x + panel_w - pad - back_w, top_row_y, back_w, btn_h);
 
@@ -527,6 +624,30 @@ impl HangarScreen {
             ship_cards.push((UiRect::new(x, y, scard_w, scard_h), arch.id));
         }
 
+        // Upgrades grid: top-aligned, with a note row kept free at the bottom.
+        let upgrade_note_y = area_y + 6.0 * s;
+        let up_grid_h = (area_h - (UPGRADE_NOTE_H + UPGRADE_BALANCE_H) * s).max(120.0);
+        let up_min_w = UPGRADE_MIN_CARD_W * s;
+        let upgrade_cols = if area_w >= 4.0 * up_min_w + 3.0 * cgap {
+            4
+        } else {
+            2
+        };
+        let up_rows = (META_COUNT + upgrade_cols - 1) / upgrade_cols;
+        let up_card_w = (area_w - cgap * (upgrade_cols - 1) as f32) / upgrade_cols as f32;
+        let up_card_h = ((up_grid_h - cgap * (up_rows - 1) as f32) / up_rows as f32)
+            .min(UPGRADE_CARD_MAX_H * s)
+            .max(70.0);
+        let up_top = area_y + area_h - UPGRADE_BALANCE_H * s;
+        let mut upgrade_cards = Vec::with_capacity(META_COUNT);
+        for i in 0..META_COUNT {
+            let r = i / upgrade_cols;
+            let c = i % upgrade_cols;
+            let x = area_x + c as f32 * (up_card_w + cgap);
+            let y = up_top - (r + 1) as f32 * up_card_h - r as f32 * cgap;
+            upgrade_cards.push(UiRect::new(x, y, up_card_w, up_card_h));
+        }
+
         // Compute achievements pagination
         let rgap = ROW_GAP * s;
         let rh = ROW_H * s;
@@ -538,6 +659,7 @@ impl HangarScreen {
             panel,
             area,
             btn_ships,
+            btn_upgrades,
             btn_skins,
             btn_ach,
             btn_back,
@@ -547,6 +669,9 @@ impl HangarScreen {
             cards,
             ship_cols,
             ship_cards,
+            upgrade_cols,
+            upgrade_cards,
+            upgrade_note_y,
             ach_per_page,
             ach_page_count,
         }
@@ -585,6 +710,7 @@ impl HangarScreen {
         );
         let sub = match self.tab {
             HangarTab::Ships => "Choose a starter ship archetype with unique combat perks.",
+            HangarTab::Upgrades => "Spend Stardust on permanent upgrades that carry into every run.",
             HangarTab::Skins => "Pick a paint for your ship. Locked skins show how to earn them.",
             HangarTab::Achievements => "Every achievement, and earned status across all runs.",
         };
@@ -615,13 +741,25 @@ impl HangarScreen {
         );
 
         let tab_px = pt_px(14.5, s, 10.5);
-        draw_button(ui_alpha, ui_text, l.btn_ships, &self.btn_ships, tab_px, s);
-        draw_button(ui_alpha, ui_text, l.btn_skins, &self.btn_skins, tab_px, s);
-        draw_button(ui_alpha, ui_text, l.btn_ach, &self.btn_ach, tab_px, s);
+        // The selected tab gets a deep blue fill so its white label stays readable.
+        let tab_look = |btn: &ButtonStyle| {
+            let mut look = btn.clone();
+            if look.selected {
+                look.base_col = [38, 96, 150];
+                look.hover_col = [72, 150, 220];
+            }
+            look
+        };
+        draw_button(ui_alpha, ui_text, l.btn_ships, &tab_look(&self.btn_ships), tab_px, s);
+        draw_button(ui_alpha, ui_text, l.btn_upgrades, &tab_look(&self.btn_upgrades), tab_px, s);
+        draw_button(ui_alpha, ui_text, l.btn_skins, &tab_look(&self.btn_skins), tab_px, s);
+        draw_button(ui_alpha, ui_text, l.btn_ach, &tab_look(&self.btn_ach), tab_px, s);
         draw_button(ui_alpha, ui_text, l.btn_back, &self.btn_back, tab_px, s);
 
         if self.tab == HangarTab::Ships {
-            self.draw_ships_tab(&l, ui_alpha, ui_text, fonts);
+            self.draw_ships_tab(&l, ui_alpha, ui_add, ui_text, fonts);
+        } else if self.tab == HangarTab::Upgrades {
+            self.draw_upgrades_tab(&l, ui_alpha, ui_add, ui_text, fonts);
         } else if self.tab == HangarTab::Skins {
             self.draw_skins_tab(&l, ui_alpha, ui_add, ui_text, fonts);
         } else {
@@ -636,7 +774,12 @@ impl HangarScreen {
             (self.message.as_str(), self.message_color)
         } else if self.tab == HangarTab::Ships {
             (
-                "ARROWS move  |  ENTER equip  |  TAB skins  |  ESC back",
+                "ARROWS move  |  ENTER equip  |  TAB upgrades  |  ESC back",
+                MUTED,
+            )
+        } else if self.tab == HangarTab::Upgrades {
+            (
+                "ARROWS move  |  ENTER buy  |  TAB skins  |  ESC back",
                 MUTED,
             )
         } else if self.tab == HangarTab::Skins {
@@ -667,6 +810,7 @@ impl HangarScreen {
         &self,
         l: &HangarLayout,
         ui_alpha: &mut SdfBatch,
+        ui_add: &mut SdfBatch,
         ui_text: &mut TextBatch,
         fonts: &FontPack,
     ) {
@@ -715,6 +859,9 @@ impl HangarScreen {
             let pad = 12.0 * s;
             let top = rect.y + rect.h - pad;
             let inner_w = (rect.w - 2.0 * pad).max(40.0);
+            // A pod emblem sits in the top-right corner of taller cards; text keeps clear of it.
+            let emblem_w = if rect.h >= 120.0 * s { 66.0 * s } else { 0.0 };
+            let text_w = (inner_w - emblem_w).max(40.0);
             ui_text.draw(
                 arch.role,
                 FontId::Bold,
@@ -729,7 +876,7 @@ impl HangarScreen {
             );
             let title_pt = pt_px(17.0, s, 12.5);
             ui_text.draw(
-                fonts.fit_text(FontId::Head, title_pt, arch.name, inner_w),
+                fonts.fit_text(FontId::Head, title_pt, arch.name, text_w),
                 FontId::Head,
                 title_pt,
                 rect.x + pad,
@@ -740,32 +887,72 @@ impl HangarScreen {
                 255,
                 false,
             );
-            let desc_pt = pt_px(11.0, s, 9.0);
-            ui_text.draw(
-                fonts.fit_text(FontId::Regular, desc_pt, arch.desc, inner_w),
-                FontId::Regular,
-                desc_pt,
-                rect.x + pad,
-                top - 50.0 * s,
-                AlignX::Left,
-                AlignY::Center,
-                MUTED,
-                235,
-                false,
-            );
+            if emblem_w > 0.0 {
+                let palette = Palette {
+                    body: mix_rgb(arch.accent, [255, 255, 255], 0.3),
+                    accent: arch.accent,
+                    eye: [250, 252, 255],
+                    glow: arch.accent,
+                    trail: arch.accent,
+                    bullet: arch.accent,
+                    cheek: mix_rgb(arch.accent, [255, 255, 255], 0.5),
+                };
+                let ex = rect.x + rect.w - pad - emblem_w * 0.5;
+                let ey = top - emblem_w * 0.5 + 4.0 * s;
+                ui_add.glow(ex, ey, 30.0 * s, 1.8, linear_rgba(arch.accent, 80, 1.1));
+                draw_character_preview(ui_alpha, ui_add, ex, ey, 0.95 * s, self.t, is_selected, false, &palette);
+            }
+            // Perk lines wrap (at most two) above the equip badge instead of being cut off.
             let perk_pt = pt_px(10.5, s, 8.5);
-            ui_text.draw(
-                fonts.fit_text(FontId::Bold, perk_pt, arch.perk_line, inner_w),
-                FontId::Bold,
-                perk_pt,
-                rect.x + pad,
-                rect.y + 34.0 * s,
-                AlignX::Left,
-                AlignY::Center,
-                mix_rgb(arch.accent, TEXT, 0.35),
-                245,
-                false,
-            );
+            let perk_lh = 14.0 * s;
+            let mut perk_lines =
+                fonts.wrap_lines(FontId::Bold, perk_pt, arch.perk_line, inner_w);
+            if perk_lines.len() > 2 {
+                let rest = perk_lines.split_off(1).join(" ");
+                perk_lines.push(fonts.fit_text(FontId::Bold, perk_pt, &rest, inner_w));
+            }
+            let perk_count = perk_lines.len().max(1);
+            let perk_base = rect.y + 34.0 * s;
+            // Description keeps clear of the perk block; lines wrap, not "...".
+            let desc_pt = pt_px(11.0, s, 9.0);
+            let line_h = 13.0 * s;
+            let first_y = top - 50.0 * s;
+            let perk_top = perk_base + perk_lh * (perk_count - 1) as f32 + 12.0 * s;
+            let max_lines = (((first_y - perk_top) / line_h).floor() as usize + 1).clamp(1, 3);
+            let mut lines = fonts.wrap_lines(FontId::Regular, desc_pt, arch.desc, text_w);
+            if lines.len() > max_lines {
+                let rest = lines.split_off(max_lines - 1).join(" ");
+                lines.push(fonts.fit_text(FontId::Regular, desc_pt, &rest, text_w));
+            }
+            for (n, line) in lines.into_iter().enumerate() {
+                ui_text.draw(
+                    line,
+                    FontId::Regular,
+                    desc_pt,
+                    rect.x + pad,
+                    first_y - n as f32 * line_h,
+                    AlignX::Left,
+                    AlignY::Center,
+                    MUTED,
+                    235,
+                    false,
+                );
+            }
+            for (n, line) in perk_lines.into_iter().enumerate() {
+                let from_bottom = (perk_count - 1 - n) as f32;
+                ui_text.draw(
+                    line,
+                    FontId::Bold,
+                    perk_pt,
+                    rect.x + pad,
+                    perk_base + from_bottom * perk_lh,
+                    AlignX::Left,
+                    AlignY::Center,
+                    mix_rgb(arch.accent, TEXT, 0.35),
+                    245,
+                    false,
+                );
+            }
             let badge = if is_selected {
                 "EQUIPPED"
             } else {
@@ -781,6 +968,212 @@ impl HangarScreen {
                 AlignY::Center,
                 if is_selected { SUCCESS } else { MUTED },
                 240,
+                false,
+            );
+        }
+    }
+
+    fn draw_upgrades_tab(
+        &self,
+        l: &HangarLayout,
+        ui_alpha: &mut SdfBatch,
+        ui_add: &mut SdfBatch,
+        ui_text: &mut TextBatch,
+        fonts: &FontPack,
+    ) {
+        let s = l.s;
+        let area = l.area;
+        let stardust = self.progress.stardust;
+        ui_text.draw(
+            format!("STARDUST  {}", format_score_commas(stardust)),
+            FontId::Head,
+            pt_px(14.0, s, 10.5),
+            area.x + area.w,
+            area.y + area.h - UPGRADE_BALANCE_H * s * 0.5,
+            AlignX::Right,
+            AlignY::Center,
+            GOLD,
+            255,
+            true,
+        );
+        ui_text.draw(
+            "Daily Challenge ignores upgrades.",
+            FontId::Regular,
+            pt_px(11.0, s, 9.0),
+            area.x,
+            l.upgrade_note_y,
+            AlignX::Left,
+            AlignY::Center,
+            MUTED,
+            235,
+            true,
+        );
+
+        // Failed purchases shake the cursor card; the offset decays to zero.
+        let shake = if self.shake_left > 0.0 && !self.reduce_motion {
+            (self.shake_left * 90.0).sin() * 6.0 * s * (self.shake_left / SHAKE_SECONDS)
+        } else {
+            0.0
+        };
+        let pad = 14.0 * s;
+        for (i, base) in l.upgrade_cards.iter().enumerate() {
+            let Some(def) = META_UPGRADES.get(i) else {
+                continue;
+            };
+            let level = self.progress.meta.level(i);
+            let cost = self.progress.meta.next_cost(i);
+            let maxed = cost.is_none();
+            let affordable = cost.is_some_and(|c| stardust >= c);
+            let is_cursor = i == self.cursor;
+            let is_hovered =
+                self.has_pointer && base.contains(self.hovered_pos[0], self.hovered_pos[1]);
+            let rect = if is_cursor {
+                UiRect::new(base.x + shake, base.y, base.w, base.h)
+            } else {
+                *base
+            };
+            let ready = affordable || maxed;
+
+            if is_cursor {
+                let outline = 3.0 * s;
+                ui_alpha.panel_outline(
+                    rect.x - outline,
+                    rect.y - outline,
+                    rect.w + 2.0 * outline,
+                    rect.h + 2.0 * outline,
+                    10.0 * s,
+                    2.6,
+                    linear_rgba(def.accent, 240, 1.0),
+                );
+            }
+            let fill = if ready {
+                mix_rgb(PANEL, def.accent, if is_hovered { 0.20 } else { 0.14 })
+            } else {
+                mix_rgb(PANEL, [24, 38, 60], 0.35)
+            };
+            draw_panel(
+                ui_alpha,
+                rect,
+                8.0 * s,
+                if affordable { 2.0 } else { 1.4 },
+                fill,
+                225,
+                if ready { def.accent } else { [80, 92, 112] },
+                if affordable { 235 } else { 120 },
+                3.0 * s,
+            );
+
+            // Medallion icon, name beside it, effect text beneath.
+            let top = rect.y + rect.h - pad;
+            let medal_r = 19.0 * s;
+            let medal_x = rect.x + pad + medal_r;
+            let medal_y = top - medal_r;
+            let medal_fill = if ready { mix_rgb(PANEL, def.accent, 0.30) } else { [20, 30, 46] };
+            ui_alpha.circle(medal_x, medal_y, medal_r, linear_rgba(medal_fill, 255, 1.0));
+            ui_alpha.ring(
+                medal_x,
+                medal_y,
+                medal_r,
+                medal_r,
+                1.6 * s,
+                linear_rgba(if ready { def.accent } else { [80, 92, 112] }, 230, 1.0),
+            );
+            let icon_col = if ready {
+                def.accent
+            } else {
+                mix_rgb(def.accent, [120, 130, 145], 0.5)
+            };
+            draw_upgrade_icon(ui_alpha, ui_add, i, medal_x, medal_y, 13.0 * s, icon_col);
+
+            let name_x = rect.x + pad + medal_r * 2.0 + 8.0 * s;
+            let name_w = (rect.x + rect.w - pad - name_x).max(40.0);
+            let name_pt = pt_px(13.0, s, 10.0);
+            ui_text.draw(
+                fonts.fit_text(FontId::Head, name_pt, def.name, name_w),
+                FontId::Head,
+                name_pt,
+                name_x,
+                medal_y,
+                AlignX::Left,
+                AlignY::Center,
+                if ready { TEXT } else { MUTED },
+                255,
+                false,
+            );
+
+            // Effect, wrapped to at most two lines.
+            let desc_pt = pt_px(10.5, s, 8.5);
+            let desc_w = (rect.w - 2.0 * pad).max(40.0);
+            let mut lines = fonts.wrap_lines(FontId::Regular, desc_pt, def.desc, desc_w);
+            if lines.len() > 2 {
+                let rest = lines.split_off(1).join(" ");
+                lines.push(fonts.fit_text(FontId::Regular, desc_pt, &rest, desc_w));
+            }
+            for (n, line) in lines.into_iter().enumerate() {
+                ui_text.draw(
+                    line,
+                    FontId::Regular,
+                    desc_pt,
+                    rect.x + pad,
+                    top - medal_r * 2.0 - 16.0 * s - n as f32 * 14.0 * s,
+                    AlignX::Left,
+                    AlignY::Center,
+                    MUTED,
+                    235,
+                    false,
+                );
+            }
+
+            // Progress pips (one per level) on the left, price pill on the right.
+            let row_y = rect.y + pad + 12.0 * s;
+            let pip = 10.0 * s;
+            let pip_gap = 5.0 * s;
+            for p in 0..def.max_level as usize {
+                let lit = p < level as usize;
+                let col = if lit {
+                    linear_rgba(def.accent, 255, 1.0)
+                } else {
+                    linear_rgba([60, 72, 94], 220, 1.0)
+                };
+                ui_alpha.rect(rect.x + pad + p as f32 * (pip + pip_gap), row_y - pip * 0.5, pip, pip, col);
+            }
+            let (price, price_col, pill_fill) = match cost {
+                None => ("MAX".to_string(), SUCCESS, mix_rgb(PANEL, SUCCESS, 0.25)),
+                Some(c) if affordable => (
+                    format!("BUY {}", format_score_commas(c)),
+                    BACKGROUND,
+                    GOLD,
+                ),
+                Some(c) => (
+                    format!("COST {}", format_score_commas(c)),
+                    MUTED,
+                    [22, 32, 48],
+                ),
+            };
+            let pill_w = 112.0 * s;
+            let pill_h = 26.0 * s;
+            let pill = UiRect::new(rect.x + rect.w - pad - pill_w, row_y - pill_h * 0.5, pill_w, pill_h);
+            draw_panel(
+                ui_alpha,
+                pill,
+                pill_h * 0.5,
+                if affordable { 1.4 } else { 1.0 },
+                pill_fill,
+                235,
+                if affordable { GOLD } else { [70, 84, 104] },
+                if affordable { 200 } else { 120 },
+                0.0,
+            );
+            ui_text.draw(
+                price,
+                FontId::Bold,
+                pt_px(11.5, s, 9.5),
+                pill.x + pill.w * 0.5,
+                row_y,
+                AlignX::Center,
+                AlignY::Center,
+                price_col,
+                255,
                 false,
             );
         }
@@ -1379,4 +1772,62 @@ fn group_digits(v: i64) -> String {
         out.push(ch);
     }
     out
+}
+
+/// Upgrade glyphs drawn from SDF primitives, in `META_UPGRADES` order.
+fn draw_upgrade_icon(
+    sdf: &mut SdfBatch,
+    glow: &mut SdfBatch,
+    idx: usize,
+    x: f32,
+    y: f32,
+    r: f32,
+    rgb: [u8; 3],
+) {
+    let c = linear_rgba(rgb, 255, 1.0);
+    glow.glow(x, y, r * 1.6, 2.0, linear_rgba(rgb, 70, 1.0));
+    match idx {
+        // Hull plating: ring with a cross
+        0 => {
+            sdf.ring(x, y, r, r, r * 0.22, c);
+            sdf.line(x - r * 0.5, y, x + r * 0.5, y, r * 0.2, c);
+            sdf.line(x, y - r * 0.5, x, y + r * 0.5, r * 0.2, c);
+        }
+        // Ordnance: shell pointing right
+        1 => sdf.triangle(
+            [x - r * 0.6, y - r * 0.7],
+            [x - r * 0.6, y + r * 0.7],
+            [x + r * 0.9, y],
+            c,
+        ),
+        // Thrusters: exhaust flame pointing down
+        2 => sdf.triangle(
+            [x - r * 0.55, y + r * 0.5],
+            [x + r * 0.55, y + r * 0.5],
+            [x, y - r * 0.9],
+            c,
+        ),
+        // Capacitor: cell with a terminal
+        3 => {
+            sdf.rect(x - r * 0.6, y - r * 0.4, r * 1.2, r * 0.8, c);
+            sdf.rect(x - r * 0.2, y + r * 0.4, r * 0.4, r * 0.25, c);
+        }
+        // Salvage: scanner ring with a sweep
+        4 => {
+            sdf.ring(x, y, r, r, r * 0.2, c);
+            sdf.line(x, y, x + r * 0.7, y + r * 0.7, r * 0.2, c);
+        }
+        // Mutation splicer: two interlocking rings
+        5 => {
+            sdf.ring(x - r * 0.25, y, r * 0.7, r * 0.7, r * 0.18, c);
+            sdf.ring(x + r * 0.25, y, r * 0.7, r * 0.7, r * 0.18, c);
+        }
+        // Launch barrier: tall shield outline
+        6 => sdf.ring(x, y, r * 0.7, r, r * 0.2, c),
+        // Focus lens: ring around a dot
+        _ => {
+            sdf.ring(x, y, r, r, r * 0.2, c);
+            sdf.circle(x, y, r * 0.38, c);
+        }
+    }
 }

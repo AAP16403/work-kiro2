@@ -1,6 +1,15 @@
 //! Shared mesh primitives for the models: vectors, materials, faces, the `Mesh`
 //! builder, and the geometry helpers every role mesh and pose is built from.
+use std::cell::RefCell;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+thread_local! {
+    static RING_PREV: RefCell<Vec<V3>> = RefCell::new(Vec::with_capacity(64));
+    static RING_CURR: RefCell<Vec<V3>> = RefCell::new(Vec::with_capacity(64));
+    static TRIG_SCRATCH: RefCell<Vec<(f32, f32)>> = RefCell::new(Vec::with_capacity(64));
+    static FLAP_TOP: RefCell<Vec<V3>> = RefCell::new(Vec::with_capacity(32));
+    static FLAP_BOT: RefCell<Vec<V3>> = RefCell::new(Vec::with_capacity(32));
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct V3 {
@@ -99,6 +108,7 @@ pub(crate) struct Face {
     pub(crate) a: V3,
     pub(crate) b: V3,
     pub(crate) c: V3,
+    pub(crate) normal: V3,
     pub(crate) material: Material,
     pub(crate) bias: f32,
 }
@@ -109,15 +119,19 @@ pub(crate) struct Mesh {
 }
 
 impl Mesh {
+    #[inline]
     pub(crate) fn tri(&mut self, a: V3, b: V3, c: V3, material: Material) {
         let normal = (b - a).cross(c - a);
-        if normal.dot(normal) <= 1e-12 {
+        let len_sq = normal.dot(normal);
+        if len_sq <= 1e-12 {
             return;
         }
+        let inv_len = len_sq.sqrt().recip();
         self.faces.push(Face {
             a,
             b,
             c,
+            normal: normal * inv_len,
             material,
             bias: 0.0,
         });
@@ -152,35 +166,56 @@ impl Mesh {
         latitude: usize,
         material: Material,
     ) {
-        let mut rings = Vec::with_capacity(latitude + 1);
-        for lat in 0..=latitude {
-            let phi = -PI * 0.5 + PI * lat as f32 / latitude as f32;
-            let cp = phi.cos();
-            let sp = phi.sin();
-            let mut ring = Vec::with_capacity(longitude + 1);
-            for lon in 0..=longitude {
-                let theta = TAU * lon as f32 / longitude as f32;
-                ring.push(
-                    center
-                        + V3::new(
-                            radii.x * cp * theta.cos(),
-                            radii.y * cp * theta.sin(),
-                            radii.z * sp,
-                        ),
-                );
-            }
-            rings.push(ring);
-        }
-        for lat in 0..latitude {
-            for lon in 0..longitude {
-                let a = rings[lat][lon];
-                let b = rings[lat][lon + 1];
-                let c = rings[lat + 1][lon + 1];
-                let d = rings[lat + 1][lon];
-                self.outward_tri(a, b, c, center, material);
-                self.outward_tri(a, c, d, center, material);
-            }
-        }
+        TRIG_SCRATCH.with(|trig_cell| {
+            RING_PREV.with(|prev_cell| {
+                RING_CURR.with(|curr_cell| {
+                    let mut trig = trig_cell.borrow_mut();
+                    let mut prev = prev_cell.borrow_mut();
+                    let mut curr = curr_cell.borrow_mut();
+                    trig.clear();
+                    for lon in 0..=longitude {
+                        let theta = TAU * lon as f32 / longitude as f32;
+                        trig.push(theta.sin_cos());
+                    }
+                    self.faces.reserve(latitude * longitude * 2);
+                    for lat in 0..=latitude {
+                        let phi = -PI * 0.5 + PI * lat as f32 / latitude as f32;
+                        let (sp, cp) = phi.sin_cos();
+                        curr.clear();
+                        let rx = radii.x * cp;
+                        let ry = radii.y * cp;
+                        let rz = radii.z * sp;
+                        for &(st, ct) in trig.iter() {
+                            curr.push(center + V3::new(rx * ct, ry * st, rz));
+                        }
+                        if lat > 0 {
+                            for lon in 0..longitude {
+                                let a = prev[lon];
+                                let b = prev[lon + 1];
+                                let c = curr[lon + 1];
+                                let d = curr[lon];
+                                // Both halves of a quad share the true surface
+                                // normal, so shading steps follow the curvature.
+                                let first = self.faces.len();
+                                self.outward_tri(a, b, c, center, material);
+                                self.outward_tri(a, c, d, center, material);
+                                let p = (a + b + c + d) * 0.25 - center;
+                                let smooth = V3::new(
+                                    p.x / (radii.x * radii.x),
+                                    p.y / (radii.y * radii.y),
+                                    p.z / (radii.z * radii.z),
+                                )
+                                .normalized();
+                                for face in &mut self.faces[first..] {
+                                    face.normal = smooth;
+                                }
+                            }
+                        }
+                        std::mem::swap(&mut *prev, &mut *curr);
+                    }
+                });
+            });
+        });
     }
 
     pub(crate) fn torus_x(&mut self, center: V3, radius: f32, tube: f32, material: Material) {
@@ -197,47 +232,48 @@ impl Mesh {
         axis: usize,
         material: Material,
     ) {
-        let mut rings = Vec::with_capacity(major_n + 1);
-        for major in 0..=major_n {
-            let a = TAU * major as f32 / major_n as f32;
-            let (sa, ca) = a.sin_cos();
-            let mut ring = Vec::with_capacity(minor_n + 1);
-            for minor in 0..=minor_n {
-                let b = TAU * minor as f32 / minor_n as f32;
-                let (sb, cb) = b.sin_cos();
-                let p = if axis == 0 {
-                    V3::new(
-                        tube * sb,
-                        (radius + tube * cb) * ca,
-                        (radius + tube * cb) * sa,
-                    )
-                } else if axis == 1 {
-                    V3::new(
-                        (radius + tube * cb) * ca,
-                        tube * sb,
-                        (radius + tube * cb) * sa,
-                    )
-                } else {
-                    V3::new(
-                        (radius + tube * cb) * ca,
-                        (radius + tube * cb) * sa,
-                        tube * sb,
-                    )
-                };
-                ring.push(center + p);
-            }
-            rings.push(ring);
-        }
-        for major in 0..major_n {
-            for minor in 0..minor_n {
-                let a = rings[major][minor];
-                let b = rings[major][minor + 1];
-                let c = rings[major + 1][minor + 1];
-                let d = rings[major + 1][minor];
-                self.outward_tri(a, b, c, center, material);
-                self.outward_tri(a, c, d, center, material);
-            }
-        }
+        TRIG_SCRATCH.with(|trig_cell| {
+            RING_PREV.with(|prev_cell| {
+                RING_CURR.with(|curr_cell| {
+                    let mut trig = trig_cell.borrow_mut();
+                    let mut prev = prev_cell.borrow_mut();
+                    let mut curr = curr_cell.borrow_mut();
+                    trig.clear();
+                    for minor in 0..=minor_n {
+                        let b = TAU * minor as f32 / minor_n as f32;
+                        trig.push(b.sin_cos());
+                    }
+                    self.faces.reserve(major_n * minor_n * 2);
+                    for major in 0..=major_n {
+                        let a = TAU * major as f32 / major_n as f32;
+                        let (sa, ca) = a.sin_cos();
+                        curr.clear();
+                        for &(sb, cb) in trig.iter() {
+                            let r = radius + tube * cb;
+                            let p = if axis == 0 {
+                                V3::new(tube * sb, r * ca, r * sa)
+                            } else if axis == 1 {
+                                V3::new(r * ca, tube * sb, r * sa)
+                            } else {
+                                V3::new(r * ca, r * sa, tube * sb)
+                            };
+                            curr.push(center + p);
+                        }
+                        if major > 0 {
+                            for minor in 0..minor_n {
+                                let a = prev[minor];
+                                let b = prev[minor + 1];
+                                let c = curr[minor + 1];
+                                let d = curr[minor];
+                                self.outward_tri(a, b, c, center, material);
+                                self.outward_tri(a, c, d, center, material);
+                            }
+                        }
+                        std::mem::swap(&mut *prev, &mut *curr);
+                    }
+                });
+            });
+        });
     }
 
     pub(crate) fn torus_oriented(
@@ -253,30 +289,42 @@ impl Mesh {
     ) {
         let normal = normal.normalized();
         let (u, v) = ring_plane_basis(normal, spin);
-        let mut rings = Vec::with_capacity(major_n + 1);
-        for major in 0..=major_n {
-            let a = TAU * major as f32 / major_n as f32;
-            let (sa, ca) = a.sin_cos();
-            let radial = u * ca + v * sa;
-            let mut ring = Vec::with_capacity(minor_n + 1);
-            for minor in 0..=minor_n {
-                let b = TAU * minor as f32 / minor_n as f32;
-                let (sb, cb) = b.sin_cos();
-                let around_tube = radial * cb + normal * sb;
-                ring.push(center + radial * radius + around_tube * tube);
-            }
-            rings.push(ring);
-        }
-        for major in 0..major_n {
-            for minor in 0..minor_n {
-                let a = rings[major][minor];
-                let b = rings[major][minor + 1];
-                let c = rings[major + 1][minor + 1];
-                let d = rings[major + 1][minor];
-                self.outward_tri(a, b, c, center, material);
-                self.outward_tri(a, c, d, center, material);
-            }
-        }
+        TRIG_SCRATCH.with(|trig_cell| {
+            RING_PREV.with(|prev_cell| {
+                RING_CURR.with(|curr_cell| {
+                    let mut trig = trig_cell.borrow_mut();
+                    let mut prev = prev_cell.borrow_mut();
+                    let mut curr = curr_cell.borrow_mut();
+                    trig.clear();
+                    for minor in 0..=minor_n {
+                        let b = TAU * minor as f32 / minor_n as f32;
+                        trig.push(b.sin_cos());
+                    }
+                    self.faces.reserve(major_n * minor_n * 2);
+                    for major in 0..=major_n {
+                        let a = TAU * major as f32 / major_n as f32;
+                        let (sa, ca) = a.sin_cos();
+                        let radial = u * ca + v * sa;
+                        curr.clear();
+                        for &(sb, cb) in trig.iter() {
+                            let around_tube = radial * cb + normal * sb;
+                            curr.push(center + radial * radius + around_tube * tube);
+                        }
+                        if major > 0 {
+                            for minor in 0..minor_n {
+                                let a = prev[minor];
+                                let b = prev[minor + 1];
+                                let c = curr[minor + 1];
+                                let d = curr[minor];
+                                self.outward_tri(a, b, c, center, material);
+                                self.outward_tri(a, c, d, center, material);
+                            }
+                        }
+                        std::mem::swap(&mut *prev, &mut *curr);
+                    }
+                });
+            });
+        });
     }
 
     pub(crate) fn cylinder_z(
@@ -289,45 +337,26 @@ impl Mesh {
         material: Material,
     ) {
         let vol_center = V3::new(center.x, center.y, (z0 + z1) * 0.5);
+        let bottom_c = V3::new(center.x, center.y, z0);
+        let top_c = V3::new(center.x, center.y, z1);
+        let (mut s0, mut c0) = (0.0_f32, 1.0_f32);
+        let step = TAU / segments as f32;
         for i in 0..segments {
-            let a0 = TAU * i as f32 / segments as f32;
-            let a1 = TAU * (i + 1) as f32 / segments as f32;
-            let p0 = V3::new(
-                center.x + radius * a0.cos(),
-                center.y + radius * a0.sin(),
-                z0,
-            );
-            let p1 = V3::new(
-                center.x + radius * a1.cos(),
-                center.y + radius * a1.sin(),
-                z0,
-            );
-            let p2 = V3::new(
-                center.x + radius * a1.cos(),
-                center.y + radius * a1.sin(),
-                z1,
-            );
-            let p3 = V3::new(
-                center.x + radius * a0.cos(),
-                center.y + radius * a0.sin(),
-                z1,
-            );
+            let (s1, c1) = if i + 1 == segments {
+                (0.0, 1.0)
+            } else {
+                (step * (i + 1) as f32).sin_cos()
+            };
+            let p0 = V3::new(center.x + radius * c0, center.y + radius * s0, z0);
+            let p1 = V3::new(center.x + radius * c1, center.y + radius * s1, z0);
+            let p2 = V3::new(center.x + radius * c1, center.y + radius * s1, z1);
+            let p3 = V3::new(center.x + radius * c0, center.y + radius * s0, z1);
             self.outward_tri(p0, p1, p2, vol_center, material);
             self.outward_tri(p0, p2, p3, vol_center, material);
-            self.outward_tri(
-                V3::new(center.x, center.y, z0),
-                p1,
-                p0,
-                vol_center,
-                material,
-            );
-            self.outward_tri(
-                V3::new(center.x, center.y, z1),
-                p3,
-                p2,
-                vol_center,
-                material,
-            );
+            self.outward_tri(bottom_c, p1, p0, vol_center, material);
+            self.outward_tri(top_c, p3, p2, vol_center, material);
+            s0 = s1;
+            c0 = c1;
         }
     }
 }
@@ -554,18 +583,26 @@ pub(crate) fn tapered_rod(
     let u = axis.cross(guide).normalized();
     let v = axis.cross(u).normalized();
     let center = (start + end) * 0.5;
+    let step = TAU / segments as f32;
+    let (mut s0, mut c0) = (0.0_f32, 1.0_f32);
     for i in 0..segments {
-        let a0 = TAU * i as f32 / segments as f32;
-        let a1 = TAU * (i + 1) as f32 / segments as f32;
-        let radial = |a: f32| u * a.cos() + v * a.sin();
-        let p0 = start + radial(a0) * r0;
-        let p1 = start + radial(a1) * r0;
-        let p2 = end + radial(a1) * r1;
-        let p3 = end + radial(a0) * r1;
+        let (s1, c1) = if i + 1 == segments {
+            (0.0, 1.0)
+        } else {
+            (step * (i + 1) as f32).sin_cos()
+        };
+        let d0 = u * c0 + v * s0;
+        let d1 = u * c1 + v * s1;
+        let p0 = start + d0 * r0;
+        let p1 = start + d1 * r0;
+        let p2 = end + d1 * r1;
+        let p3 = end + d0 * r1;
         mesh.outward_tri(p0, p1, p2, center, material);
         mesh.outward_tri(p0, p2, p3, center, material);
         mesh.outward_tri(start, p1, p0, center, material);
         mesh.outward_tri(end, p3, p2, center, material);
+        s0 = s1;
+        c0 = c1;
     }
 }
 
@@ -591,49 +628,53 @@ pub(crate) fn append_flap_plate(
             hinge.z + p.y * sa + p.z * ca,
         )
     };
-    let top_points: Vec<V3> = outline.iter().map(|p| flap(p.0, p.1, half_depth)).collect();
-    let bottom_points: Vec<V3> = outline
-        .iter()
-        .map(|p| flap(p.0, p.1, -half_depth))
-        .collect();
-    let center = (top_points
-        .iter()
-        .chain(bottom_points.iter())
-        .copied()
-        .fold(V3::ZERO, |sum, p| sum + p))
-        * (1.0 / (top_points.len() + bottom_points.len()) as f32);
-    let top_center = top_points.iter().copied().fold(V3::ZERO, |sum, p| sum + p)
-        * (1.0 / top_points.len() as f32);
-    let bottom_center = bottom_points
-        .iter()
-        .copied()
-        .fold(V3::ZERO, |sum, p| sum + p)
-        * (1.0 / bottom_points.len() as f32);
-    for i in 0..outline.len() {
-        let j = (i + 1) % outline.len();
-        mesh.outward_tri(top_center, top_points[i], top_points[j], center, top);
-        mesh.outward_tri(
-            bottom_center,
-            bottom_points[j],
-            bottom_points[i],
-            center,
-            sides,
-        );
-        mesh.outward_tri(
-            top_points[i],
-            bottom_points[i],
-            bottom_points[j],
-            center,
-            sides,
-        );
-        mesh.outward_tri(
-            top_points[i],
-            bottom_points[j],
-            top_points[j],
-            center,
-            sides,
-        );
-    }
+    FLAP_TOP.with(|top_cell| {
+        FLAP_BOT.with(|bot_cell| {
+            let mut top_points = top_cell.borrow_mut();
+            let mut bottom_points = bot_cell.borrow_mut();
+            top_points.clear();
+            bottom_points.clear();
+            let mut top_sum = V3::ZERO;
+            let mut bot_sum = V3::ZERO;
+            for p in outline {
+                let tp = flap(p.0, p.1, half_depth);
+                let bp = flap(p.0, p.1, -half_depth);
+                top_points.push(tp);
+                bottom_points.push(bp);
+                top_sum = top_sum + tp;
+                bot_sum = bot_sum + bp;
+            }
+            let inv_n = 1.0 / outline.len() as f32;
+            let top_center = top_sum * inv_n;
+            let bottom_center = bot_sum * inv_n;
+            let center = (top_sum + bot_sum) * (0.5 * inv_n);
+            for i in 0..outline.len() {
+                let j = (i + 1) % outline.len();
+                mesh.outward_tri(top_center, top_points[i], top_points[j], center, top);
+                mesh.outward_tri(
+                    bottom_center,
+                    bottom_points[j],
+                    bottom_points[i],
+                    center,
+                    sides,
+                );
+                mesh.outward_tri(
+                    top_points[i],
+                    bottom_points[i],
+                    bottom_points[j],
+                    center,
+                    sides,
+                );
+                mesh.outward_tri(
+                    top_points[i],
+                    bottom_points[j],
+                    top_points[j],
+                    center,
+                    sides,
+                );
+            }
+        });
+    });
 }
 
 pub(crate) fn append_flap_yz_plate(
@@ -658,46 +699,53 @@ pub(crate) fn append_flap_yz_plate(
             hinge.z + p.y * sa + p.z * ca,
         )
     };
-    let front_points: Vec<V3> = outline.iter().map(|p| flap(p.0, p.1, 1.0)).collect();
-    let back_points: Vec<V3> = outline.iter().map(|p| flap(p.0, p.1, -1.0)).collect();
-    let center = front_points
-        .iter()
-        .chain(&back_points)
-        .copied()
-        .fold(V3::ZERO, |sum, p| sum + p)
-        * (1.0 / (front_points.len() + back_points.len()) as f32);
-    let front_center = front_points
-        .iter()
-        .copied()
-        .fold(V3::ZERO, |sum, p| sum + p)
-        * (1.0 / front_points.len() as f32);
-    let back_center = back_points.iter().copied().fold(V3::ZERO, |sum, p| sum + p)
-        * (1.0 / back_points.len() as f32);
-    for i in 0..outline.len() {
-        let j = (i + 1) % outline.len();
-        mesh.outward_tri(
-            front_center,
-            front_points[i],
-            front_points[j],
-            center,
-            front,
-        );
-        mesh.outward_tri(back_center, back_points[j], back_points[i], center, sides);
-        mesh.outward_tri(
-            front_points[i],
-            back_points[i],
-            back_points[j],
-            center,
-            sides,
-        );
-        mesh.outward_tri(
-            front_points[i],
-            back_points[j],
-            front_points[j],
-            center,
-            sides,
-        );
-    }
+    FLAP_TOP.with(|top_cell| {
+        FLAP_BOT.with(|bot_cell| {
+            let mut front_points = top_cell.borrow_mut();
+            let mut back_points = bot_cell.borrow_mut();
+            front_points.clear();
+            back_points.clear();
+            let mut front_sum = V3::ZERO;
+            let mut back_sum = V3::ZERO;
+            for p in outline {
+                let fp = flap(p.0, p.1, 1.0);
+                let bp = flap(p.0, p.1, -1.0);
+                front_points.push(fp);
+                back_points.push(bp);
+                front_sum = front_sum + fp;
+                back_sum = back_sum + bp;
+            }
+            let inv_n = 1.0 / outline.len() as f32;
+            let front_center = front_sum * inv_n;
+            let back_center = back_sum * inv_n;
+            let center = (front_sum + back_sum) * (0.5 * inv_n);
+            for i in 0..outline.len() {
+                let j = (i + 1) % outline.len();
+                mesh.outward_tri(
+                    front_center,
+                    front_points[i],
+                    front_points[j],
+                    center,
+                    front,
+                );
+                mesh.outward_tri(back_center, back_points[j], back_points[i], center, sides);
+                mesh.outward_tri(
+                    front_points[i],
+                    back_points[i],
+                    back_points[j],
+                    center,
+                    sides,
+                );
+                mesh.outward_tri(
+                    front_points[i],
+                    back_points[j],
+                    front_points[j],
+                    center,
+                    sides,
+                );
+            }
+        });
+    });
     // A pair of raised veins follows the membrane as it folds, so the wings
     // keep their sculpted, armored look at every attack pose.
     let outer_tip_y = outline.iter().map(|point| point.0).fold(0.0_f32, f32::max);
@@ -726,35 +774,47 @@ pub(crate) fn append_elliptical_torus_x(
     minor_segments: usize,
     material: Material,
 ) {
-    let mut rings = Vec::with_capacity(major_segments + 1);
-    for major in 0..=major_segments {
-        let a = TAU * major as f32 / major_segments as f32;
-        let (sa, ca) = a.sin_cos();
-        let mut ring = Vec::with_capacity(minor_segments + 1);
-        for minor in 0..=minor_segments {
-            let b = TAU * minor as f32 / minor_segments as f32;
-            let (sb, cb) = b.sin_cos();
-            ring.push(
-                center
-                    + V3::new(
-                        tube * sb,
-                        (radius_y + tube * cb) * ca,
-                        (radius_z + tube * cb) * sa,
-                    ),
-            );
-        }
-        rings.push(ring);
-    }
-    for major in 0..major_segments {
-        for minor in 0..minor_segments {
-            let a = rings[major][minor];
-            let b = rings[major][minor + 1];
-            let c = rings[major + 1][minor + 1];
-            let d = rings[major + 1][minor];
-            mesh.outward_tri(a, b, c, center, material);
-            mesh.outward_tri(a, c, d, center, material);
-        }
-    }
+    TRIG_SCRATCH.with(|trig_cell| {
+        RING_PREV.with(|prev_cell| {
+            RING_CURR.with(|curr_cell| {
+                let mut trig = trig_cell.borrow_mut();
+                let mut prev = prev_cell.borrow_mut();
+                let mut curr = curr_cell.borrow_mut();
+                trig.clear();
+                for minor in 0..=minor_segments {
+                    let b = TAU * minor as f32 / minor_segments as f32;
+                    trig.push(b.sin_cos());
+                }
+                mesh.faces.reserve(major_segments * minor_segments * 2);
+                for major in 0..=major_segments {
+                    let a = TAU * major as f32 / major_segments as f32;
+                    let (sa, ca) = a.sin_cos();
+                    curr.clear();
+                    for &(sb, cb) in trig.iter() {
+                        curr.push(
+                            center
+                                + V3::new(
+                                    tube * sb,
+                                    (radius_y + tube * cb) * ca,
+                                    (radius_z + tube * cb) * sa,
+                                ),
+                        );
+                    }
+                    if major > 0 {
+                        for minor in 0..minor_segments {
+                            let a = prev[minor];
+                            let b = prev[minor + 1];
+                            let c = curr[minor + 1];
+                            let d = curr[minor];
+                            mesh.outward_tri(a, b, c, center, material);
+                            mesh.outward_tri(a, c, d, center, material);
+                        }
+                    }
+                    std::mem::swap(&mut *prev, &mut *curr);
+                }
+            });
+        });
+    });
 }
 
 pub(crate) fn append_ellipsoid_cap_x(
@@ -766,37 +826,52 @@ pub(crate) fn append_ellipsoid_cap_x(
     material: Material,
 ) {
     let tip = center + V3::new(radii.x, 0.0, 0.0);
-    let mut rings = Vec::with_capacity(half_steps);
-    for step in 1..=half_steps {
-        let theta = FRAC_PI_2 * step as f32 / half_steps as f32;
-        let (st, ct) = theta.sin_cos();
-        let mut ring = Vec::with_capacity(radial_segments + 1);
-        for segment in 0..=radial_segments {
-            let phi = TAU * segment as f32 / radial_segments as f32;
-            let (sp, cp) = phi.sin_cos();
-            ring.push(center + V3::new(radii.x * ct, radii.y * st * cp, radii.z * st * sp));
-        }
-        rings.push(ring);
-    }
-    for segment in 0..radial_segments {
-        mesh.outward_tri(
-            tip,
-            rings[0][segment],
-            rings[0][segment + 1],
-            center,
-            material,
-        );
-    }
-    for step in 0..rings.len().saturating_sub(1) {
-        for segment in 0..radial_segments {
-            let a = rings[step][segment];
-            let b = rings[step][segment + 1];
-            let c = rings[step + 1][segment + 1];
-            let d = rings[step + 1][segment];
-            mesh.outward_tri(a, b, c, center, material);
-            mesh.outward_tri(a, c, d, center, material);
-        }
-    }
+    TRIG_SCRATCH.with(|trig_cell| {
+        RING_PREV.with(|prev_cell| {
+            RING_CURR.with(|curr_cell| {
+                let mut trig = trig_cell.borrow_mut();
+                let mut prev = prev_cell.borrow_mut();
+                let mut curr = curr_cell.borrow_mut();
+                trig.clear();
+                for segment in 0..=radial_segments {
+                    let phi = TAU * segment as f32 / radial_segments as f32;
+                    trig.push(phi.sin_cos());
+                }
+                for step in 1..=half_steps {
+                    let theta = FRAC_PI_2 * step as f32 / half_steps as f32;
+                    let (st, ct) = theta.sin_cos();
+                    let rx = radii.x * ct;
+                    let ry = radii.y * st;
+                    let rz = radii.z * st;
+                    curr.clear();
+                    for &(sp, cp) in trig.iter() {
+                        curr.push(center + V3::new(rx, ry * cp, rz * sp));
+                    }
+                    if step == 1 {
+                        for segment in 0..radial_segments {
+                            mesh.outward_tri(
+                                tip,
+                                curr[segment],
+                                curr[segment + 1],
+                                center,
+                                material,
+                            );
+                        }
+                    } else {
+                        for segment in 0..radial_segments {
+                            let a = prev[segment];
+                            let b = prev[segment + 1];
+                            let c = curr[segment + 1];
+                            let d = curr[segment];
+                            mesh.outward_tri(a, b, c, center, material);
+                            mesh.outward_tri(a, c, d, center, material);
+                        }
+                    }
+                    std::mem::swap(&mut *prev, &mut *curr);
+                }
+            });
+        });
+    });
 }
 
 /// Rotates a wing-local point about the hinge by the flap angle (`sa`, `ca` are the

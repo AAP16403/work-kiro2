@@ -1,4 +1,3 @@
-use std::f32::consts::TAU;
 
 use crate::input::glyphs::InputDevice;
 use crate::input::touch::{
@@ -21,6 +20,7 @@ use crate::sim::config::{
     ELITE_VOLATILE_BLAST_RADIUS, ELITE_WARD_DAMAGE_MULT, ELITE_WARD_RADIUS, GAME_OVER_REVEAL_S,
 };
 use crate::sim::daily::{daily_seed, DailyResult, DAILY_DIFFICULTY, DAILY_MAP_TYPE};
+use crate::sim::mutations::mutation_def;
 use crate::sim::mutators::{
     combined_score_multiplier, format_score_mult, mutator_by_id, mutator_names, toggle_selection,
     MUTATORS,
@@ -165,6 +165,8 @@ pub struct MenuScreen {
     reduce_motion: bool,
     t: f32,
     intro_t: f32,
+    /// Lifetime Stardust shown in the top-right corner; set by the caller before drawing.
+    stardust: i32,
 }
 
 impl Default for MenuScreen {
@@ -200,7 +202,13 @@ impl MenuScreen {
             reduce_motion: false,
             t: 0.0,
             intro_t: 0.0,
+            stardust: 0,
         }
+    }
+
+    /// Stardust balance to show on the main menu.
+    pub fn set_stardust(&mut self, stardust: i32) {
+        self.stardust = stardust.max(0);
     }
 
     pub fn set_loadout(&mut self, skin: &str, settings: &UserSettings) {
@@ -361,61 +369,71 @@ impl MenuScreen {
         let h = view_h as f32;
         let s = ui_scale(view_w, view_h).min(ui_scale_height_cap(view_h, 620.0, 0.4, 1.35));
         let (logical_w, logical_h) = ui_logical_dimensions(view_w, view_h);
-        let cx = w * 0.5;
-        let title_y = (h * 0.855).min(h - 68.0 * s);
-        let btn_w = (230.0 * s).min(w * 0.44);
-        let btn_h = 44.0 * s;
-        let gap = 10.0 * s;
-        let top_btn_y = title_y - 102.0 * s;
+        // Left-aligned column: title, daily line, then the action stack.
+        let left = (w * 0.055).clamp(28.0 * s, 72.0 * s);
+        let title_y = h - 84.0 * s;
 
+        // PLAY is the hero; the rest step down in size and weight.
+        let specs: [(f32, f32); 6] = [
+            (300.0, 60.0),
+            (250.0, 40.0),
+            (250.0, 40.0),
+            (250.0, 40.0),
+            (250.0, 40.0),
+            (190.0, 32.0),
+        ];
+        let gaps = [12.0, 9.0, 9.0, 9.0, 9.0];
+        let mut y = title_y - 100.0 * s;
         let mut btn_rects = Vec::with_capacity(self.buttons.len());
-        for i in 0..self.buttons.len() {
-            let y = top_btn_y - (i as f32) * (btn_h + gap);
-            btn_rects.push(UiRect::new(cx - btn_w * 0.5, y, btn_w, btn_h));
+        for (i, (bw, bh)) in specs.iter().enumerate().take(self.buttons.len()) {
+            let bw = (bw * s).min(w * 0.30);
+            let bh = bh * s;
+            btn_rects.push(UiRect::new(left, y - bh, bw, bh));
+            y -= bh + gaps.get(i).copied().unwrap_or(0.0) * s;
         }
 
-        let mut_y = top_btn_y - (self.buttons.len() as f32) * (btn_h + gap) - 34.0 * s;
-        let chip_h = 26.0 * s;
-        let chip_gap = 8.0 * s;
-        let row_gap = 6.0 * s;
-        let cols = if MUTATORS.len() > 5 {
-            5
-        } else {
-            MUTATORS.len().max(1)
-        };
-        let rows = (MUTATORS.len() + cols - 1) / cols;
-        let max_chip_w =
-            ((w * 0.88 - chip_gap * ((cols as f32) - 1.0)) / (cols as f32)).max(64.0 * s);
-        let chip_w = (126.0 * s).min(max_chip_w);
-        let total_w = chip_w * (cols as f32) + chip_gap * (cols.saturating_sub(1) as f32);
-        let start_x = cx - total_w * 0.5;
+        // Bottom-left: run mutator chips in a 3-column grid, sized to leave room for the cards.
+        let show_cards = logical_w >= 820.0 && logical_h >= 500.0;
+        let card_w = ((w * 0.40 - 12.0 * s) * 0.5).clamp(180.0 * s, 230.0 * s);
+        let card_h = 124.0 * s;
+        let card_gap = 12.0 * s;
+        let cards_left = w - left - (card_w * 2.0 + card_gap);
+        let chip_h = 20.0 * s;
+        let row_gap = 5.0 * s;
+        let col_gap = 6.0 * s;
+        let chip_right = if show_cards { cards_left - 24.0 * s } else { w - left };
+        // Five columns keep the grid to two rows when the column has room; otherwise four.
+        let avail = chip_right - left;
+        let cols = if avail >= (5.0 * 100.0 + 4.0 * 6.0) * s { 5 } else { 4 };
+        let chip_w = ((avail - col_gap * (cols as f32 - 1.0)) / cols as f32).clamp(96.0 * s, 150.0 * s);
+        let mut_top = 92.0 * s;
         let mut mut_rects = Vec::with_capacity(MUTATORS.len());
         for i in 0..MUTATORS.len() {
             let r = i / cols;
             let c = i % cols;
             mut_rects.push(UiRect::new(
-                start_x + (c as f32) * (chip_w + chip_gap),
-                mut_y - (r as f32) * (chip_h + row_gap),
+                left + (c as f32) * (chip_w + col_gap),
+                mut_top - (r as f32 + 1.0) * chip_h - (r as f32) * row_gap,
                 chip_w,
                 chip_h,
             ));
         }
-        let lowest_mut_y = mut_y - (rows.saturating_sub(1) as f32) * (chip_h + row_gap);
 
         MenuLayout {
             s,
-            cx,
+            cx: w * 0.5,
+            left,
             title_y,
             btn_rects,
             mut_rects,
-            mut_y: lowest_mut_y,
-            spotlight_rect: if logical_w >= 820.0 && logical_h >= 500.0 {
-                Some(UiRect::new(
-                    w - 304.0 * s,
-                    (h - 178.0 * s) * 0.5,
-                    282.0 * s,
-                    178.0 * s,
-                ))
+            mut_y: mut_top,
+            spotlight_rect: if show_cards {
+                Some(UiRect::new(cards_left + card_w + card_gap, 14.0 * s, card_w, card_h))
+            } else {
+                None
+            },
+            ship_rect: if show_cards {
+                Some(UiRect::new(cards_left, 14.0 * s, card_w, card_h))
             } else {
                 None
             },
@@ -481,11 +499,13 @@ impl MenuScreen {
         MenuLayout {
             s: hs,
             cx,
+            left: cx,
             title_y: safe.y + safe.h * 0.60,
             btn_rects,
             mut_rects,
             mut_y: top_mut_y,
             spotlight_rect: None,
+            ship_rect: None,
         }
     }
 
@@ -694,8 +714,7 @@ impl MenuScreen {
             }
         }
 
-        let daily_def = mutator_by_id(daily_mut_id);
-        let daily_name = daily_def.map(|m| m.name).unwrap_or(daily_mut_id);
+        let daily_name = mutator_display_name(daily_mut_id);
         let daily_line = match daily_entry {
             Some(entry) => format!(
                 "Daily {daily_date} · {daily_name} · Best {}",
@@ -790,158 +809,230 @@ impl MenuScreen {
         let s = l.s;
         let w = view_w as f32;
         let h = view_h as f32;
+        let left = l.left;
+        let right = w - left;
 
-        // Give the action stack a clear home, with enough contrast to stay readable over
-        // the moving starfield while leaving the daily challenge and modifier controls open.
-        if let (Some(first), Some(last)) = (l.btn_rects.first(), l.btn_rects.last()) {
-            let bottom = last.y - 12.0 * s;
-            let top = first.y + first.h + 12.0 * s;
-            draw_panel(
-                ui_alpha,
-                UiRect::new(l.cx - 158.0 * s, bottom, 316.0 * s, top - bottom),
-                18.0 * s,
-                1.2 * s,
-                [8, 17, 30],
-                170,
-                [74, 139, 205],
-                86,
-                9.0 * s,
-            );
-            ui_add.line(
-                l.cx - 157.0 * s,
-                bottom + 18.0 * s,
-                l.cx - 157.0 * s,
-                top - 18.0 * s,
-                2.0 * s,
-                linear_rgba([90, 190, 255], 108, 1.35),
-            );
+        // Title: PLOUTO with a light sweep across it, then the subtitle and a rule.
+        let title_px = pt_px(54.0, s, 32.0);
+        let title_a = (self.intro_t * 3.0).clamp(0.0, 1.0);
+        let (title_w, _) = fonts.measure(FontId::Head, title_px, "PLOUTO");
+        if !reduce_motion {
+            let period = 3.6;
+            let p = (self.t % period) / period;
+            let sweep_x = left - 60.0 * s + p * (title_w + 120.0 * s);
+            ui_add.glow(sweep_x, l.title_y, 70.0 * s, 2.4, linear_rgba([150, 210, 255], (70.0 * title_a) as u8, 1.4));
+        }
+        let pulse = if reduce_motion {
+            0.5
+        } else {
+            0.5 + 0.5 * (self.t * 2.2).sin()
+        };
+        let title_col = mix_rgb([210, 232, 255], [255, 255, 255], 0.35 + 0.45 * pulse);
+        ui_text.draw_hdr(
+            "PLOUTO",
+            FontId::Head,
+            title_px,
+            left,
+            l.title_y,
+            AlignX::Left,
+            AlignY::Center,
+            title_col,
+            1.2 * title_a,
+            true,
+        );
+        ui_text.draw(
+            "STELLAR SURVIVAL",
+            FontId::Bold,
+            pt_px(12.5, s, 9.5),
+            left + 2.0 * s,
+            l.title_y - 38.0 * s,
+            AlignX::Left,
+            AlignY::Center,
+            mix_rgb(ACCENT, TEXT, 0.4),
+            (235.0 * title_a) as u8,
+            true,
+        );
+        ui_add.line(
+            left,
+            l.title_y - 54.0 * s,
+            left + 290.0 * s,
+            l.title_y - 54.0 * s,
+            1.6,
+            linear_rgba(ACCENT, (120.0 * title_a) as u8, 1.4),
+        );
+
+        // Daily line under the rule: the mutator shows its display name.
+        let daily_def = mutator_by_id(daily_mut_id);
+        let daily_name = mutator_display_name(daily_mut_id);
+        let daily_mult = daily_def
+            .map(|m| format_score_mult(m.score_mult))
+            .unwrap_or_else(|| "x1.00".to_string());
+        let current_daily_record = daily_entry.filter(|entry| {
+            entry.rules_version == Some(crate::sim::replay::SIMULATION_RULES_VERSION)
+                && entry.seed == daily_seed(daily_date).ok()
+                && entry.mutators.len() == 1
+                && entry.mutators[0] == daily_mut_id
+        });
+        let daily_status = match (daily_entry, current_daily_record) {
+            (Some(entry), Some(_)) => format!("Best {} (W{})", format_score_commas(entry.score), entry.wave),
+            (Some(entry), None) => format!("Prior best {} (W{})", format_score_commas(entry.score), entry.wave),
+            (None, _) => "No attempt today".to_string(),
+        };
+        let daily_line = format!(
+            "UTC Daily {daily_date}  ·  {}  ·  {}  ·  {daily_name} {daily_mult}  ·  {daily_status}",
+            DAILY_DIFFICULTY.to_ascii_uppercase(),
+            DAILY_MAP_TYPE.to_ascii_uppercase(),
+        );
+        ui_text.draw(
+            fonts.fit_text(FontId::Regular, pt_px(11.0, s, 9.5), &daily_line, right - left),
+            FontId::Regular,
+            pt_px(11.0, s, 9.5),
+            left + 2.0 * s,
+            l.title_y - 72.0 * s,
+            AlignX::Left,
+            AlignY::Center,
+            [185, 208, 248],
+            (230.0 * title_a) as u8,
+            true,
+        );
+
+        // Action stack: PLAY is a filled hero with a pulsing edge, the rest are translucent.
+        let nav_icons = [
+            (IconId::NavPlay, [95, 185, 255]),
+            (IconId::NavDaily, [150, 150, 255]),
+            (IconId::NavHangar, [115, 185, 235]),
+            (IconId::NavSettings, [115, 165, 220]),
+            (IconId::NavGuide, [110, 170, 210]),
+            (IconId::NavQuit, [200, 70, 90]),
+        ];
+        for (i, b) in self.buttons.iter().enumerate() {
+            let eased = menu_button_progress(self.intro_t, i, reduce_motion);
+            let mut entry_style = b.clone();
+            entry_style.alpha *= eased;
+            let rect = menu_button_entry_rect(l.btn_rects[i], s, self.intro_t, i, reduce_motion);
+            let hero = i == 0;
+            let quit = i == self.buttons.len() - 1;
+            let font_px = if hero {
+                pt_px(17.0, s, 13.0)
+            } else if quit {
+                pt_px(11.5, s, 9.5)
+            } else {
+                pt_px(13.5, s, 10.5)
+            };
+            draw_menu_button(ui_alpha, ui_add, ui_text, rect, &entry_style, hero, quit, pulse, s, font_px, reduce_motion);
+            if let Some(&(icon_id, tint)) = nav_icons.get(i) {
+                let icon_r = if hero { 9.0 * s } else if quit { 6.5 * s } else { 7.8 * s };
+                draw_icon(
+                    icon_id,
+                    rect.x + (if hero { 26.0 } else { 22.0 }) * s,
+                    rect.y + rect.h * 0.5,
+                    icon_r,
+                    tint,
+                    eased,
+                    self.t,
+                    reduce_motion,
+                    ui_alpha,
+                    ui_add,
+                );
+            }
         }
 
-        // The main menu previews the same 3D hulls used by the field guide.
-        if let Some(brief) = l.spotlight_rect {
-            let ship = UiRect::new(w - brief.x - brief.w, brief.y, brief.w, brief.h);
+        // Ship and enemy cards along the bottom right, both translucent.
+        if let Some(ship) = l.ship_rect {
             let glow = self.skin.palette.glow;
-            draw_panel(
-                ui_alpha,
-                ship,
-                14.0 * s,
-                1.1 * s,
-                [8, 18, 30],
-                190,
-                glow,
-                78,
-                8.0 * s,
-            );
-            let left = ship.x + 15.0 * s;
-            let top = ship.y + ship.h;
+            draw_panel(ui_alpha, ship, 12.0 * s, 1.1 * s, [8, 18, 30], 170, glow, 90, 5.0 * s);
             ui_text.draw(
                 "YOUR SHIP",
                 FontId::Bold,
-                pt_px(11.5, s, 8.5),
-                left,
-                top - 17.0 * s,
+                pt_px(10.5, s, 8.5),
+                ship.x + 14.0 * s,
+                ship.y + ship.h - 16.0 * s,
                 AlignX::Left,
                 AlignY::Center,
                 ACCENT,
                 245,
                 true,
             );
-            let px = ship.x + 55.0 * s;
-            let py = ship.y + 91.0 * s;
-            ui_alpha.circle(px, py, 38.0 * s, linear_rgba([9, 20, 34], 240, 1.0));
-            ui_add.ring(
-                px,
-                py,
-                34.0 * s,
-                27.0 * s,
-                1.6 * s,
-                linear_rgba(glow, 145, 1.25),
-            );
+            let px = ship.x + 42.0 * s;
+            let py = ship.y + ship.h * 0.5 - 6.0 * s;
+            ui_alpha.circle(px, py, 27.0 * s, linear_rgba([9, 20, 34], 235, 1.0));
+            ui_add.ring(px, py, 26.0 * s, 26.0 * s, 1.4 * s, linear_rgba(glow, 150, 1.25));
             crate::render::player_art::draw_character_preview(
                 ui_alpha,
                 ui_add,
                 px,
                 py,
-                1.48 * s,
+                1.0 * s,
                 self.t,
                 true,
                 false,
                 &self.skin.palette,
             );
-            let x = ship.x + 104.0 * s;
-            let available = ship.w - 118.0 * s;
-            let name_px = pt_px(13.0, s, 9.5);
+            let text_x = ship.x + 80.0 * s;
+            let text_w = ship.w - 92.0 * s;
             ui_text.draw(
-                fonts.fit_text(FontId::Bold, name_px, self.skin.name, available),
+                fonts.fit_text(FontId::Bold, pt_px(13.0, s, 10.0), self.skin.name, text_w),
                 FontId::Bold,
-                name_px,
-                x,
-                top - 51.0 * s,
+                pt_px(13.0, s, 10.0),
+                text_x,
+                ship.y + ship.h - 44.0 * s,
                 AlignX::Left,
-                AlignY::Top,
+                AlignY::Center,
                 TEXT,
                 250,
                 true,
             );
-            let detail_px = pt_px(10.5, s, 8.0);
             let mode = if self.auto_fire {
                 "Auto-fire"
             } else {
                 "Manual fire"
             };
-            for (i, line) in [format!("{} arena", self.arena), mode.to_string()]
-                .iter()
-                .enumerate()
-            {
+            let detail_px = pt_px(10.5, s, 8.5);
+            for (i, line) in [format!("{} arena", self.arena), mode.to_string()].iter().enumerate() {
                 ui_text.draw(
-                    line,
+                    fonts.fit_text(FontId::Regular, detail_px, line, text_w),
                     FontId::Regular,
                     detail_px,
-                    x,
-                    top - (75.0 + i as f32 * 18.0) * s,
+                    text_x,
+                    ship.y + ship.h - (64.0 + i as f32 * 16.0) * s,
                     AlignX::Left,
-                    AlignY::Top,
+                    AlignY::Center,
                     [198, 213, 232],
                     245,
                     true,
                 );
             }
-            ui_add.line(
-                left,
-                ship.y + 32.0 * s,
-                ship.x + ship.w - 15.0 * s,
-                ship.y + 32.0 * s,
-                1.0,
-                linear_rgba([110, 190, 235], 82, 1.0),
-            );
             let hint = match self.input_device {
-                InputDevice::KeyboardMouse => "Press F during a run to toggle auto-fire",
+                InputDevice::KeyboardMouse => "F in a run toggles auto-fire",
                 InputDevice::Touch => "Tap AUTO or MANUAL to switch fire mode",
-                InputDevice::Gamepad => "Use the right stick to aim and fire",
+                InputDevice::Gamepad => "Right stick aims and fires",
             };
             ui_text.draw(
-                hint,
+                fonts.fit_text(FontId::Regular, pt_px(9.5, s, 8.0), hint, ship.w - 28.0 * s),
                 FontId::Regular,
-                pt_px(9.0, s, 7.6),
-                left,
-                ship.y + 16.0 * s,
+                pt_px(9.5, s, 8.0),
+                ship.x + 14.0 * s,
+                ship.y + 14.0 * s,
                 AlignX::Left,
                 AlignY::Center,
                 MUTED,
                 225,
                 true,
             );
-
-            draw_panel(
-                ui_alpha,
-                brief,
-                14.0 * s,
-                1.1 * s,
-                [8, 18, 30],
-                190,
-                [80, 160, 210],
-                78,
-                8.0 * s,
+        }
+        if let Some(brief) = l.spotlight_rect {
+            draw_panel(ui_alpha, brief, 12.0 * s, 1.1 * s, [8, 18, 30], 170, [80, 160, 210], 90, 5.0 * s);
+            ui_text.draw(
+                "ENEMY SPOTLIGHT",
+                FontId::Bold,
+                pt_px(10.5, s, 8.5),
+                brief.x + 14.0 * s,
+                brief.y + brief.h - 16.0 * s,
+                AlignX::Left,
+                AlignY::Center,
+                ACCENT,
+                245,
+                true,
             );
             let spotlight = if self.spotlight_entries.is_empty() {
                 None
@@ -953,34 +1044,10 @@ impl MenuScreen {
                 };
                 self.spotlight_entries.get(index)
             };
-            ui_text.draw(
-                "ENEMY SPOTLIGHT",
-                FontId::Bold,
-                pt_px(11.5, s, 8.5),
-                brief.x + 15.0 * s,
-                brief.y + brief.h - 17.0 * s,
-                AlignX::Left,
-                AlignY::Center,
-                ACCENT,
-                245,
-                true,
-            );
             if let Some(entry) = spotlight {
-                let model_center = [brief.x + 55.0 * s, brief.y + 91.0 * s];
-                ui_alpha.circle(
-                    model_center[0],
-                    model_center[1],
-                    38.0 * s,
-                    linear_rgba([9, 20, 34], 240, 1.0),
-                );
-                ui_add.ring(
-                    model_center[0],
-                    model_center[1],
-                    34.0 * s,
-                    27.0 * s,
-                    1.6 * s,
-                    linear_rgba(entry.accent, 145, 1.25),
-                );
+                let model_center = [brief.x + 42.0 * s, brief.y + brief.h * 0.5 - 6.0 * s];
+                ui_alpha.circle(model_center[0], model_center[1], 27.0 * s, linear_rgba([9, 20, 34], 235, 1.0));
+                ui_add.ring(model_center[0], model_center[1], 26.0 * s, 26.0 * s, 1.4 * s, linear_rgba(entry.accent, 150, 1.25));
                 let heading = -std::f32::consts::FRAC_PI_4
                     + if reduce_motion {
                         0.0
@@ -989,38 +1056,37 @@ impl MenuScreen {
                     };
                 let facing = crate::sim::math::Vec2::new(heading.cos(), heading.sin());
                 let model_scale = if is_guide_boss_model(entry.key) {
-                    crate::render::models3d::boss_model_preview_fit_scale(entry.key, 32.0 * s)
+                    crate::render::models3d::boss_model_preview_fit_scale(entry.key, 24.0 * s)
                 } else {
-                    crate::render::models3d::enemy_model_preview_fit_scale(entry.key, 32.0 * s)
+                    crate::render::models3d::enemy_model_preview_fit_scale(entry.key, 24.0 * s)
                 };
                 if let Some(model_scale) = model_scale {
                     let _model_drawn = draw_guide_model_preview(
                         entry,
                         ui_alpha,
                         ui_add,
-                        [model_center[0], model_center[1] - 1.5 * s],
+                        model_center,
                         facing,
                         model_scale,
                         self.t,
                         reduce_motion,
                     );
                 }
-                let text_x = brief.x + 104.0 * s;
-                let text_w = brief.w - 118.0 * s;
-                let name_px = pt_px(13.0, s, 9.5);
+                let text_x = brief.x + 80.0 * s;
+                let text_w = brief.w - 92.0 * s;
                 ui_text.draw(
                     fonts.fit_text(
                         FontId::Bold,
-                        name_px,
+                        pt_px(13.0, s, 10.0),
                         entry.name.trim_start_matches("Boss: "),
                         text_w,
                     ),
                     FontId::Bold,
-                    name_px,
+                    pt_px(13.0, s, 10.0),
                     text_x,
-                    brief.y + brief.h - 51.0 * s,
+                    brief.y + brief.h - 44.0 * s,
                     AlignX::Left,
-                    AlignY::Top,
+                    AlignY::Center,
                     TEXT,
                     250,
                     true,
@@ -1030,6 +1096,7 @@ impl MenuScreen {
                 for (i, line) in fonts
                     .wrap_lines(FontId::Regular, brief_px, tip, text_w)
                     .iter()
+                    .take(3)
                     .enumerate()
                 {
                     ui_text.draw(
@@ -1037,41 +1104,21 @@ impl MenuScreen {
                         FontId::Regular,
                         brief_px,
                         text_x,
-                        brief.y + brief.h - (74.0 + i as f32 * 15.0) * s,
+                        brief.y + brief.h - (64.0 + i as f32 * 14.0) * s,
                         AlignX::Left,
-                        AlignY::Top,
+                        AlignY::Center,
                         [198, 213, 232],
                         245,
                         true,
                     );
                 }
-                ui_add.line(
-                    brief.x + 15.0 * s,
-                    brief.y + 32.0 * s,
-                    brief.x + brief.w - 14.0 * s,
-                    brief.y + 32.0 * s,
-                    1.0,
-                    linear_rgba([110, 190, 235], 82, 1.0),
-                );
-                ui_text.draw(
-                    "Open Guide for attack tells and counters",
-                    FontId::Regular,
-                    pt_px(9.0, s, 7.6),
-                    brief.x + 15.0 * s,
-                    brief.y + 16.0 * s,
-                    AlignX::Left,
-                    AlignY::Center,
-                    MUTED,
-                    225,
-                    true,
-                );
             } else {
                 ui_text.draw(
                     "Enemy dossiers are unavailable.",
                     FontId::Regular,
                     pt_px(10.0, s, 8.0),
-                    brief.x + 15.0 * s,
-                    brief.y + brief.h - 54.0 * s,
+                    brief.x + 14.0 * s,
+                    brief.y + brief.h * 0.5,
                     AlignX::Left,
                     AlignY::Center,
                     MUTED,
@@ -1081,207 +1128,41 @@ impl MenuScreen {
             }
         }
 
-        // Soft glowing horizon strip behind wordmark
-        let horizon_y = l.title_y - 39.0 * s;
-        ui_add.line(
-            (l.cx - 210.0 * s).max(24.0),
-            horizon_y,
-            (l.cx + 210.0 * s).min(w - 24.0),
-            horizon_y,
-            2.2,
-            linear_rgba(ACCENT, 130, 1.5),
-        );
-        ui_add.glow(
-            l.cx,
-            l.title_y,
-            240.0 * s,
-            2.2,
-            linear_rgba([70, 145, 255], 55, 1.2),
-        );
-
-        let pulse = if reduce_motion {
-            0.5
-        } else {
-            0.5 + 0.5 * (self.t * 2.2).sin()
-        };
-        let title_col = mix_rgb([210, 232, 255], [255, 255, 255], 0.35 + 0.45 * pulse);
-        ui_text.draw_hdr(
-            "PLOUTO",
-            FontId::Head,
-            pt_px(44.0, s, 26.0),
-            l.cx,
-            l.title_y + 10.0 * s,
-            AlignX::Center,
+        // Run mutators: heading with the combined multiplier, then the chip grid.
+        let mult = combined_score_multiplier(selected_mutators);
+        let heading_px = pt_px(11.5, s, 9.5);
+        let heading = "RUN MUTATORS";
+        let (heading_w, _) = fonts.measure(FontId::Bold, heading_px, heading);
+        let heading_y = l.mut_y + 14.0 * s;
+        ui_text.draw(
+            heading,
+            FontId::Bold,
+            heading_px,
+            left + 2.0 * s,
+            heading_y,
+            AlignX::Left,
             AlignY::Center,
-            title_col,
-            1.25,
+            ACCENT,
+            245,
             true,
         );
+        let total_txt = if selected_mutators.is_empty() {
+            "No modifiers".to_string()
+        } else {
+            format!("Total score {}", format_score_mult(mult))
+        };
         ui_text.draw(
-            "STELLAR SURVIVAL",
+            total_txt,
             FontId::Bold,
-            pt_px(12.5, s, 9.5),
-            l.cx,
-            horizon_y + 11.0 * s,
-            AlignX::Center,
+            heading_px,
+            left + 2.0 * s + heading_w + 12.0 * s,
+            heading_y,
+            AlignX::Left,
             AlignY::Center,
-            mix_rgb(ACCENT, TEXT, 0.4),
+            if selected_mutators.is_empty() { MUTED } else { mix_rgb(GOLD, TEXT, 0.35) },
             235,
             true,
         );
-
-        // Live 3D spinning Pod Title Crest above PLOUTO title!
-        let crest_y = l.title_y + 61.0 * s;
-        draw_title_crest(
-            l.cx,
-            crest_y,
-            24.0 * s,
-            self.t,
-            reduce_motion,
-            self.skin.palette,
-            ui_alpha,
-            ui_add,
-        );
-
-        let diff_title = match difficulty {
-            "easy" => "Easy",
-            "hard" => "Hard",
-            _ => "Normal",
-        };
-        if best_score > 0 {
-            ui_text.draw(
-                format!(
-                    "Best Score ({diff_title}): {}",
-                    format_score_commas(best_score)
-                ),
-                FontId::Bold,
-                pt_px(12.0, s, 9.5),
-                w - 22.0 * s,
-                h - 20.0 * s,
-                AlignX::Right,
-                AlignY::Top,
-                GOLD,
-                235,
-                true,
-            );
-        }
-
-        // Buttons with leading vector action icons
-        let nav_icons = [
-            (IconId::NavPlay, [95, 185, 255]),
-            (IconId::NavDaily, [150, 150, 255]),
-            (IconId::NavHangar, [115, 185, 235]),
-            (IconId::NavSettings, [115, 165, 220]),
-            (IconId::NavGuide, [110, 170, 210]),
-            (IconId::NavQuit, [200, 70, 90]),
-        ];
-        let btn_px = pt_px(16.0, s, 11.5);
-        for (i, b) in self.buttons.iter().enumerate() {
-            let eased = menu_button_progress(self.intro_t, i, reduce_motion);
-            let mut entry_style = b.clone();
-            entry_style.alpha *= eased;
-            let entry_rect =
-                menu_button_entry_rect(l.btn_rects[i], s, self.intro_t, i, reduce_motion);
-            draw_button(ui_alpha, ui_text, entry_rect, &entry_style, btn_px, s);
-            if let Some(&(icon_id, tint)) = nav_icons.get(i) {
-                draw_icon(
-                    icon_id,
-                    entry_rect.x + 22.0 * s,
-                    entry_rect.y + entry_rect.h * 0.5,
-                    9.0 * s,
-                    tint,
-                    eased,
-                    self.t,
-                    reduce_motion,
-                    ui_alpha,
-                    ui_add,
-                );
-            }
-        }
-
-        // Daily summary badge right below buttons / above mutators
-        let daily_def = mutator_by_id(daily_mut_id);
-        let daily_name = daily_def.map(|m| m.name).unwrap_or(daily_mut_id);
-        let daily_mult = daily_def
-            .map(|m| format_score_mult(m.score_mult))
-            .unwrap_or_else(|| "x1.00".to_string());
-        let current_daily_record = daily_entry.filter(|entry| {
-            entry.rules_version == Some(crate::sim::replay::SIMULATION_RULES_VERSION)
-                && entry.seed == daily_seed(daily_date).ok()
-                && entry.mutators.len() == 1
-                && entry.mutators[0] == daily_mut_id
-        });
-        let daily_line = match (daily_entry, current_daily_record) {
-            (Some(entry), Some(_)) => format!(
-                "UTC Daily {daily_date} · {} · {} · {daily_name} {daily_mult} · Best {} (W{wv})",
-                DAILY_DIFFICULTY.to_ascii_uppercase(),
-                DAILY_MAP_TYPE.to_ascii_uppercase(),
-                format_score_commas(entry.score),
-                wv = entry.wave,
-            ),
-            (Some(entry), None) => {
-                let context = match entry.rules_version {
-                    Some(version) if version != crate::sim::replay::SIMULATION_RULES_VERSION => {
-                        format!("prior rules v{version}")
-                    }
-                    Some(_) => "prior challenge setup".to_string(),
-                    None => "legacy rules unknown".to_string(),
-                };
-                format!(
-                    "UTC Daily {daily_date} · {} · {} · {daily_name} {daily_mult} · {context} best {} (W{})",
-                    DAILY_DIFFICULTY.to_ascii_uppercase(),
-                    DAILY_MAP_TYPE.to_ascii_uppercase(),
-                    format_score_commas(entry.score),
-                    entry.wave,
-                )
-            }
-            (None, _) => format!(
-                "UTC Daily {daily_date} · {} · {} · {daily_name} {daily_mult} · No attempt today",
-                DAILY_DIFFICULTY.to_ascii_uppercase(),
-                DAILY_MAP_TYPE.to_ascii_uppercase(),
-            ),
-        };
-        ui_text.draw(
-            fonts.fit_text(
-                FontId::Regular,
-                pt_px(11.5, s, 9.5),
-                &daily_line,
-                (w - 36.0 * s).max(220.0),
-            ),
-            FontId::Regular,
-            pt_px(11.5, s, 9.5),
-            l.cx,
-            l.mut_y + 42.0 * s,
-            AlignX::Center,
-            AlignY::Center,
-            [185, 208, 248],
-            230,
-            true,
-        );
-        if let Some(definition) = daily_def {
-            let effect_line = format!("DAILY MODIFIER · {}", definition.description);
-            let effect_px = pt_px(10.0, s, 8.5);
-            ui_text.draw(
-                fonts.fit_text(
-                    FontId::Regular,
-                    effect_px,
-                    &effect_line,
-                    (w - 36.0 * s).max(220.0),
-                ),
-                FontId::Regular,
-                effect_px,
-                l.cx,
-                l.mut_y + 58.0 * s,
-                AlignX::Center,
-                AlignY::Center,
-                mix_rgb(GOLD, TEXT, 0.38),
-                220,
-                true,
-            );
-        }
-
-        // Mutators chip row with live 3D spinning mutator crystals!
-        let mult = combined_score_multiplier(selected_mutators);
         let chip_px = pt_px(10.5, s, 8.5);
         for (i, m) in MUTATORS.iter().enumerate() {
             let active = selected_mutators.iter().any(|id| id == m.id);
@@ -1305,9 +1186,9 @@ impl MenuScreen {
                 if let Some(mut_icon) = IconId::from_mutator(m.id) {
                     draw_icon(
                         mut_icon,
-                        chip_rect.x + 15.0 * s,
+                        chip_rect.x + 13.0 * s,
                         chip_rect.y + chip_rect.h * 0.5,
-                        8.2 * s,
+                        6.5 * s,
                         if active { GOLD } else { ACCENT },
                         chip_eased,
                         self.t + i as f32 * 0.5,
@@ -1319,38 +1200,162 @@ impl MenuScreen {
             }
         }
 
-        // Show detail only when a modifier is highlighted or active.
-        let info_txt = if let Some(idx) = self.hovered_mutator.or(self.focused_mutator) {
+        // Tooltip for the hovered or focused modifier, above the heading.
+        if let Some(idx) = self.hovered_mutator.or(self.focused_mutator) {
             let m = &MUTATORS[idx];
-            format!("{}  ·  {}", format_score_mult(m.score_mult), m.description)
-        } else if !selected_mutators.is_empty() {
-            format!("Score {}", format_score_mult(mult))
-        } else {
-            return;
+            let info_txt = format!("{}  ·  {}", format_score_mult(m.score_mult), m.description);
+            let info_w = l.mut_rects.last().map_or(320.0 * s, |r| r.x + r.w - left);
+            ui_text.draw(
+                fonts.fit_text(FontId::Regular, pt_px(10.5, s, 8.5), &info_txt, info_w.max(160.0 * s)),
+                FontId::Regular,
+                pt_px(10.5, s, 8.5),
+                left + 2.0 * s,
+                l.mut_y + 30.0 * s,
+                AlignX::Left,
+                AlignY::Center,
+                mix_rgb(GOLD, TEXT, 0.35),
+                240,
+                true,
+            );
+        }
+
+        // Best score and Stardust in the top-right corner.
+        let best_px = pt_px(12.0, s, 9.5);
+        let diff_title = match difficulty {
+            "easy" => "Easy",
+            "hard" => "Hard",
+            _ => "Normal",
         };
-        let info_px = pt_px(10.5, s, 8.5);
-        let fit_info = fonts.fit_text(
-            FontId::Regular,
-            info_px,
-            &info_txt,
-            (w - 40.0 * s).max(200.0),
-        );
+        if best_score > 0 {
+            ui_text.draw(
+                format!("Best Score ({diff_title}): {}", format_score_commas(best_score)),
+                FontId::Bold,
+                best_px,
+                right,
+                h - 22.0 * s,
+                AlignX::Right,
+                AlignY::Center,
+                GOLD,
+                235,
+                true,
+            );
+        }
         ui_text.draw(
-            fit_info,
-            FontId::Regular,
-            info_px,
-            l.cx,
-            l.mut_y - 16.0 * s,
-            AlignX::Center,
+            format!("Stardust  {}", format_score_commas(self.stardust)),
+            FontId::Bold,
+            best_px,
+            right,
+            h - 42.0 * s,
+            AlignX::Right,
             AlignY::Center,
-            if self.hovered_mutator.is_some() || !selected_mutators.is_empty() {
-                mix_rgb(GOLD, TEXT, 0.35)
-            } else {
-                MUTED
-            },
+            [150, 225, 255],
             235,
             true,
         );
+    }
+}
+
+/// Main-menu button. PLAY (`hero`) is a filled accent button with a pulsing edge; the others are
+/// translucent glass, and the quit button is the smallest and tinted red.
+#[allow(clippy::too_many_arguments)]
+fn draw_menu_button(
+    sdf: &mut SdfBatch,
+    add: &mut SdfBatch,
+    text: &mut TextBatch,
+    rect: UiRect,
+    btn: &ButtonStyle,
+    hero: bool,
+    quit: bool,
+    pulse: f32,
+    s: f32,
+    font_px: f32,
+    reduce_motion: bool,
+) {
+    if btn.alpha <= 0.01 {
+        return;
+    }
+    let a = btn.alpha;
+    let lit = btn.hover_t.clamp(0.0, 1.0).max(if btn.focused || btn.selected { 1.0 } else { 0.0 });
+    let corner = if hero { 12.0 * s } else { 8.0 * s };
+    if hero {
+        let fill = mix_rgb([38, 104, 176], [70, 150, 230], lit);
+        draw_panel(sdf, rect, corner, 1.6 * s, fill, (238.0 * a) as u8, [170, 225, 255], ((150.0 + 80.0 * pulse) * a) as u8, 4.0 * s);
+        let glow_a = if reduce_motion { 60.0 } else { 40.0 + 110.0 * pulse };
+        add.panel_outline(
+            rect.x - 3.0 * s,
+            rect.y - 3.0 * s,
+            rect.w + 6.0 * s,
+            rect.h + 6.0 * s,
+            corner + 3.0 * s,
+            2.0 * s,
+            linear_rgba([110, 195, 255], (glow_a * a) as u8, 1.2),
+        );
+    } else if quit {
+        let fill = mix_rgb([52, 24, 34], [92, 36, 50], lit);
+        draw_panel(sdf, rect, corner, 1.0 * s, fill, (170.0 * a) as u8, [200, 90, 110], ((110.0 + 60.0 * lit) * a) as u8, 0.0);
+    } else {
+        let fill = mix_rgb([14, 26, 44], [36, 70, 110], lit);
+        let edge = mix_rgb([74, 118, 168], ACCENT, lit);
+        draw_panel(sdf, rect, corner, 1.2 * s, fill, ((168.0 + 40.0 * lit) * a) as u8, edge, ((110.0 + 100.0 * lit) * a) as u8, 0.0);
+    }
+    if btn.focused {
+        add.panel_outline(
+            rect.x - 3.0 * s,
+            rect.y - 3.0 * s,
+            rect.w + 6.0 * s,
+            rect.h + 6.0 * s,
+            corner + 3.0 * s,
+            2.0 * s,
+            linear_rgba(ACCENT, (230.0 * a) as u8, 1.3),
+        );
+    }
+    let bar = mix_rgb(btn.hover_col, [255, 255, 255], 0.25);
+    sdf.panel(
+        rect.x + 14.0 * s,
+        rect.y + 3.0 * s,
+        rect.w - 28.0 * s,
+        2.0 * s,
+        1.0,
+        linear_rgba(bar, ((90.0 + 90.0 * lit) * a) as u8, 1.0),
+    );
+    let label_col = if hero {
+        [248, 252, 255]
+    } else if quit {
+        mix_rgb([235, 200, 210], [255, 255, 255], lit * 0.3)
+    } else {
+        mix_rgb(TEXT, [255, 255, 255], lit * 0.5)
+    };
+    let label_x = rect.x + (if hero { 50.0 } else { 40.0 }) * s;
+    text.draw_hdr(
+        btn.label.as_str(),
+        FontId::Bold,
+        font_px,
+        label_x,
+        rect.y + rect.h * 0.5,
+        AlignX::Left,
+        AlignY::Center,
+        label_col,
+        a,
+        true,
+    );
+}
+
+/// Display name for a mutator id. Unknown ids are humanised rather than shown raw.
+fn mutator_display_name(id: &str) -> String {
+    match mutator_by_id(id) {
+        Some(def) => def.name.to_string(),
+        None => id
+            .split('_')
+            .filter(|word| !word.is_empty())
+            .map(|word| {
+                let mut chars = word.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
     }
 }
 
@@ -1401,11 +1406,15 @@ fn menu_mutator_entry_rect(
 struct MenuLayout {
     s: f32,
     cx: f32,
+    /// Left edge of the action column on desktop.
+    left: f32,
     title_y: f32,
     btn_rects: Vec<UiRect>,
     mut_rects: Vec<UiRect>,
+    /// Top edge of the mutator chip grid.
     mut_y: f32,
     spotlight_rect: Option<UiRect>,
+    ship_rect: Option<UiRect>,
 }
 
 // ---------------------------------------------------------------------------
@@ -3673,23 +3682,23 @@ const GUIDE_BOSS_MODEL_KEYS: [&str; 8] = [
 /// Short, complete counterplay hints for the narrow menu preview.
 fn spotlight_tip(key: &str) -> &'static str {
     match key {
-        "chaser" => "Wait for its lunge line to lock, then cut sideways.",
-        "ranged" => "Step out of the marked lane before the burst.",
-        "sniper" => "Cross the beam line as soon as its aim locks.",
-        "bomber" => "Leave the blast ring, then attack while it reloads.",
-        "tank" => "Keep your distance. Its hull explodes on destruction.",
-        "charger" => "Sidestep its charge and fire as it skids to a stop.",
+        "chaser" => "When it flickers out, turn to where it reappears and step aside.",
+        "ranged" => "Dodge the disc going out, then watch for it coming back.",
+        "sniper" => "Cross the beam as it locks, and expect a quick second shot.",
+        "bomber" => "Leave the rings sideways, not along your own path.",
+        "tank" => "Dash through its shockwave. Its hull explodes on destruction.",
+        "charger" => "Cross its lane early and keep off the burning road.",
         "swarm" => "Keep a gap open and thin the pack as it regroups.",
-        "egg_sac" => "Destroy the nest before it hatches more swarmers.",
-        "spitter" => "Watch the center line and slip through the spread.",
-        "flyer" => "Move across its flight path to dodge the dive.",
-        "engineer" => "Break its support line and stay clear of floor traps.",
+        "egg_sac" => "Destroy the nest early and stay clear of the acid it leaves.",
+        "spitter" => "Turn away before the acid arms where you were heading.",
+        "flyer" => "Step away from its pass line and slip between the darts.",
+        "engineer" => "Get out from between its mines before the fence fires.",
         "boss_thunder" => "Dodge across the gaps between electric lines.",
         "boss_laser" => "Break the crystals to cut down the reflected beams.",
         "boss_trapmaster" => "Leave the molten pools and keep an escape lane.",
         "boss_swarmqueen" => "Clear the hatchlings before the next dive.",
-        "boss_brute" => "Dash across its rush and avoid the impact cracks.",
-        "boss_abyss_gaze" => "You can shoot through the cage. Overdrive breaks it.",
+        "boss_brute" => "Dash through each shockwave ring; bait its rush into a wall.",
+        "boss_abyss_gaze" => "Dash through the cage wall to break out. Shots pass through it.",
         "boss_womb_core" => "Dodge the spear lanes and move away from stakes.",
         "boss_eclipse_archon" => "Fight the pull and stay inside the bright wedge.",
         _ => "Check the Guide for this enemy's attack pattern.",
@@ -4145,23 +4154,23 @@ impl GuideScreen {
             accent: enemy_color(key, cb),
         };
         vec![
-            e("chaser", "Chaser", "C", "Presses close with evasive steps, then locks a heading and commits to a short lunge.", "Change direction after its lunge line locks; do not kite in a straight line.", "Always hungry for your thruster wake."),
-            e("ranged", "Ranged", "R", "Holds a firing distance, marks a lane, releases a one- or two-shot burst, then relocates.", "Leave the marked lane before the first shot; cross back between burst shots.", "Locks a firing lane before slipping back."),
-            e("sniper", "Sniper", "SN", "Keeps long range, dodges while repositioning, then locks and fires a high-damage laser lane.", "Break the line during the bright windup; move across the committed beam after the lock settles.", "A patient scope with a single, punishing answer."),
-            e("bomber", "Bomber", "B", "Reads nearby squadmates and arena walls, predicts your escape pocket, marks the blast ring, and lobs a slow-fuse bomb to flush you out.", "Leave the amber blast ring before detonation, then punish the Bomber while it reloads.", "Loads unstable cores and drops them right on your exit."),
-            e("tank", "Tank", "T", "A slow armored hull that smoothly tracks with its turret, pushes faster at mid-close range, marks a long cannon lane (or 2-round burst during surges), and bursts on death.", "Cross the marked cannon lane before the shot; keep clear when the Tank is about to be destroyed.", "Built to anchor the frontline and screen lighter escorts."),
-            e("charger", "Charger", "CH", "Repositions to charge distance, locks a heading, then commits to a fast straight-line attack with a brief skid brake on recovery.", "Wait for its lane to lock, then sidestep across it instead of running along the line.", "A coil-spring hull waiting to snap forward."),
+            e("chaser", "Chaser", "C", "Phase Stalker. Flickers out, reappears beside or behind you, winds up, then slashes. Every third attack is a plain frontal lunge.", "Watch for the collapsing cross, find it at your flank, and step across its new lunge line.", "Never where you left it."),
+            e("ranged", "Ranged", "R", "Discus thrower. Marks a lane, throws one large disc that stops past you, then flies back. It cannot throw again until the disc is due.", "Step off the lane, then stay clear of the return path. Press it while it is empty-handed.", "What it throws, it wants back."),
+            e("sniper", "Sniper", "SN", "Keeps long range, locks and fires a high-damage beam. From wave 4 a miss makes it sidestep and fire one quicker second shot.", "Cross the beam after the lock settles, then be ready to do it once more.", "A patient scope that hates to miss."),
+            e("bomber", "Bomber", "B", "Carpet Runner. Alternates a single slow-fuse bomb on your escape pocket with a row of bombs that walks along your path.", "Break sideways out of the marked rings instead of running down the row.", "Loads unstable cores and lays them like paving."),
+            e("tank", "Tank", "T", "Quake Guard. Up close it stomps out a ground shockwave; at range it marks a long cannon lane (or a 2-round burst during surges). Bursts on death.", "Dash through the ring as it reaches you, or outrun it. From afar, cross the marked cannon lane.", "Built to make the floor itself hit you."),
+            e("charger", "Charger", "CH", "Comet Ram. Locks a lane and charges through you, leaving a burning road. A charge into the wall leaves it dazed.", "Sidestep early, do not step back into the fire, and punish it while it is dazed at the wall.", "A comet with nowhere to be but through you."),
             e("swarm", "Swarmer", "SW", "Three spawn-keyed packs cycle through encircle, a short surge tell, a committed dive, and regroup.", "Keep an exit route through the ring; use each regroup lull to thin the pack.", "One fighter is harmless; coordinated entry closes routes."),
-            e("egg_sac", "Egg Sac", "EG", "Stationary nest hatches up to three Swarmers after its 4s timer, if the arena spawn cap allows.", "Destroy the sac before the timer expires; the cap can limit how many hatch.", "An unattended nest converts time into pressure."),
-            e("spitter", "Spitter", "SP", "Strafes, marks the center of its aim, then reacts to your movement with either a tight 3-shot lane or a wide 4-shot sweep.", "Watch its bright center line, then move across the fan as it opens.", "Reactive scatter keeps careless pods pinned."),
-            e("flyer", "Flyer", "FL", "Circles at close range, marks a destination, then commits to a fast cross-lane dash.", "Change direction after its destination locks; spread fire along its committed path.", "Wings tuned for tight arena banks."),
-            e("engineer", "Engineer", "EN", "Plants delayed mines at chokepoints, grants up to 8 shield to nearby allies, and fires a telegraphed arc-bolt when mines are capped.", "Leave the mine marker before it arms and focus the Engineer before its next shield pulse.", "A fabricator that turns time into mines and allied shields."),
+            e("egg_sac", "Egg Sac", "EG", "Stationary nest hatches up to three Swarmers after its 4s timer, if the arena spawn cap allows, and leaves an acid pool behind.", "Destroy the sac before the timer expires, or clear the spot before the acid arms.", "An unattended nest converts time into pressure."),
+            e("spitter", "Spitter", "SP", "Acid Mortar. Lobs acid pools across the ground you are heading to, and spits one aimed shot between lobs.", "The warning circles show where not to go. Change direction before they arm.", "It does not aim at you. It aims at where you will be."),
+            e("flyer", "Flyer", "FL", "Strafing Run. Marks a line that passes beside you, flies it at speed and drops a string of slow darts toward your side.", "Move away from the line, or dash through a gap between the darts.", "Never rams what it can rake."),
+            e("engineer", "Engineer", "EN", "Fence Builder. Plants delayed mines, links nearby pairs with an electric fence, shields allies, and fires an arc-bolt when mines are capped.", "Leave the line between its mines during the cyan warning, then focus the Engineer.", "Turns two mines into a wall."),
             e("boss_thunder", "Boss: Storm Sovereign", "SS", "Chains rapid multi-blinks leaving energized electric tripwires, locks converging thunder cross-cages, and channels a Phase III spiral storm surge.", "Move during each vanish, step clear of the blink tripwires, and cross between the marked cage rails.", "A storm that turns every pause into a target."),
             e("boss_laser", "Boss: Prisma Overlord", "PO", "Sweeps opposed front-and-rear laser scissors (up to a 4-beam windmill), deploys destructible refraction crystals that split feeder beams into tri-lanes, and fires led prism fans.", "Rotate with the opposed sweep and shatter refraction crystals before they refract across the arena.", "Its charge shows the full danger arc before the sweep begins."),
             e("boss_trapmaster", "Boss: Forge Warden", "FW", "Sculpts horseshoe spike funnels and barricades synced with forge fans, lobs molten slag bombs that leave burning pools, and telegraphs Engineer call-ins.", "Exit the horseshoe mouth early, keep clear of molten pools, and interrupt its Engineer escort.", "It attacks the space you plan to occupy."),
             e("boss_swarmqueen", "Boss: Brood Matriarch", "BM", "Launches parabolic artillery eggs to opposite flanks, rallies live Swarmers into synchronized dives alongside led acid fans, and sweeps across the arena dropping spore pods.", "Intercept flank eggs before they hatch, strafe across her acid fan, and avoid her spore-pod wake.", "Every ignored egg becomes another problem."),
-            e("boss_brute", "Boss: Gorgon Juggernaut", "GJ", "Chains up to three led bull-rushes with wall-shatter rings, triggers open-arena seismic stomps with 3 linear fissures if you circle close, and heaves molten boulders from range.", "Sidestep each charge lane, watch for the 3 seismic fissures at close range, and punish its wall stun.", "Every wall strike turns the arena into a second weapon."),
-            e("boss_abyss_gaze", "Boss: Ocular Abyss", "OA", "Casts a glowing violet containment cage that restricts ship movement (while letting all your shots pass freely), rains choreographed Void Meteors inside, and sweeps twin iris scissor beams.", "Keep firing straight through the cage walls while weaving through Void Meteor rings, or shatter the cage with Overdrive Ultra.", "A predatory rift that shrinks your floor without blocking your guns."),
+            e("boss_brute", "Boss: Gorgon Juggernaut", "GJ", "Pounds the ground in combos that send out shockwave rings, leaps onto a marked spot, splits the floor with molten fault lines, bull-rushes and heaves boulders.", "Dash through each ring as it reaches you, leave the landing marker, and bait a rush into the wall for a long stun.", "Its weapon is the floor you stand on."),
+            e("boss_abyss_gaze", "Boss: Ocular Abyss", "OA", "Casts a glowing violet containment cage that restricts ship movement (while letting all your shots pass freely), rains choreographed Void Meteors inside, and sweeps twin iris scissor beams.", "Leave the marked circle before it closes. If you are caught, dash through the wall to break out, or shatter it with a charged Ultra.", "A predatory rift that shrinks your floor without blocking your guns."),
             e("boss_womb_core", "Boss: Origin Nexus", "ON", "Materializes a hovering crescent phalanx of crystal spears that lock on and launch sequentially, embeds chain-detonating pulse stakes, and marks your position, a point ahead of the boss, or a predicted spot for its delayed Heartbeat Nova.", "Strafe rhythmically as each spear laser locks on, clear the embedded stake zones, and punish while its rib cage opens.", "Precision artillery suspended in precessing gimbal rings."),
             e("boss_eclipse_archon", "Boss: Eclipse Archon", "EA", "Hurls 8 returning boomerang crown lances, invokes Totality with an escapable gravity pull and rotating bright Safe-Corona wedge, and fires shifting safe-gap eclipse volleys.", "Stay inside the rotating cyan corona wedge during Totality, track returning lances, and ride the shifting burst gap.", "Solar corona and black-hole gravity locked in one shifting crown."),
             GuideEntry {
@@ -4285,7 +4294,7 @@ impl GuideScreen {
                 name: "Afterburner Boost (Shift) & Ultra Overdrive (Q / RMB)".to_string(),
                 icon: "BS",
                 what: "Boost with Shift to move faster and take 35% less damage. Tap Q or right click to cycle Beam, Tri and Shock. Hold for 0.3s with 3 charges for Wave or 4 for Cataclysm.".to_string(),
-                deal: "Save 3-4 Ultra charges to shatter boss cages, wipe projectiles/hazards, and cleave 1-2 full boss phase bars.".to_string(),
+                deal: "Save 3-4 Ultra charges to shatter boss cages, wipe projectiles/hazards, and take over half of a boss's health. Bosses, elites and objectives charge Ultra; ordinary kills barely do.".to_string(),
                 lore: "Overdrive tiers scale from precision beam to sweeping crescent wave to full-arena cataclysm.".to_string(),
                 accent: GOLD,
             },
@@ -4297,6 +4306,24 @@ impl GuideScreen {
                 deal: "Read the enemy names under the wave number to learn each threat before later combinations. Boss clears grant Temp Boon + Perm Upgrade cards.".to_string(),
                 lore: "Achievements come from kills, bosses, dashes, arenas and more. Some are secret. They also unlock Hangar skins.".to_string(),
                 accent: SUCCESS,
+            },
+            GuideEntry {
+                key: "perfect_dodge",
+                name: "Perfect Dodge & Focus".to_string(),
+                icon: "PD",
+                what: "A dash that clips a lethal hit's edge is a Perfect Dodge: +150 score, +6 Ultra charge and Focus.".to_string(),
+                deal: "Focus slows enemies to about 30% speed for 0.85 s.".to_string(),
+                lore: "Perfect Dodges are counted in the run report and feed the letter grade.".to_string(),
+                accent: [235, 245, 160],
+            },
+            GuideEntry {
+                key: "break_gauge",
+                name: "Boss Break Gauge".to_string(),
+                icon: "BG",
+                what: "Sustained damage fills a boss's break gauge. A full gauge breaks it: its attack is cancelled.".to_string(),
+                deal: "A broken boss is helpless for 2.6 s and takes 35% more damage.".to_string(),
+                lore: "The gauge drains after 2.5 s without damage, so keep hitting.".to_string(),
+                accent: [255, 150, 105],
             },
         ]
     }
@@ -4348,6 +4375,87 @@ impl GuideScreen {
                 lore: "Nebula cover favors enemy packs; meteor craters and flare lanes can break them apart.".to_string(),
                 accent: [255, 175, 90],
             },
+            GuideEntry {
+                key: "stardust",
+                name: "Stardust & Permanent Upgrades".to_string(),
+                icon: "SD",
+                what: "Stardust is paid when a run ends: 4 per wave past the first, 1 per 8 kills, 20 per boss.".to_string(),
+                deal: "Spend it in the Hangar's Upgrades tab.".to_string(),
+                lore: "Upgrades carry into every run; Daily Challenge ignores them.".to_string(),
+                accent: GOLD,
+            },
+            GuideEntry {
+                key: "rerolls",
+                name: "Draft Rerolls".to_string(),
+                icon: "RR",
+                what: "A boss clear offers a mutation draft that can be rerolled. Each run starts with one reroll.".to_string(),
+                deal: "Mutation Splicer adds one reroll per level, up to 3 more.".to_string(),
+                lore: "Rerolls reset each run.".to_string(),
+                accent: [255, 140, 205],
+            },
+            GuideEntry {
+                key: "evo_storm",
+                name: "Evolution: Storm Lattice".to_string(),
+                icon: "EX",
+                what: "Recipe: a maxed Arc Conduit plus any level of Pulse Nova.".to_string(),
+                deal: "Both mutations must be owned to forge it.".to_string(),
+                lore: "Recipes are fixed.".to_string(),
+                accent: [194, 132, 255],
+            },
+            GuideEntry {
+                key: "evo_bullet",
+                name: "Evolution: Bullet Tempest".to_string(),
+                icon: "EX",
+                what: "Recipe: a maxed Twin Barrels plus any level of Hair Trigger.".to_string(),
+                deal: "Both mutations must be owned to forge it.".to_string(),
+                lore: "Recipes are fixed.".to_string(),
+                accent: [194, 132, 255],
+            },
+            GuideEntry {
+                key: "evo_solar",
+                name: "Evolution: Solar Halo".to_string(),
+                icon: "EX",
+                what: "Recipe: a maxed Orbital Blades plus any level of Detonator.".to_string(),
+                deal: "Both mutations must be owned to forge it.".to_string(),
+                lore: "Recipes are fixed.".to_string(),
+                accent: [194, 132, 255],
+            },
+            GuideEntry {
+                key: "evo_singularity",
+                name: "Evolution: Singularity Lance".to_string(),
+                icon: "EX",
+                what: "Recipe: a maxed Rail Core plus any level of Prism Split.".to_string(),
+                deal: "Both mutations must be owned to forge it.".to_string(),
+                lore: "Recipes are fixed.".to_string(),
+                accent: [194, 132, 255],
+            },
+            GuideEntry {
+                key: "evo_swarm",
+                name: "Evolution: Swarm Carrier".to_string(),
+                icon: "EX",
+                what: "Recipe: a maxed Wingman Pod plus any level of Core Dynamo.".to_string(),
+                deal: "Both mutations must be owned to forge it.".to_string(),
+                lore: "Recipes are fixed.".to_string(),
+                accent: [194, 132, 255],
+            },
+            GuideEntry {
+                key: "evo_phantom",
+                name: "Evolution: Phantom Drive".to_string(),
+                icon: "EX",
+                what: "Recipe: a maxed Phase Missiles plus any level of Tractor Core.".to_string(),
+                deal: "Both mutations must be owned to forge it.".to_string(),
+                lore: "Recipes are fixed.".to_string(),
+                accent: [194, 132, 255],
+            },
+            GuideEntry {
+                key: "signatures",
+                name: "Boss Signature Attacks".to_string(),
+                icon: "SA",
+                what: "Each boss has a named signature attack. Breaking the boss cancels the attack it is performing.".to_string(),
+                deal: "Watch its telegraph and keep the break gauge in mind.".to_string(),
+                lore: "Signatures define each boss's fight.".to_string(),
+                accent: [255, 110, 125],
+            },
         ];
         for m in MUTATORS {
             out.push(GuideEntry {
@@ -4380,7 +4488,8 @@ impl GuideScreen {
         let panel_y = (safe.y + 12.0 * s).max(safe.y + (h - panel_h) * 0.5);
         let panel = UiRect::new(panel_x, panel_y, panel_w, panel_h);
 
-        let top_y = panel_y + panel_h - 68.0 * s;
+        // Tabs sit below the title and subtitle, which are anchored to the panel top.
+        let top_y = panel_y + panel_h - 128.0 * s;
         let pad = 20.0 * s;
         let tab_gap = 8.0 * s;
         let tab_h = 44.0 * s;
@@ -4395,12 +4504,15 @@ impl GuideScreen {
 
         let btn_back = UiRect::new(panel_x + panel_w - back_w - pad, top_y, back_w, tab_h);
 
+        // Fit as many rows as the space allows, then share that space evenly between them.
         let row_top = top_y - 22.0 * s;
-        let row_h = 86.0 * s;
-        let row_gap = 10.0 * s;
+        let row_gap = 8.0 * s;
         let nav_top = panel_y + 72.0 * s;
+        let span = (row_top - nav_top).max(0.0);
         let rows_per_page =
-            (((row_top - nav_top + row_gap) / (row_h + row_gap)).floor() as usize).clamp(1, 5);
+            (((span + row_gap) / (64.0 * s + row_gap)).floor() as usize).clamp(1, 5);
+        let row_h = ((span - row_gap * (rows_per_page - 1) as f32) / rows_per_page as f32)
+            .clamp(64.0 * s, 86.0 * s);
 
         let btn_prev = UiRect::new(panel_x + 24.0 * s, panel_y + 14.0 * s, 118.0 * s, 42.0 * s);
         let btn_next = UiRect::new(
@@ -4449,7 +4561,7 @@ impl GuideScreen {
             FontId::Head,
             pt_px(28.0, s, 18.0),
             l.cx,
-            h - 42.0 * s,
+            l.panel.y + l.panel.h - 30.0 * s,
             AlignX::Center,
             AlignY::Center,
             TEXT,
@@ -4469,7 +4581,7 @@ impl GuideScreen {
             FontId::Regular,
             pt_px(12.0, s, 9.5),
             l.cx,
-            h - 74.0 * s,
+            l.panel.y + l.panel.h - 62.0 * s,
             AlignX::Center,
             AlignY::Center,
             MUTED,
@@ -4881,10 +4993,10 @@ impl PauseScreen {
         let safe = ui_safe_rect(view_w, view_h);
         let s = ui_scale(view_w, view_h).min(safe.h / 280.0);
         let cx = safe.x + safe.w * 0.5;
-        let cy = safe.y + safe.h * 0.48;
-        let bw = (220.0 * s).min(safe.w * 0.72);
+        let cy = safe.y + safe.h * 0.5;
+        let bw = (226.0 * s).min(safe.w * 0.72);
         let bh = 46.0 * s;
-        let r_res = UiRect::new(cx - bw * 0.5, cy + 12.0 * s, bw, bh);
+        let r_res = UiRect::new(cx - bw * 0.5, cy + 6.0 * s, bw, bh);
         let r_quit = UiRect::new(cx - bw * 0.5, cy - 48.0 * s, bw, bh);
         (r_res, r_quit, s)
     }
@@ -4901,23 +5013,31 @@ impl PauseScreen {
         let (r_res, r_quit, s) = Self::rects(view_w, view_h);
         let w = view_w as f32;
         let h = view_h as f32;
-        ui_alpha.panel(0.0, 0.0, w, h, 0.0, linear_rgba([4, 8, 16], 188, 1.0));
+        let cx = w * 0.5;
+        ui_alpha.panel(0.0, 0.0, w, h, 0.0, linear_rgba([4, 8, 16], 170, 1.0));
 
-        let panel_w = (340.0 * s).min(w - 20.0 * s);
-        let panel_h = 220.0 * s;
-        let p = UiRect::new(
-            r_res.x + r_res.w * 0.5 - panel_w * 0.5,
-            r_quit.y - 26.0 * s,
-            panel_w,
-            panel_h,
+        // Translucent panel framing the title, the two choices and the key hints.
+        let panel_w = (410.0 * s).min(w - 20.0 * s);
+        let panel_top = r_res.y + r_res.h + 76.0 * s;
+        let panel_bottom = r_quit.y - 74.0 * s;
+        let p = UiRect::new(cx - panel_w * 0.5, panel_bottom, panel_w, panel_top - panel_bottom);
+        draw_panel(ui_alpha, p, 14.0 * s, 1.6 * s, [10, 20, 34], 205, ACCENT, 110, 8.0 * s);
+        ui_add.line(
+            p.x + 18.0 * s,
+            p.y + p.h - 1.0,
+            p.x + p.w - 18.0 * s,
+            p.y + p.h - 1.0,
+            1.6,
+            linear_rgba(ACCENT, 120, 1.3),
         );
-        draw_panel(ui_alpha, p, 12.0 * s, 1.8, PANEL, 230, ACCENT, 95, 8.0 * s);
 
+        // Title row: icon, PAUSED, and a thin rule underneath.
+        let title_y = p.y + p.h - 40.0 * s;
         draw_icon(
             IconId::HudPause,
-            w * 0.5 - 78.0 * s,
-            r_res.y + r_res.h + 44.0 * s,
-            11.5 * s,
+            cx - 86.0 * s,
+            title_y,
+            10.0 * s,
             ACCENT,
             1.0,
             0.0,
@@ -4928,14 +5048,22 @@ impl PauseScreen {
         ui_text.draw_hdr(
             "PAUSED",
             FontId::Head,
-            pt_px(28.0, s, 18.0),
-            w * 0.5 + 10.0 * s,
-            r_res.y + r_res.h + 44.0 * s,
+            pt_px(26.0, s, 18.0),
+            cx + 8.0 * s,
+            title_y,
             AlignX::Center,
             AlignY::Center,
             TEXT,
             1.05,
             true,
+        );
+        ui_add.line(
+            cx - 120.0 * s,
+            title_y - 24.0 * s,
+            cx + 120.0 * s,
+            title_y - 24.0 * s,
+            1.0,
+            linear_rgba(ACCENT, 90, 1.0),
         );
 
         let bpx = pt_px(15.5, s, 11.0);
@@ -4966,18 +5094,49 @@ impl PauseScreen {
             ui_add,
         );
 
-        ui_text.draw(
-            "ESC resume  |  UP/DOWN + ENTER choose",
-            FontId::Regular,
-            pt_px(10.5, s, 8.5),
-            w * 0.5,
-            r_quit.y - 16.0 * s,
-            AlignX::Center,
-            AlignY::Center,
-            MUTED,
-            210,
-            false,
-        );
+        // Key hints as keycaps with their action, centred on one row.
+        let hint_px = pt_px(10.5, s, 9.0);
+        let hints = [("ESC", "Back"), ("UP DOWN", "Move"), ("ENTER", "Select")];
+        let cap_h = 18.0 * s;
+        let row_y = p.y + 30.0 * s;
+        let items: Vec<(f32, f32, &str, &str)> = hints
+            .iter()
+            .map(|(key, label)| {
+                let key_w = estimate_text_w(key, hint_px, true) + 12.0 * s;
+                let label_w = estimate_text_w(label, hint_px, false);
+                (key_w, label_w, *key, *label)
+            })
+            .collect();
+        let gap = 16.0 * s;
+        let total: f32 = items.iter().map(|(kw, lw, _, _)| kw + 6.0 * s + lw).sum::<f32>()
+            + gap * (items.len() as f32 - 1.0);
+        let mut x = cx - total * 0.5;
+        for (key_w, label_w, key, label) in items {
+            ui_alpha.panel(x, row_y - cap_h * 0.5, key_w, cap_h, 4.0 * s, linear_rgba([36, 58, 86], 235, 1.0));
+            ui_alpha.panel_outline(
+                x,
+                row_y - cap_h * 0.5,
+                key_w,
+                cap_h,
+                4.0 * s,
+                1.0,
+                linear_rgba(ACCENT, 150, 1.0),
+            );
+            ui_text.draw(key, FontId::Bold, hint_px, x + key_w * 0.5, row_y, AlignX::Center, AlignY::Center, TEXT, 245, false);
+            ui_text.draw(
+                label,
+                FontId::Regular,
+                hint_px,
+                x + key_w + 6.0 * s,
+                row_y,
+                AlignX::Left,
+                AlignY::Center,
+                MUTED,
+                235,
+                false,
+            );
+            x += key_w + 6.0 * s + label_w + gap;
+        }
     }
 }
 
@@ -5009,6 +5168,13 @@ pub struct GameOverScreen {
     pub achievements: Vec<String>,
     /// Lines for the closest locked achievements, e.g. "Duke of Dash: 80 / 100".
     pub near: Vec<String>,
+    /// Stardust earned by this run and the new balance.
+    pub stardust_gain: i32,
+    pub stardust_total: i32,
+    /// Mutations owned at the end of the run as (key, level).
+    pub build: Vec<(String, u8)>,
+    pub perfect_dodges: u32,
+    pub bosses_defeated: i32,
 
     reveal_t: f32,
     reveal_total: f32,
@@ -5044,6 +5210,11 @@ impl GameOverScreen {
             achievements: Vec::new(),
             save_notice: None,
             near: Vec::new(),
+            stardust_gain: 0,
+            stardust_total: 0,
+            build: Vec::new(),
+            perfect_dodges: 0,
+            bosses_defeated: 0,
             reveal_t: 0.0,
             reveal_total: GAME_OVER_REVEAL_S.max(0.5),
             key_guard_released: false,
@@ -5215,7 +5386,7 @@ impl GameOverScreen {
         let safe = ui_safe_rect(view_w, view_h);
         let s = ui_scale(view_w, view_h).min(safe.h / 460.0);
         let cx = safe.x + safe.w * 0.5;
-        let cy = safe.y + safe.h * 0.5 - 125.0 * s;
+        let cy = safe.y + safe.h * 0.5 - 245.0 * s;
         let bw = (180.0 * s).min(safe.w * 0.42);
         let bh = 46.0 * s;
         let gap = 20.0 * s;
@@ -5250,14 +5421,14 @@ impl GameOverScreen {
             linear_rgba([6, 8, 16], (216.0 * ov_a) as u8, 1.0),
         );
 
-        // 1. Title
+        // Title sits above the run report panel.
         let a_title = self.stage(0.08, 0.35);
         ui_text.draw_hdr(
             "GAME OVER",
             FontId::Head,
             pt_px(42.0, s, 26.0),
             cx,
-            cy + 150.0 * s - (1.0 - a_title) * rise,
+            cy + 236.0 * s - (1.0 - a_title) * rise,
             AlignX::Center,
             AlignY::Center,
             [255, 110, 125],
@@ -5265,82 +5436,133 @@ impl GameOverScreen {
             true,
         );
 
-        // 2. Wave reached + Score countup
-        let a_score = self.stage(0.18, 0.50);
-        let count_t = self.stage(0.22, 0.72);
-        let shown_score = ((self.score as f32) * count_t).round() as i32;
+        // Report rows. Empty rows are left out, and the panel height follows the rows kept.
+        let pad_x = 26.0 * s;
+        let header_h = 128.0 * s;
+        let tile_block_h = 72.0 * s;
+        let row_h = 22.0 * s;
+        let daily_row = if !self.daily_summary.is_empty() {
+            Some((self.daily_summary.as_str(), self.daily_is_best))
+        } else if !self.mutator_summary.is_empty() {
+            Some((self.mutator_summary.as_str(), false))
+        } else {
+            None
+        };
+        let dust_row = self.stardust_gain > 0 || self.stardust_total > 0;
+        let new_high_row = self.is_new_high;
+        let near_lines: Vec<String> = self.near.iter().take(2).cloned().collect();
+        let mut rows_h = header_h + tile_block_h;
+        if !self.build.is_empty() {
+            rows_h += 32.0 * s;
+        }
+        if daily_row.is_some() {
+            rows_h += row_h;
+        }
+        if new_high_row {
+            rows_h += row_h;
+        }
+        if dust_row {
+            rows_h += row_h + 6.0 * s;
+        }
+        if !self.achievements.is_empty() {
+            rows_h += row_h;
+        }
+        if self.save_notice.is_some() {
+            rows_h += row_h;
+        }
+        if self.final_hit.is_some() {
+            // The hit line and the tip line.
+            rows_h += row_h * 2.0;
+        }
+        rows_h += near_lines.len() as f32 * 18.0 * s;
+        let panel_h = rows_h + 30.0 * s;
+        let pw = (620.0 * s).min(w - 40.0 * s);
+        let a_panel = self.stage(0.20, 0.45);
+        let ptop = cy + 196.0 * s - (1.0 - a_panel) * rise;
+        let panel = UiRect::new(cx - pw * 0.5, ptop - panel_h, pw, panel_h);
+        draw_panel(ui_alpha, panel, 16.0 * s, 1.6 * s, PANEL, (225.0 * a_panel) as u8, ACCENT, (120.0 * a_panel) as u8, 8.0 * s);
+        let a_rows = self.stage(0.40, 0.80);
+        let alpha_rows = (255.0 * a_rows) as u8;
+
+        // Header: RUN REPORT label, grade badge, score and rank.
+        let label_y = ptop - 16.0 * s;
         ui_text.draw(
-            if let Some((source, damage)) = self.final_hit {
-                format!(
-                    "Wave {}   ·   {}   ·   {} hull damage",
-                    self.wave, source, damage
-                )
-            } else {
-                format!("Wave {} Reached", self.wave)
-            },
+            "RUN REPORT",
             FontId::Bold,
-            pt_px(17.0, s, 12.0),
+            pt_px(11.5, s, 10.5),
             cx,
-            cy + 102.0 * s - (1.0 - a_score) * rise,
+            label_y,
             AlignX::Center,
             AlignY::Center,
-            TEXT,
-            (245.0 * a_score) as u8,
+            ACCENT,
+            (240.0 * a_panel) as u8,
             true,
         );
+        ui_add.line(
+            panel.x + pad_x,
+            ptop - 28.0 * s,
+            panel.x + panel.w - pad_x,
+            ptop - 28.0 * s,
+            1.0,
+            linear_rgba(ACCENT, (110.0 * a_panel) as u8, 1.0),
+        );
+
+        // The grade stamps in: it starts large and faint, then settles at its final size.
+        let a_grade = self.stage(0.30, 0.52);
+        if a_grade > 0.0 {
+            let grade = run_grade(
+                self.wave,
+                self.bosses_defeated,
+                self.best_combo,
+                self.perfect_dodges,
+            );
+            let grade_rgb = match grade {
+                'S' => GOLD,
+                'A' => [120, 235, 150],
+                'B' => [120, 215, 255],
+                'C' => [195, 160, 255],
+                _ => [255, 140, 105],
+            };
+            let k = 1.0 - a_grade;
+            let stamp = if reduce_motion { 1.0 } else { 1.0 + 0.9 * k * k };
+            let gx = panel.x + pad_x + 46.0 * s;
+            let gy = ptop - 28.0 * s - 10.0 * s - 46.0 * s;
+            let gr = 46.0 * s * stamp;
+            ui_alpha.circle(gx, gy, gr, linear_rgba(grade_rgb, (255.0 * a_grade) as u8, 1.0));
+            ui_alpha.ring(gx, gy, gr, gr, 2.5 * s, linear_rgba(GOLD, (255.0 * a_grade) as u8, 1.0));
+            ui_add.glow(gx, gy, gr * 1.5, 2.0, linear_rgba(grade_rgb, (90.0 * a_grade) as u8, 1.2));
+            ui_text.draw(
+                grade.to_string(),
+                FontId::Head,
+                pt_px(40.0 * stamp, s, 30.0),
+                gx,
+                gy,
+                AlignX::Center,
+                AlignY::Center,
+                [18, 20, 30],
+                (255.0 * a_grade) as u8,
+                false,
+            );
+        }
+
+        let text_x = panel.x + pad_x + 104.0 * s;
+        let text_w = panel.x + panel.w - pad_x - text_x;
+        let inner_w = panel.w - 2.0 * pad_x;
+        let shown_score = ((self.score as f32) * self.stage(0.22, 0.72)).round() as i32;
+        let a_score = self.stage(0.18, 0.50);
+        let score_y = ptop - 56.0 * s;
         ui_text.draw_hdr(
             format!("Score: {}", format_score_commas(shown_score)),
             FontId::Head,
             pt_px(26.0, s, 17.0),
-            cx,
-            cy + 66.0 * s - (1.0 - a_score) * rise,
-            AlignX::Center,
+            text_x,
+            score_y,
+            AlignX::Left,
             AlignY::Center,
             GOLD,
             1.05 * a_score,
             true,
         );
-
-        // 3. New High badge + Crown icon
-        if self.is_new_high {
-            let a_nh = self.stage(0.45, 0.75);
-            let wob = if reduce_motion {
-                0.0
-            } else {
-                4.0 * s * (self.reveal_t * 6.0).sin()
-            };
-            let crown_y = cy + 30.0 * s + wob - (1.0 - a_nh) * rise;
-            draw_icon(
-                IconId::HudNewHigh,
-                cx - 94.0 * s,
-                crown_y,
-                10.5 * s,
-                [255, 224, 100],
-                a_nh,
-                self.reveal_t,
-                reduce_motion,
-                ui_alpha,
-                ui_add,
-            );
-            ui_text.draw_hdr(
-                "NEW HIGH SCORE!",
-                FontId::Head,
-                pt_px(15.5, s, 11.5),
-                cx + 8.0 * s,
-                crown_y,
-                AlignX::Center,
-                AlignY::Center,
-                [255, 224, 100],
-                1.1 * a_nh,
-                true,
-            );
-        }
-
-        // 4. Stats row
-        let a_stats = self.stage(0.38, 0.75);
-        let total_sec = self.survived_s.max(0.0) as u32;
-        let mins = total_sec / 60;
-        let secs = total_sec % 60;
         let rank_txt = if self.rank == 0 {
             "Off board".to_string()
         } else if self.rank == 1 {
@@ -5353,29 +5575,194 @@ impl GameOverScreen {
             let pts = self.points_to_next.unwrap_or(1).max(1);
             format!("#{} ({} to next)", self.rank, format_score_commas(pts))
         };
-        let stats_line = format!(
-            "SURVIVED {mins}:{secs:02}   ·   KILLS {}   ·   BEST COMBO {:.1}x   ·   RANK {rank_txt}",
-            format_score_commas(self.kills),
-            self.best_combo
-        );
         ui_text.draw(
-            stats_line,
+            format!("RANK {rank_txt}"),
             FontId::Bold,
-            pt_px(12.5, s, 9.5),
-            cx,
-            cy - 10.0 * s - (1.0 - a_stats) * rise,
-            AlignX::Center,
+            pt_px(12.0, s, 10.0),
+            text_x,
+            ptop - 80.0 * s,
+            AlignX::Left,
             AlignY::Center,
             if self.rank == 1 && self.is_new_high {
                 GOLD
             } else {
-                [205, 222, 245]
+                MUTED
             },
-            (245.0 * a_stats) as u8,
+            (235.0 * a_score) as u8,
+            true,
+        );
+        let wave_line = format!("Wave {} reached", self.wave);
+        ui_text.draw(
+            fit_line_to_width(&wave_line, pt_px(12.5, s, 10.0), text_w, true),
+            FontId::Bold,
+            pt_px(12.5, s, 10.0),
+            text_x,
+            ptop - 102.0 * s,
+            AlignX::Left,
+            AlignY::Center,
+            TEXT,
+            (245.0 * a_score) as u8,
             true,
         );
 
-        if let Some((source, _)) = self.final_hit {
+        // Stat tiles: five readable tiles (labels at least 11 px).
+        let mut cursor = ptop - header_h - 6.0 * s;
+        let a_stats = self.stage(0.38, 0.75);
+        let total_sec = self.survived_s.max(0.0) as u32;
+        let tiles: [(&str, String); 5] = [
+            ("TIME", format!("{}:{:02}", total_sec / 60, total_sec % 60)),
+            ("KILLS", format_score_commas(self.kills)),
+            ("BOSSES", self.bosses_defeated.to_string()),
+            ("COMBO", format!("{:.1}x", self.best_combo)),
+            ("DODGES", self.perfect_dodges.to_string()),
+        ];
+        let tile_gap = 8.0 * s;
+        let tile_h = 52.0 * s;
+        let tile_w = (panel.w - 2.0 * pad_x - tile_gap * 4.0) / 5.0;
+        let mut tx = panel.x + pad_x;
+        let ty = cursor - tile_h;
+        for (label, value) in tiles.iter() {
+            draw_panel(
+                ui_alpha,
+                UiRect::new(tx, ty, tile_w, tile_h),
+                8.0 * s,
+                1.4 * s,
+                BACKGROUND,
+                (200.0 * a_stats) as u8,
+                ACCENT,
+                (120.0 * a_stats) as u8,
+                0.0,
+            );
+            let lx = tx + tile_w * 0.5;
+            ui_text.draw(
+                *label,
+                FontId::Bold,
+                pt_px(8.5, s, 8.5),
+                lx,
+                ty + tile_h * 0.76,
+                AlignX::Center,
+                AlignY::Center,
+                MUTED,
+                (235.0 * a_stats) as u8,
+                true,
+            );
+            ui_text.draw_hdr(
+                value.clone(),
+                FontId::Head,
+                pt_px(16.0, s, 12.0),
+                lx,
+                ty + tile_h * 0.36,
+                AlignX::Center,
+                AlignY::Center,
+                TEXT,
+                1.0 * a_stats,
+                true,
+            );
+            tx += tile_w + tile_gap;
+        }
+        cursor = ty - 14.0 * s;
+
+        // Build chips: the mutations this run ended with.
+        if !self.build.is_empty() {
+            let a_build = self.stage(0.44, 0.78);
+            let chip_px = pt_px(10.5, s, 9.0);
+            let chip_h = 20.0 * s;
+            let gap = 6.0 * s;
+            let max_w = panel.w - 2.0 * pad_x;
+            let mut chips: Vec<(String, [u8; 3], f32)> = Vec::new();
+            let mut total = 0.0;
+            let mut hidden = 0usize;
+            for (key, level) in &self.build {
+                let (title, accent) = match mutation_def(key) {
+                    Some(def) => (def.title.to_string(), def.accent),
+                    None => (key.clone(), MUTED),
+                };
+                let label = if *level > 1 {
+                    format!("{title} x{level}")
+                } else {
+                    title
+                };
+                let cw = estimate_text_w(&label, chip_px, true) + 16.0 * s;
+                let step = if chips.is_empty() { cw } else { cw + gap };
+                if total + step > max_w {
+                    hidden += 1;
+                    continue;
+                }
+                total += step;
+                chips.push((label, accent, cw));
+            }
+            if hidden > 0 {
+                let label = format!("+{hidden} more");
+                let cw = estimate_text_w(&label, chip_px, true) + 16.0 * s;
+                total += if chips.is_empty() { cw } else { cw + gap };
+                chips.push((label, MUTED, cw));
+            }
+            let chip_y = cursor - 6.0 * s - chip_h;
+            let mut x = cx - total * 0.5;
+            for (label, accent, cw) in &chips {
+                draw_chip(
+                    ui_alpha,
+                    ui_text,
+                    UiRect::new(x, chip_y, *cw, chip_h),
+                    label,
+                    true,
+                    false,
+                    *accent,
+                    chip_px,
+                    s,
+                    a_build,
+                );
+                x += cw + gap;
+            }
+            cursor = chip_y - 12.0 * s;
+        }
+
+        // Row helper: one centred line at `cursor`, then the cursor moves down.
+        let mut row = |cursor: &mut f32, text: &str, px: f32, font: FontId, rgb: [u8; 3], alpha: u8| {
+            ui_text.draw(
+                fit_line_to_width(text, px, inner_w, font == FontId::Bold),
+                font,
+                px,
+                cx,
+                *cursor - row_h * 0.5,
+                AlignX::Center,
+                AlignY::Center,
+                rgb,
+                alpha,
+                true,
+            );
+            *cursor -= row_h;
+        };
+
+        if new_high_row {
+            let crown_y = cursor - row_h * 0.5;
+            draw_icon(
+                IconId::HudNewHigh,
+                cx - 104.0 * s,
+                crown_y,
+                9.0 * s,
+                [255, 224, 100],
+                a_rows,
+                self.reveal_t,
+                reduce_motion,
+                ui_alpha,
+                ui_add,
+            );
+            row(&mut cursor, "NEW HIGH SCORE!", pt_px(14.0, s, 11.0), FontId::Head, [255, 224, 100], alpha_rows);
+        }
+        if let Some((text, best)) = daily_row {
+            let rgb = if best { GOLD } else { MUTED };
+            row(&mut cursor, text, pt_px(11.5, s, 9.5), FontId::Bold, rgb, alpha_rows);
+        }
+        if let Some((source, damage)) = self.final_hit {
+            row(
+                &mut cursor,
+                &format!("Hit by {source} for {damage} hull damage"),
+                pt_px(11.5, s, 9.5),
+                FontId::Bold,
+                TEXT,
+                alpha_rows,
+            );
             let tip = match source {
                 "tank death blast" | "volatile elite blast" => {
                     "Back away before the final shot to avoid the blast."
@@ -5383,110 +5770,59 @@ impl GameOverScreen {
                 "boss contact" | "enemy contact" | "boost ram contact" => {
                     "Dash across the attack path before the ships collide."
                 }
+                "enemy bomb" => "Leave the rings sideways; a carpet walks along your path.",
                 "enemy laser" | "thunder line" | "phalanx spear" => {
                     "Cross the warning line as soon as the aim locks."
                 }
-                "abyss cage" => "Fire through the cage or break it with a charged Ultra.",
+                "ground shockwave" => "Dash through a shockwave ring as it reaches you.",
+                "acid pool" => "Acid circles warn before they arm. Turn away from them.",
+                "fire trail" => "Cross a charger's lane early and stay off its burning road.",
                 "eclipse totality" => "Steer against the pull and stay in the bright wedge.",
                 "enemy projectile" => "Strafe across incoming fire. Dash through tight volleys.",
                 _ => "Leave the marked area before impact. Save a dash for the exit.",
             };
-            ui_text.draw(
-                tip,
-                FontId::Bold,
-                pt_px(12.0, s, 9.0),
-                cx,
-                cy - 34.0 * s - (1.0 - a_stats) * rise,
-                AlignX::Center,
-                AlignY::Center,
-                ACCENT,
-                (245.0 * a_stats) as u8,
-                true,
-            );
+            row(&mut cursor, tip, pt_px(11.5, s, 9.5), FontId::Bold, ACCENT, alpha_rows);
         }
-
-        // 5. Daily & Mutators
-        let a_meta = self.stage(0.50, 0.85);
-        if !self.daily_summary.is_empty() {
-            ui_text.draw(
-                &self.daily_summary,
-                FontId::Bold,
-                pt_px(11.5, s, 9.5),
-                cx,
-                cy - 52.0 * s - (1.0 - a_meta) * rise,
-                AlignX::Center,
-                AlignY::Center,
-                if self.daily_is_best { GOLD } else { MUTED },
-                (235.0 * a_meta) as u8,
-                true,
-            );
-        }
-        if self.daily_summary.is_empty() {
-            ui_text.draw(
-                &self.mutator_summary,
-                FontId::Regular,
-                pt_px(11.0, s, 9.0),
-                cx,
-                cy - 55.0 * s - (1.0 - a_meta) * rise,
-                AlignX::Center,
-                AlignY::Center,
-                MUTED,
-                (220.0 * a_meta) as u8,
-                true,
-            );
-        }
-
-        // 5b. Achievements: unlocked by this run, then the closest locked ones
-        let a_ach = self.stage(0.56, 0.90);
-        let ach_dy = (1.0 - a_ach) * rise;
-        let text_max_w = (w - 40.0 * s).max(200.0);
         if !self.achievements.is_empty() {
-            let ach_px = pt_px(12.0, s, 9.5);
-            let line = fit_names_line("UNLOCKED: ", &self.achievements, ach_px, text_max_w);
-            ui_text.draw(
-                line,
-                FontId::Bold,
-                ach_px,
-                cx,
-                cy - 150.0 * s - ach_dy,
-                AlignX::Center,
-                AlignY::Center,
-                GOLD,
-                (245.0 * a_ach) as u8,
-                true,
-            );
+            let line = fit_names_line("UNLOCKED: ", &self.achievements, pt_px(11.5, s, 9.5), inner_w);
+            row(&mut cursor, &line, pt_px(11.5, s, 9.5), FontId::Bold, GOLD, alpha_rows);
         }
         if let Some(notice) = self.save_notice {
-            ui_text.draw(
-                notice,
-                FontId::Bold,
-                pt_px(12.0, s, 9.5),
-                cx,
-                cy - 176.0 * s - ach_dy,
-                AlignX::Center,
-                AlignY::Center,
-                [255, 180, 120],
-                (250.0 * a_ach) as u8,
-                true,
-            );
+            row(&mut cursor, notice, pt_px(11.5, s, 9.5), FontId::Bold, [255, 180, 120], alpha_rows);
         }
-        for (i, line) in self.near.iter().take(2).enumerate() {
+
+        // Stardust row: what this run earned and what is left to spend.
+        if dust_row {
+            let a_dust = self.stage(0.40, 0.80);
+            let shown_dust = (self.stardust_gain as f32 * self.stage(0.40, 0.80)).round() as i32;
+            let dust_txt = format!(
+                "+{} Stardust  ·  total {}  ·  spend it in the Hangar",
+                format_score_commas(shown_dust),
+                format_score_commas(self.stardust_total)
+            );
+            row(&mut cursor, &dust_txt, pt_px(12.5, s, 10.0), FontId::Bold, GOLD, (255.0 * a_dust) as u8);
+            cursor -= 6.0 * s;
+        }
+
+        for line in &near_lines {
             let near_px = pt_px(11.0, s, 9.0);
+            let text = format!("Almost there: {line}");
             ui_text.draw(
-                fit_line_to_width(&format!("Almost there: {line}"), near_px, text_max_w, true),
+                fit_line_to_width(&text, near_px, inner_w, true),
                 FontId::Regular,
                 near_px,
                 cx,
-                cy - (176.0 + 20.0 * i as f32) * s - ach_dy,
+                cursor - 9.0 * s,
                 AlignX::Center,
                 AlignY::Center,
                 MUTED,
-                (220.0 * a_ach) as u8,
+                alpha_rows,
                 true,
             );
+            cursor -= 18.0 * s;
         }
 
-        // 6. Action Buttons
+        // Action buttons
         let a_btn = self.stage(0.62, 1.0);
         let btn_dy = if reduce_motion {
             0.0
@@ -5522,8 +5858,22 @@ impl GameOverScreen {
             ui_alpha,
             ui_add,
         );
+    }
+}
 
-        let _ = TAU;
+/// Letter grade for a finished run. Up to 110 points: waves (40), bosses (40), combo (20) and
+/// perfect dodges (10). Pure so the report and its tests agree.
+pub fn run_grade(wave: i32, bosses: i32, best_combo: f32, perfect_dodges: u32) -> char {
+    let wave_pts = wave.clamp(1, 20) as f32 * 2.0;
+    let boss_pts = bosses.clamp(0, 4) as f32 * 10.0;
+    let combo_pts = (best_combo - 1.0).clamp(0.0, 4.0) * 5.0;
+    let dodge_pts = perfect_dodges.min(10) as f32;
+    match wave_pts + boss_pts + combo_pts + dodge_pts {
+        t if t >= 90.0 => 'S',
+        t if t >= 70.0 => 'A',
+        t if t >= 50.0 => 'B',
+        t if t >= 30.0 => 'C',
+        _ => 'D',
     }
 }
 
@@ -5717,6 +6067,7 @@ mod guide_tests {
         let egg = entries.iter().find(|entry| entry.key == "egg_sac").unwrap();
         assert!(egg.what.contains("up to three"));
         assert!(egg.what.contains("spawn cap"));
+        assert!(egg.what.contains("acid pool"));
 
         let nexus = entries
             .iter()

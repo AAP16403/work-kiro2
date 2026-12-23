@@ -108,6 +108,9 @@ fn cage_warning_geometry_matches_emitted_lightning_and_fan_in_every_phase() {
             .find(|enemy| enemy.is_boss())
             .unwrap();
         boss.hp = (boss.max_hp as f32 * [1.0, 0.55, 0.25][phase]) as i32;
+        // Hold the signature back: this test is about the regular cage attack.
+        boss.ai.phase = phase as i32;
+        boss.ai.signature_cd = 26.0;
         for _ in 0..240 {
             step(&mut state, &SimInput::default(), DT);
             if self::boss(&state).ai.sub_state == EnemySubState::ThunderCageWindup {

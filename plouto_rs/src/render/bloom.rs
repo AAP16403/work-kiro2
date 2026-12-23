@@ -1,6 +1,8 @@
+use std::cell::Cell;
+
 use bytemuck::{Pod, Zeroable};
 
-pub const BLOOM_MIPS: usize = 4;
+pub const BLOOM_MIPS: usize = 6;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -22,7 +24,10 @@ pub struct PostFxUniform {
     pub threshold: f32,
     pub bloom_intensity: f32,
     pub is_srgb_output: f32,
-    pub _pad: f32,
+    /// Perfect-dodge Focus strength, 0..1.
+    pub focus: f32,
+    /// Screen-space shockwaves: center uv, radius in px, strength 0..1 (0 = off).
+    pub shocks: [[f32; 4]; 4],
 }
 
 impl Default for PostFxUniform {
@@ -45,7 +50,8 @@ impl Default for PostFxUniform {
             threshold: 0.72,
             bloom_intensity: 0.62,
             is_srgb_output: 1.0,
-            _pad: 0.0,
+            focus: 0.0,
+            shocks: [[0.0; 4]; 4],
         }
     }
 }
@@ -55,7 +61,10 @@ struct MipLevel {
     view: wgpu::TextureView,
     width: u32,
     height: u32,
-    uniform_buf: wgpu::Buffer,
+    down_uniform_buf: wgpu::Buffer,
+    up_uniform_buf: wgpu::Buffer,
+    down_bg: wgpu::BindGroup,
+    up_bg: wgpu::BindGroup,
 }
 
 pub struct BloomPostProcess {
@@ -69,7 +78,11 @@ pub struct BloomPostProcess {
     down_pipeline: wgpu::RenderPipeline,
     up_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
+    bright_uniform_buf: wgpu::Buffer,
+    bright_bg: wgpu::BindGroup,
     composite_uniform_buf: wgpu::Buffer,
+    composite_bg: wgpu::BindGroup,
+    static_uniforms_dirty: Cell<bool>,
     width: u32,
     height: u32,
     is_srgb_output: bool,
@@ -195,6 +208,12 @@ impl BloomPostProcess {
         let up_pipeline = make_pipe("postfx_up", "fs_upsample", hdr_format, additive);
         let composite_pipeline = make_pipe("postfx_comp", "fs_composite", ui_format, None);
 
+        let bright_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("postfx_bright_uniform"),
+            size: std::mem::size_of::<PostFxUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let composite_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("postfx_comp_uniform"),
             size: std::mem::size_of::<PostFxUniform>() as u64,
@@ -202,7 +221,16 @@ impl BloomPostProcess {
             mapped_at_creation: false,
         });
 
-        let (hdr_texture, hdr_view, mips) = Self::alloc_targets(device, hdr_format, width, height);
+        let (hdr_texture, hdr_view, mips, bright_bg, composite_bg) = Self::alloc_targets(
+            device,
+            &bgl,
+            &sampler,
+            &bright_uniform_buf,
+            &composite_uniform_buf,
+            hdr_format,
+            width,
+            height,
+        );
 
         Self {
             hdr_format,
@@ -215,7 +243,11 @@ impl BloomPostProcess {
             down_pipeline,
             up_pipeline,
             composite_pipeline,
+            bright_uniform_buf,
+            bright_bg,
             composite_uniform_buf,
+            composite_bg,
+            static_uniforms_dirty: Cell::new(true),
             width,
             height,
             is_srgb_output,
@@ -230,18 +262,41 @@ impl BloomPostProcess {
         }
         self.width = w;
         self.height = h;
-        let (hdr_texture, hdr_view, mips) = Self::alloc_targets(device, self.hdr_format, w, h);
+        let (hdr_texture, hdr_view, mips, bright_bg, composite_bg) = Self::alloc_targets(
+            device,
+            &self.bgl,
+            &self.sampler,
+            &self.bright_uniform_buf,
+            &self.composite_uniform_buf,
+            self.hdr_format,
+            w,
+            h,
+        );
         self.hdr_texture = hdr_texture;
         self.hdr_view = hdr_view;
         self.mips = mips;
+        self.bright_bg = bright_bg;
+        self.composite_bg = composite_bg;
+        self.static_uniforms_dirty.set(true);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn alloc_targets(
         device: &wgpu::Device,
+        bgl: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        bright_uniform_buf: &wgpu::Buffer,
+        composite_uniform_buf: &wgpu::Buffer,
         format: wgpu::TextureFormat,
         width: u32,
         height: u32,
-    ) -> (wgpu::Texture, wgpu::TextureView, Vec<MipLevel>) {
+    ) -> (
+        wgpu::Texture,
+        wgpu::TextureView,
+        Vec<MipLevel>,
+        wgpu::BindGroup,
+        wgpu::BindGroup,
+    ) {
         let hdr_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hdr_scene"),
             size: wgpu::Extent3d {
@@ -258,7 +313,34 @@ impl BloomPostProcess {
         });
         let hdr_view = hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let mut mips = Vec::with_capacity(BLOOM_MIPS);
+        let make_bg = |src: &wgpu::TextureView,
+                       bloom: &wgpu::TextureView,
+                       ubuf: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(src),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(bloom),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: ubuf.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+
+        let mut views_sizes = Vec::with_capacity(BLOOM_MIPS);
         let mut mw = (width / 2).max(1);
         let mut mh = (height / 2).max(1);
         for i in 0..BLOOM_MIPS {
@@ -278,60 +360,55 @@ impl BloomPostProcess {
                 view_formats: &[],
             });
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(&format!("bloom_mip_uniform_{i}")),
-                size: std::mem::size_of::<PostFxUniform>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            mips.push(MipLevel {
-                _texture: tex,
-                view,
-                width: mw,
-                height: mh,
-                uniform_buf,
-            });
+            views_sizes.push((tex, view, mw, mh));
             mw = (mw / 2).max(1);
             mh = (mh / 2).max(1);
         }
 
-        (hdr_tex, hdr_view, mips)
-    }
+        let mut mips = Vec::with_capacity(BLOOM_MIPS);
+        for i in 0..BLOOM_MIPS {
+            let down_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(&format!("bloom_mip_down_uniform_{i}")),
+                size: std::mem::size_of::<PostFxUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let up_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(&format!("bloom_mip_up_uniform_{i}")),
+                size: std::mem::size_of::<PostFxUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let prev_view = if i == 0 {
+                &hdr_view
+            } else {
+                &views_sizes[i - 1].1
+            };
+            let self_view = &views_sizes[i].1;
+            let down_bg = make_bg(prev_view, prev_view, &down_uniform_buf);
+            let up_bg = make_bg(self_view, self_view, &up_uniform_buf);
+            mips.push(MipLevel {
+                _texture: views_sizes[i].0.clone(),
+                view: views_sizes[i].1.clone(),
+                width: views_sizes[i].2,
+                height: views_sizes[i].3,
+                down_uniform_buf,
+                up_uniform_buf,
+                down_bg,
+                up_bg,
+            });
+        }
 
-    fn make_bg(
-        &self,
-        device: &wgpu::Device,
-        src: &wgpu::TextureView,
-        bloom: &wgpu::TextureView,
-        ubuf: &wgpu::Buffer,
-    ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(src),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(bloom),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: ubuf.as_entire_binding(),
-                },
-            ],
-        })
+        let bright_bg = make_bg(&hdr_view, &hdr_view, bright_uniform_buf);
+        let bloom_view = mips.first().map(|m| &m.view).unwrap_or(&hdr_view);
+        let composite_bg = make_bg(&hdr_view, bloom_view, composite_uniform_buf);
+
+        (hdr_tex, hdr_view, mips, bright_bg, composite_bg)
     }
 
     pub fn execute(
         &self,
-        device: &wgpu::Device,
+        _device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         swapchain_view: &wgpu::TextureView,
@@ -341,17 +418,25 @@ impl BloomPostProcess {
         params.texel_size = [1.0 / (self.width as f32), 1.0 / (self.height as f32)];
         params.is_srgb_output = if self.is_srgb_output { 1.0 } else { 0.0 };
 
+        // Write static downsample/upsample texel-size uniforms once per allocation/resize.
+        if self.static_uniforms_dirty.get() {
+            for i in 1..self.mips.len() {
+                let prev = &self.mips[i - 1];
+                let curr = &self.mips[i];
+                let mut du = PostFxUniform::default();
+                du.texel_size = [1.0 / (prev.width as f32), 1.0 / (prev.height as f32)];
+                queue.write_buffer(&curr.down_uniform_buf, 0, bytemuck::bytes_of(&du));
+
+                let mut uu = PostFxUniform::default();
+                uu.texel_size = [1.0 / (curr.width as f32), 1.0 / (curr.height as f32)];
+                queue.write_buffer(&curr.up_uniform_buf, 0, bytemuck::bytes_of(&uu));
+            }
+            self.static_uniforms_dirty.set(false);
+        }
+
         // 1. Bright pass + downsample -> mip 0
         if params.fx_strength > 0.01 && !self.mips.is_empty() {
-            let mut u0 = params;
-            u0.texel_size = [1.0 / (self.width as f32), 1.0 / (self.height as f32)];
-            queue.write_buffer(&self.mips[0].uniform_buf, 0, bytemuck::bytes_of(&u0));
-            let bg0 = self.make_bg(
-                device,
-                &self.hdr_view,
-                &self.hdr_view,
-                &self.mips[0].uniform_buf,
-            );
+            queue.write_buffer(&self.bright_uniform_buf, 0, bytemuck::bytes_of(&params));
             {
                 let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("bloom_bright"),
@@ -368,18 +453,13 @@ impl BloomPostProcess {
                     timestamp_writes: None,
                 });
                 rp.set_pipeline(&self.bright_pipeline);
-                rp.set_bind_group(0, &bg0, &[]);
+                rp.set_bind_group(0, &self.bright_bg, &[]);
                 rp.draw(0..3, 0..1);
             }
 
             // 2. Progressive downsample chain
             for i in 1..self.mips.len() {
-                let prev = &self.mips[i - 1];
                 let curr = &self.mips[i];
-                let mut ui = params;
-                ui.texel_size = [1.0 / (prev.width as f32), 1.0 / (prev.height as f32)];
-                queue.write_buffer(&curr.uniform_buf, 0, bytemuck::bytes_of(&ui));
-                let bg = self.make_bg(device, &prev.view, &prev.view, &curr.uniform_buf);
                 let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("bloom_down"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -395,7 +475,7 @@ impl BloomPostProcess {
                     timestamp_writes: None,
                 });
                 rp.set_pipeline(&self.down_pipeline);
-                rp.set_bind_group(0, &bg, &[]);
+                rp.set_bind_group(0, &curr.down_bg, &[]);
                 rp.draw(0..3, 0..1);
             }
 
@@ -403,10 +483,6 @@ impl BloomPostProcess {
             for i in (1..self.mips.len()).rev() {
                 let src = &self.mips[i];
                 let dst = &self.mips[i - 1];
-                let mut ui = params;
-                ui.texel_size = [1.0 / (src.width as f32), 1.0 / (src.height as f32)];
-                queue.write_buffer(&src.uniform_buf, 0, bytemuck::bytes_of(&ui));
-                let bg = self.make_bg(device, &src.view, &src.view, &src.uniform_buf);
                 let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("bloom_up"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -422,20 +498,13 @@ impl BloomPostProcess {
                     timestamp_writes: None,
                 });
                 rp.set_pipeline(&self.up_pipeline);
-                rp.set_bind_group(0, &bg, &[]);
+                rp.set_bind_group(0, &src.up_bg, &[]);
                 rp.draw(0..3, 0..1);
             }
         }
 
         // 4. Composite onto swapchain
         queue.write_buffer(&self.composite_uniform_buf, 0, bytemuck::bytes_of(&params));
-        let bloom_view = self.mips.first().map(|m| &m.view).unwrap_or(&self.hdr_view);
-        let bg_comp = self.make_bg(
-            device,
-            &self.hdr_view,
-            bloom_view,
-            &self.composite_uniform_buf,
-        );
         let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("postfx_composite"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -451,7 +520,7 @@ impl BloomPostProcess {
             timestamp_writes: None,
         });
         rp.set_pipeline(&self.composite_pipeline);
-        rp.set_bind_group(0, &bg_comp, &[]);
+        rp.set_bind_group(0, &self.composite_bg, &[]);
         rp.draw(0..3, 0..1);
     }
 }

@@ -1,6 +1,7 @@
 //! Player pod model: mesh construction, pod orientation helpers and `draw_player_pod`.
 use crate::render::sdf::{linear_rgba_f, mix_rgb, SdfBatch};
-use crate::sim::config::ISO_SCALE_Y;
+use crate::render::vfx::CometStyle;
+use crate::sim::config::{ISO_SCALE_Y, SHIELD_MAX};
 use crate::sim::math::Vec2;
 use crate::sim::skins::Palette;
 
@@ -10,6 +11,59 @@ use super::project::*;
 
 pub(crate) struct PodMesh {
     pub(crate) mesh: Mesh,
+    /// Low-poly outline of the same ship for dash afterimages.
+    ghost: Mesh,
+}
+
+const NOZZLE_X: f32 = -21.0;
+const NOZZLE_Y: f32 = 7.2;
+const NOZZLE_Z: f32 = -2.6;
+const BEACON: V3 = V3::new(-21.0, 0.0, 23.0);
+
+/// Swept wings, chin prow and tail fin: what gives the ship a clear heading.
+fn add_airframe(mesh: &mut Mesh) {
+    for side in [-1.0_f32, 1.0] {
+        extruded_plate(
+            mesh,
+            &[
+                (6.0, side * 14.0),
+                (-9.0, side * 23.5),
+                (-19.0, side * 23.5),
+                (-13.0, side * 12.0),
+            ],
+            -4.0,
+            -0.8,
+            Material::ShellLight,
+            Material::Dark,
+        );
+        // Accent wingtip blade, canted up.
+        extruded_xz_plate(
+            mesh,
+            &[(-8.0, -2.0), (-17.0, 9.0), (-22.0, 9.0), (-19.0, -3.0)],
+            side * 22.4,
+            side * 24.4,
+            Material::Accent,
+            Material::Accent,
+            Material::Accent,
+        );
+    }
+    extruded_plate(
+        mesh,
+        &[(29.0, 0.0), (13.0, 9.5), (8.0, 0.0), (13.0, -9.5)],
+        -9.0,
+        -5.0,
+        Material::Accent,
+        Material::ShellLight,
+    );
+    extruded_xz_plate(
+        mesh,
+        &[(-7.0, 11.0), (-18.0, 23.0), (-24.0, 22.0), (-18.0, 6.0)],
+        -1.3,
+        1.3,
+        Material::Accent,
+        Material::Accent,
+        Material::ShellLight,
+    );
 }
 
 pub(crate) fn build_pod_mesh() -> PodMesh {
@@ -82,26 +136,22 @@ pub(crate) fn build_pod_mesh() -> PodMesh {
             Material::Bone,
         );
 
-        // Side thruster pods with glowing cyan ring & core (`player-classic-pod.png`).
-        let engine = V3::new(-1.8, side * 16.6, -1.4);
-        hull.ellipsoid(engine, V3::new(6.1, 4.5, 4.8), 14, 9, Material::ShellLight);
-        hull.torus(
-            engine + V3::new(0.0, side * 2.1, 0.0),
-            3.8,
-            0.9,
-            16,
-            7,
-            1,
-            Material::Glow,
-        );
-        hull.ellipsoid(
-            engine + V3::new(0.0, side * 2.3, 0.0),
-            V3::new(2.2, 1.4, 2.2),
+        // Twin thruster nozzles under the tail.
+        let back = V3::new(NOZZLE_X, side * NOZZLE_Y, NOZZLE_Z);
+        let mouth = back + V3::new(1.0, 0.0, 0.0);
+        tapered_rod(
+            &mut hull,
+            back + V3::new(10.0, 0.0, 0.0),
+            mouth,
+            3.6,
+            4.6,
             10,
-            7,
-            Material::Glow,
+            Material::Dark,
         );
+        hull.torus_x(mouth, 4.4, 0.9, Material::Accent);
+        hull.ellipsoid(back, V3::new(1.4, 3.0, 3.0), 8, 5, Material::Glow);
     }
+    add_airframe(&mut hull);
 
     // Three recessed vent slits on the lower chin plate.
     for side in [-1.0_f32, 0.0, 1.0] {
@@ -115,40 +165,7 @@ pub(crate) fn build_pod_mesh() -> PodMesh {
     }
     features.with_bias(0, -6.5);
 
-    // Top antenna stalk + glowing gold beacon orb + rear main thruster nozzle.
-    hull.cylinder_z(
-        V3::new(-2.5, 0.0, 0.0),
-        3.4,
-        13.5,
-        16.0,
-        10,
-        Material::ShellLight,
-    );
-    hull.cylinder_z(
-        V3::new(-2.5, 0.0, 0.0),
-        1.35,
-        15.0,
-        21.8,
-        8,
-        Material::Accent,
-    );
-    hull.ellipsoid(
-        V3::new(-2.5, 0.0, 23.2),
-        V3::new(2.7, 2.7, 2.7),
-        12,
-        8,
-        Material::Core,
-    );
-    let rear = V3::new(-16.2, 0.0, -0.8);
-    hull.ellipsoid(rear, V3::new(3.2, 4.6, 3.6), 12, 8, Material::ShellLight);
-    hull.torus_x(rear + V3::new(-1.2, 0.0, 0.0), 3.4, 0.95, Material::Accent);
-    hull.ellipsoid(
-        rear + V3::new(-1.8, 0.0, 0.0),
-        V3::new(1.5, 2.2, 2.0),
-        10,
-        7,
-        Material::Glow,
-    );
+    hull.ellipsoid(BEACON, V3::new(2.4, 2.4, 2.4), 10, 6, Material::Core);
 
     let mut mesh = Mesh::default();
     mesh.faces
@@ -156,7 +173,96 @@ pub(crate) fn build_pod_mesh() -> PodMesh {
     mesh.faces.extend(hull.faces);
     mesh.faces.extend(visor.faces);
     mesh.faces.extend(features.faces);
-    PodMesh { mesh }
+    let mut ghost = Mesh::default();
+    ghost.ellipsoid(V3::ZERO, body_r, 12, 7, Material::Shell);
+    add_airframe(&mut ghost);
+    PodMesh { mesh, ghost }
+}
+
+/// One dash afterimage: the ship's outline in a single skin colour.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_pod_ghost(
+    alpha: &mut SdfBatch,
+    center: [f32; 2],
+    facing: Vec2,
+    scale: f32,
+    roll: f32,
+    color: [u8; 3],
+    opacity: f32,
+) {
+    draw_world_mesh_culled(
+        &pod_mesh().ghost,
+        alpha,
+        center,
+        facing,
+        scale,
+        0.0,
+        roll,
+        player_yaw(facing),
+        &[color; 8],
+        opacity,
+    );
+}
+
+/// Plasma jets from both nozzles: longer with thrust; on boost a blue-white core inside an
+/// orange sheath, trailing heat smoke.
+#[allow(clippy::too_many_arguments)]
+fn draw_flames(
+    batch: &mut SdfBatch,
+    center: [f32; 2],
+    scale: f32,
+    (pitch, roll, yaw): (f32, f32, f32),
+    thrust: f32,
+    boosting: bool,
+    time: f32,
+    glow: [u8; 3],
+    opacity: f32,
+) {
+    let point = |v: V3| project_player_point(v, center, scale, pitch, roll, yaw);
+    let flicker = 0.9 + 0.1 * (time * if boosting { 41.0 } else { 27.0 }).sin();
+    for side in [-1.0_f32, 1.0] {
+        let root = V3::new(NOZZLE_X - 1.5, side * NOZZLE_Y, NOZZLE_Z);
+        let tip = |length: f32| point(root - V3::new(length * flicker, 0.0, 0.0));
+        let seed = 0.5 + side * 0.21;
+        if boosting {
+            for k in 0..2 {
+                let life = (time * 2.2 + k as f32 * 0.5 + side * 0.2).rem_euclid(1.0);
+                batch.smoke(
+                    tip(40.0 + life * 30.0),
+                    (5.0 + life * 8.0) * scale,
+                    life,
+                    seed + k as f32 * 0.3,
+                    linear_rgba_f([92, 66, 66], 0.55 * opacity, 1.0),
+                );
+            }
+            // Orange sheath, blue-white core, and a small hot spot in the nozzle mouth.
+            for (length, radius, style, color) in [
+                (66.0, 6.4, CometStyle::Spark, [255, 138, 26]),
+                (52.0, 3.6, CometStyle::Spark, [70, 165, 255]),
+                (22.0, 2.7, CometStyle::Friendly, [110, 190, 255]),
+            ] {
+                batch.comet(
+                    point(root),
+                    tip(length),
+                    radius * scale,
+                    style,
+                    time,
+                    seed,
+                    linear_rgba_f(color, opacity, 1.2),
+                );
+            }
+        } else {
+            batch.comet(
+                point(root),
+                tip(10.0 + thrust * 17.0),
+                (2.7 + thrust * 1.1) * scale,
+                CometStyle::Friendly,
+                time,
+                seed,
+                linear_rgba_f(glow, opacity, 1.15),
+            );
+        }
+    }
 }
 
 pub(crate) fn player_yaw(facing: Vec2) -> f32 {
@@ -206,8 +312,8 @@ pub fn draw_player_pod(
     let cap_material = |rgb: [u8; 3], max: u8| [rgb[0].min(max), rgb[1].min(max), rgb[2].min(max)];
     let hull = mix_rgb(palette.body, [12, 24, 38], 0.12);
     let colors = [
-        cap_material(hull, 232),
-        cap_material(mix_rgb(palette.body, [245, 253, 255], 0.28), 232),
+        cap_material(hull, 206),
+        cap_material(mix_rgb(palette.body, [245, 253, 255], 0.28), 214),
         [7, 15, 28],
         cap_material(mix_rgb(palette.accent, [20, 25, 38], 0.08), 232),
         cap_material(mix_rgb(palette.glow, [12, 22, 35], 0.24), 232),
@@ -217,6 +323,20 @@ pub fn draw_player_pod(
     ];
     let yaw = player_yaw(facing);
     let pod = pod_mesh();
+    // Movement pitches the pod forward, which doubles as the throttle reading.
+    let thrust = (pitch / 0.09).clamp(0.0, 1.0);
+    let flame_t = if reduce_motion { 0.0 } else { time };
+    let view_to_camera = V3::new(-1.0, -1.0, 2.0 * ISO_SCALE_Y / 0.82).normalized();
+    let nose_toward_camera =
+        rotate_world_model(V3::new(1.0, 0.0, 0.0), pitch, roll, yaw).dot(view_to_camera);
+    // Flames sit behind the hull unless the tail faces the camera.
+    let tail_visible = nose_toward_camera < 0.0;
+    if !tail_visible {
+        draw_flames(
+            alpha, center, scale, (pitch, roll, yaw), thrust, boosting, flame_t, palette.glow,
+            opacity,
+        );
+    }
     // Rotate the real mesh in world space, then project it through the fixed
     // isometric camera. The camera no longer follows the heading, so the face
     // naturally narrows at side angles and disappears when the pod turns away.
@@ -224,9 +344,13 @@ pub fn draw_player_pod(
         &pod.mesh, alpha, center, facing, scale, pitch, roll, yaw, &colors, opacity,
     );
 
-    let view_to_camera = V3::new(-1.0, -1.0, 2.0 * ISO_SCALE_Y / 0.82).normalized();
-    let face_visible =
-        rotate_world_model(V3::new(1.0, 0.0, 0.0), pitch, roll, yaw).dot(view_to_camera) > 0.10;
+    if tail_visible {
+        draw_flames(
+            alpha, center, scale, (pitch, roll, yaw), thrust, boosting, flame_t, palette.glow,
+            opacity,
+        );
+    }
+    let face_visible = nose_toward_camera > 0.10;
     // The eye domes and visor are part of the 3D mesh. Tiny highlights and
     // expression marks use the same 3D transform and disappear with the face.
     for side in [-1.0_f32, 1.0].into_iter().filter(|_| face_visible) {
@@ -315,22 +439,8 @@ pub fn draw_player_pod(
     } else {
         0.86 + 0.14 * (time * if boosting { 17.0 } else { 10.0 }).sin()
     };
-    let exhaust = project_player_point(V3::new(-18.2, 0.0, -0.8), center, scale, pitch, roll, yaw);
-    let exhaust_color = if boosting {
-        [255, 155, 65]
-    } else {
-        palette.glow
-    };
-    add.ellipse_glow(
-        exhaust[0],
-        exhaust[1],
-        4.2 * scale * pulse,
-        2.2 * scale * pulse,
-        1.6,
-        linear_rgba_f(exhaust_color, opacity * 0.12, 1.15),
-    );
-    let beacon = project_player_point(V3::new(-2.5, 0.0, 23.2), center, scale, pitch, roll, yaw);
-    // Keep the amber beacon legible as a model detail without blooming over the hull.
+    let beacon = project_player_point(BEACON, center, scale, pitch, roll, yaw);
+    // Keep the beacon legible as a model detail without blooming over the hull.
     add.glow(
         beacon[0],
         beacon[1],
@@ -338,91 +448,40 @@ pub fn draw_player_pod(
         1.2,
         linear_rgba_f(palette.accent, opacity * 0.12, 1.15),
     );
-    if boosting {
-        let flicker = if reduce_motion {
-            1.0
-        } else {
-            0.88 + 0.12 * (time * 20.0).sin().abs()
-        };
-        for (side, length, width) in [(-1.0_f32, 7.0, 1.5), (0.0, 11.0, 2.4), (1.0, 7.0, 1.5)] {
-            let root = project_player_point(
-                V3::new(-17.8, side * 1.8, -0.8),
-                center,
-                scale,
-                pitch,
-                roll,
-                yaw,
-            );
-            let tip = project_player_point(
-                V3::new(-17.8 - length * flicker, side * 0.7, -1.0),
-                center,
-                scale,
-                pitch,
-                roll,
-                yaw,
-            );
-            let edge = project_player_point(
-                V3::new(-17.8, side * (1.8 + width), -0.8),
-                center,
-                scale,
-                pitch,
-                roll,
-                yaw,
-            );
-            alpha.triangle(
-                root,
-                edge,
-                tip,
-                linear_rgba_f([255, 159, 65], opacity * 0.82, 1.0),
-            );
-        }
-        add.ellipse_glow(
-            exhaust[0],
-            exhaust[1],
-            7.0 * scale * pulse,
-            3.2 * scale * pulse,
-            1.6,
-            linear_rgba_f([255, 145, 52], opacity * 0.22, 1.25),
-        );
-    }
     if laser_active {
-        add.ring(
-            center[0],
-            center[1],
-            24.0 * scale,
-            20.0 * scale,
-            2.0 * scale,
-            linear_rgba_f([255, 110, 255], opacity * pulse, 1.8),
-        );
+        // Two arcs chase each other round the hull while the beam is powered.
+        for k in 0..2 {
+            let start = flame_t * 5.0 + k as f32 * std::f32::consts::PI;
+            let point = |a: f32| {
+                [
+                    center[0] + a.cos() * 27.0 * scale,
+                    center[1] + a.sin() * 22.0 * scale,
+                ]
+            };
+            // Short chords follow the hull's curve and keep the arc wiry.
+            for link in 0..3 {
+                let a = start + link as f32 * 0.62;
+                add.lightning(
+                    point(a),
+                    point(a + 0.62),
+                    0.7 * scale,
+                    0.2 + link as f32 * 0.18,
+                    flame_t,
+                    k as f32 * 0.5 + link as f32 * 0.13,
+                    linear_rgba_f([255, 90, 250], opacity, 1.0),
+                );
+            }
+        }
     }
     if shield > 0 {
-        let shield_pulse = if reduce_motion {
-            1.0
-        } else {
-            0.88 + 0.12 * (time * 4.5).sin()
-        };
-        alpha.circle(
-            center[0],
-            center[1],
-            25.0 * scale,
-            linear_rgba_f([75, 195, 255], opacity * 0.12 * shield_pulse, 1.0),
-        );
-        add.ring(
-            center[0],
-            center[1],
-            25.0 * scale,
-            25.0 * scale,
-            2.2 * scale,
-            linear_rgba_f([125, 225, 255], opacity * 0.72 * shield_pulse, 1.8),
-        );
-        add.arc(
-            center[0],
-            center[1],
-            25.0 * scale,
-            2.5 * scale,
-            time * 2.2,
-            1.3,
-            linear_rgba_f([230, 250, 255], opacity * 0.72, 2.0),
+        add.bubble(
+            center,
+            27.0 * scale,
+            (shield as f32 / SHIELD_MAX as f32).min(1.0),
+            0.0,
+            0.0,
+            flame_t,
+            linear_rgba_f([90, 205, 255], opacity * 0.8, 1.0),
         );
     }
 }

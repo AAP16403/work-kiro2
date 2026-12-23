@@ -54,7 +54,8 @@ use crate::sim::replay::{Recorder, RunChangeKind};
 use crate::sim::skins::get_skin;
 use crate::sim::state::{RunSetup, SimInput, SimState};
 use crate::sim::step::{
-    apply_boss_perm_reward, apply_boss_temp_reward, apply_mutation_choice, step,
+    apply_boss_perm_reward, apply_boss_temp_reward, apply_mutation_choice, reroll_mutation_offer,
+    step,
 };
 use crate::ui::hangar::{HangarAction, HangarScreen, NavDir};
 use crate::ui::hud::HudState;
@@ -572,7 +573,7 @@ impl PloutoApp {
     }
 
     fn transition_menu_screen(&mut self, next: AppScreen) {
-        self.audio.cue("menu_click", 0.85);
+        self.audio.cue("ui_click", 0.85);
         if let Some((target, _)) = self.fade.trigger(next, false, self.settings.reduced_motion) {
             self.enter_screen(target);
         }
@@ -626,6 +627,7 @@ impl PloutoApp {
             arena_margin,
             auto_shoot: self.settings.auto_shoot,
             runtime: rt,
+            meta: self.progress.meta,
         };
 
         let state = SimState::new(setup);
@@ -680,6 +682,18 @@ impl PloutoApp {
             confirm_held,
         );
         self.game_over_ui.set_final_hit(events);
+        self.game_over_ui.stardust_gain = res.stardust_gain;
+        self.game_over_ui.stardust_total = self.progress.stardust;
+        if let Some(sim) = &self.sim {
+            self.game_over_ui.build = sim
+                .mutations
+                .stacks
+                .iter()
+                .map(|(key, lv)| (key.clone(), *lv))
+                .collect();
+            self.game_over_ui.perfect_dodges = sim.focus.perfect_dodges;
+            self.game_over_ui.bosses_defeated = sim.run_stats.boss_kills;
+        }
         self.game_over_ui.save_notice = res.save_notice;
         self.enter_screen(AppScreen::GameOver);
     }
@@ -806,6 +820,7 @@ impl PloutoApp {
             unlocked,
             near,
             save_notice,
+            stardust_gain: (self.progress.stardust - progress_before.stardust).max(0),
         })
     }
 
@@ -1110,6 +1125,14 @@ impl PloutoApp {
             self.fps_smooth += (inst_fps - self.fps_smooth) * 0.12;
         }
 
+        if self.screen == AppScreen::Playing {
+            if let Some(sim) = &self.sim {
+                let boss = sim.enemies.iter().any(|e| e.is_boss() && !e.is_dead);
+                let hp_frac = sim.player.hp as f32 / sim.player.max_hp.max(1) as f32;
+                self.audio
+                    .set_combat_state(boss, hp_frac, sim.focus.is_active(sim.time));
+            }
+        }
         self.audio.update(dt);
 
         if self.screen == AppScreen::Menu {
@@ -1238,6 +1261,7 @@ impl PloutoApp {
                     }
                     if let Some(offer) = mutation_offer {
                         if let Some(state) = self.sim.as_ref() {
+                            self.boss_reward_ui.rerolls_left = state.rerolls_left;
                             self.boss_reward_ui
                                 .open_mutation_draft(&offer, &state.mutations);
                         }
@@ -1288,11 +1312,7 @@ impl PloutoApp {
 
         renderer.begin_frame();
 
-        let mut post_state = crate::render::world::WorldPostState {
-            combat_intensity: 0.0,
-            low_hp_danger: 0.0,
-            boss_active: 0.0,
-        };
+        let mut post_state = crate::render::world::WorldPostState::default();
 
         let is_world_screen = matches!(
             self.screen,
@@ -1414,6 +1434,7 @@ impl PloutoApp {
         match self.screen {
             AppScreen::Menu => {
                 let daily_entry = self.progress.daily.get(&self.daily_date);
+                self.menu.set_stardust(self.progress.stardust);
                 self.menu.draw(
                     &mut renderer.ui_alpha,
                     &mut renderer.ui_add,
@@ -1566,7 +1587,8 @@ impl PloutoApp {
             } else {
                 0.0
             },
-            _pad: 0.0,
+            focus: post_state.focus,
+            shocks: post_state.shocks,
         };
 
         if let Err(err) = renderer.submit_frame(gpu, postfx) {
@@ -1642,7 +1664,7 @@ impl PloutoApp {
                             MenuAction::MutatorsChanged(next) => {
                                 self.settings.mutators = next;
                                 save_settings(&self.settings_path, &self.settings);
-                                self.audio.cue("menu_click", 1.0);
+                                self.audio.cue("ui_click", 1.0);
                             }
                             MenuAction::None => {}
                         }
@@ -1693,7 +1715,7 @@ impl PloutoApp {
                                 self.audio.cue("skin_select", 1.0);
                             }
                             HangarAction::Moved => self.audio.cue("hangar_move", 1.0),
-                            HangarAction::LockedRefused => self.audio.cue("menu_deny", 1.0),
+                            HangarAction::LockedRefused => self.audio.cue("hangar_move", 1.0),
                             HangarAction::None => {}
                         }
                     }
@@ -1789,6 +1811,21 @@ impl PloutoApp {
                     self.enter_screen(AppScreen::Playing);
                 }
             }
+            BossRewardAction::MutationReroll => {
+                if let Some(sim) = &mut self.sim {
+                    if reroll_mutation_offer(sim) {
+                        if let Some(rec) = &mut self.recorder {
+                            rec.push_change(RunChangeKind::MutationRerolled, sim);
+                        }
+                        if let Some(offer) = sim.pending_mutation_offer.clone() {
+                            self.boss_reward_ui.rerolls_left = sim.rerolls_left;
+                            self.boss_reward_ui
+                                .open_mutation_draft(&offer, &sim.mutations);
+                        }
+                        self.audio.cue("reroll", 1.0);
+                    }
+                }
+            }
             BossRewardAction::None => {}
         }
     }
@@ -1875,7 +1912,7 @@ impl PloutoApp {
                     MenuAction::MutatorsChanged(next) => {
                         self.settings.mutators = next;
                         save_settings(&self.settings_path, &self.settings);
-                        self.audio.cue("menu_click", 1.0);
+                        self.audio.cue("ui_click", 1.0);
                     }
                     _ => {
                         if esc {
@@ -1955,7 +1992,7 @@ impl PloutoApp {
                         self.audio.cue("skin_select", 1.0);
                     }
                     HangarAction::Moved => self.audio.cue("hangar_move", 1.0),
-                    HangarAction::LockedRefused => self.audio.cue("menu_deny", 1.0),
+                    HangarAction::LockedRefused => self.audio.cue("hangar_move", 1.0),
                     HangarAction::None => {}
                 }
             }
@@ -1979,7 +2016,11 @@ impl PloutoApp {
                 } else {
                     0
                 };
-                let act = self.boss_reward_ui.on_key(num, dd, confirm);
+                let act = if code == KeyCode::KeyR {
+                    BossRewardAction::MutationReroll
+                } else {
+                    self.boss_reward_ui.on_key(num, dd, confirm)
+                };
                 self.apply_boss_reward_action(act);
             }
             AppScreen::GameOver => {
@@ -2265,6 +2306,7 @@ struct RunSettlement {
     unlocked: Vec<String>,
     /// Display lines for the closest locked achievements.
     near: Vec<String>,
+    stardust_gain: i32,
 }
 
 /// Up to two locked, non-secret achievements closest to unlocking, as display lines.
@@ -2325,6 +2367,8 @@ fn pad_button_key(btn: PadButton, playing: bool, on_menu: bool) -> Option<KeyCod
             KeyCode::Enter
         }),
         PadButton::North if playing => Some(KeyCode::KeyQ),
+        // Y rerolls an open mutation draft; other menus ignore R.
+        PadButton::North if !on_menu => Some(KeyCode::KeyR),
         // B backs out of sub-screens. On the main menu it would quit the app,
         // so it is ignored there (Escape on the keyboard still quits).
         PadButton::East if !playing && !on_menu => Some(KeyCode::Escape),

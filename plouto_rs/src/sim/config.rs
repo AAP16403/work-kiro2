@@ -64,16 +64,27 @@ pub const ULTRA_HOLD_SECONDS: f32 = 0.30;
 pub const ULTRA_WAVE_SPEED: f32 = 640.0;
 pub const ULTRA_WAVE_HALF_WIDTH: f32 = 96.0;
 pub const ULTRA_WAVE_TTL: f32 = 1.65;
-pub const ULTRA_BOSS_TIER1_FRAC: f32 = 0.30;
-pub const ULTRA_BOSS_TIER3_FRAC: f32 = 0.38;
-pub const ULTRA_BOSS_TIER4_FRAC: f32 = 0.67;
+pub const ULTRA_BOSS_TIER1_FRAC: f32 = 0.20;
+pub const ULTRA_BOSS_TIER3_FRAC: f32 = 0.55;
+pub const ULTRA_BOSS_TIER4_FRAC: f32 = 0.75;
 pub const ULTRA_SPAWN_MIN_WAVE: i32 = 4;
-pub const ULTRA_GUARANTEE_WAVE_GAP: i32 = 4;
-pub const ULTRA_WAVE_SPAWN_BASE: f32 = 0.03;
-pub const ULTRA_WAVE_SPAWN_PER_WAVE: f32 = 0.004;
-pub const ULTRA_WAVE_SPAWN_MAX: f32 = 0.2;
-pub const ULTRA_KILL_BASE_CHANCE: f32 = 0.015;
-pub const ULTRA_KILL_PITY_THRESHOLD: i32 = 30;
+pub const ULTRA_GUARANTEE_WAVE_GAP: i32 = 6;
+pub const ULTRA_WAVE_SPAWN_BASE: f32 = 0.02;
+pub const ULTRA_WAVE_SPAWN_PER_WAVE: f32 = 0.002;
+pub const ULTRA_WAVE_SPAWN_MAX: f32 = 0.08;
+pub const ULTRA_KILL_BASE_CHANCE: f32 = 0.004;
+pub const ULTRA_KILL_PITY_THRESHOLD: i32 = 90;
+/// Capacitor charge that makes one Ultra. Sources are listed below; ordinary kills barely count.
+pub const ULTRA_CAPACITOR_COST: f32 = 100.0;
+pub const ULTRA_CHARGE_BOSS: f32 = 40.0;
+pub const ULTRA_CHARGE_RING: f32 = 25.0;
+pub const ULTRA_CHARGE_LOOT_DRONE: f32 = 20.0;
+pub const ULTRA_CHARGE_MAXED_LEVEL: f32 = 15.0;
+pub const ULTRA_CHARGE_ELITE: f32 = 4.0;
+pub const ULTRA_CHARGE_KILL: f32 = 0.8;
+pub const ULTRA_CHARGE_SWARM: f32 = 0.25;
+/// Ship, mutation, hangar and combo bonuses multiply, so their total is capped.
+pub const ULTRA_CHARGE_MULT_CAP: f32 = 1.75;
 
 // Isometric projection
 pub const ISO_SCALE_X: f32 = 0.7;

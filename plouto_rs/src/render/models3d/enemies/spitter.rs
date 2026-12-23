@@ -299,6 +299,16 @@ pub(crate) fn build_mesh() -> Mesh {
     let f_start = mesh.faces.len();
     push_cockpit(&mut mesh);
     mesh.with_bias(f_start, -2.5);
+    // Swollen venom domes read from any heading.
+    for side in [-1.0_f32, 1.0] {
+        mesh.ellipsoid(
+            V3::new(SAC_X, side * (SAC_Y + 1.0), SAC_Z + 4.0),
+            V3::new(5.6, 5.0, 4.8),
+            10,
+            7,
+            Material::Core,
+        );
+    }
     mesh
 }
 

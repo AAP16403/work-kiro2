@@ -1,6 +1,6 @@
 [package]
 name = "plouto_rs"
-version = "0.2.7"
+version = "0.3.2"
 edition = "2021"
 description = "PLOUTO (Stellar Survival) - High-performance multi-core & GPU Rust rewrite"
 autobins = false
@@ -37,3 +37,6 @@ jni = "0.21"
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+
+[dev-dependencies]
+png = "0.17"

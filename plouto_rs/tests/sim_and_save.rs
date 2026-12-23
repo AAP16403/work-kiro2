@@ -564,7 +564,8 @@ fn bomber_and_tank_require_windup_then_recovery() {
     use plouto_rs::sim::enemy::EnemySubState;
     for (behavior, x, windup, reload) in [
         ("bomber", 250.0, EnemySubState::BomberWindup, 2.7),
-        ("tank", 110.0, EnemySubState::TankWindup, 1.8),
+        // Beyond stomp range: up close the Tank uses a shockwave instead of a shell.
+        ("tank", 250.0, EnemySubState::TankWindup, 1.8),
     ] {
         let mut state = SimState::new(RunSetup {
             auto_shoot: false,
@@ -1118,6 +1119,7 @@ fn origin_nexus_pulse_state_matches_floor_warning_duration() {
     let mut lasers = Vec::new();
     let mut arena_cages = Vec::new();
     let mut boss_meteors = Vec::new();
+    let mut shock_rings = Vec::new();
     let mut phalanx_spears = Vec::new();
     let mut refraction_nodes = Vec::new();
     let mut gravity_fields = Vec::new();
@@ -1161,6 +1163,7 @@ fn origin_nexus_pulse_state_matches_floor_warning_duration() {
         lasers: &mut lasers,
         arena_cages: &mut arena_cages,
         boss_meteors: &mut boss_meteors,
+        shock_rings: &mut shock_rings,
         phalanx_spears: &mut phalanx_spears,
         refraction_nodes: &mut refraction_nodes,
         gravity_fields: &mut gravity_fields,
@@ -1421,10 +1424,10 @@ fn every_temporary_and_permanent_boss_reward_changes_the_expected_run_state() {
         );
     }
     assert_eq!(player.damage, base_damage + 1);
-    assert_near(player.speed, base_speed + 6.0, 1e-5);
-    assert_eq!((player.max_hp, player.hp), (106, 96));
-    assert_near(player.fire_rate, base_fire - 0.006, 1e-5);
-    assert_eq!(player.shield, 18);
+    assert_near(player.speed, base_speed + 12.0, 1e-5);
+    assert_eq!((player.max_hp, player.hp), (115, 105));
+    assert_near(player.fire_rate, base_fire * 0.93, 1e-5);
+    assert_eq!(player.shield, 40);
     assert_eq!(
         player.ultra_max_charges,
         (base_ultra_max + 1).min(ULTRA_MAX_CHARGES_HARD_CAP)
@@ -1433,12 +1436,12 @@ fn every_temporary_and_permanent_boss_reward_changes_the_expected_run_state() {
         player.ultra_charges,
         (base_ultra + 1).min(player.ultra_max_charges)
     );
-    assert_near(dash_cd_mult, 0.90, 1e-5);
+    assert_near(dash_cd_mult, 0.85, 1e-5);
     assert_eq!((player.dash_max_charges, player.dash_charges), (2, 2));
     assert_near(player.boost_max_energy, 130.0, 1e-5);
     assert_near(player.boost_energy, 105.0, 1e-5);
-    assert_near(player.crit_chance_bonus, 0.10, 1e-5);
-    assert_near(player.crit_mult_bonus, 0.40, 1e-5);
+    assert_near(player.crit_chance_bonus, 0.08, 1e-5);
+    assert_near(player.crit_mult_bonus, 0.25, 1e-5);
     assert_eq!(
         run_rewards
             .iter()
@@ -1636,7 +1639,7 @@ fn test_save_persistence_quarantine_migration_and_progression() {
 fn test_audio_cues_and_asset_paths() {
     let audio_dir = resolve_asset("assets/audio").expect("assets/audio should resolve");
     assert!(audio_dir.join("music_menu.wav").is_file());
-    assert!(audio_dir.join("music_battle.wav").is_file());
+    assert!(audio_dir.join("music_game.wav").is_file());
     for &(cue_name, _, _, _) in CUE_SPECS {
         assert!(
             audio_dir.join(format!("sfx_{cue_name}.wav")).is_file(),

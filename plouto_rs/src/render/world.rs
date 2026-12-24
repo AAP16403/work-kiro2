@@ -111,6 +111,8 @@ pub struct WorldRenderer {
     slam_cracks: Vec<(Vec2, f32)>,
     /// Burn marks of eruptions: centre, sim time of the blow, world radius and tint.
     ground_scars: Vec<(Vec2, f32, f32, [u8; 3])>,
+    /// Enemy the touch aim assist is tracking.
+    pub aim_lock: Option<u64>,
     /// Eased crowding round the ship, for its marker.
     crowd_level: f32,
     /// Opacity of each enemy's offscreen arrow, so arrows fade in and out.
@@ -150,6 +152,7 @@ impl WorldRenderer {
             recoil_kick: Vec2::ZERO,
             slam_cracks: Vec::new(),
             ground_scars: Vec::new(),
+            aim_lock: None,
             crowd_level: 0.0,
             arrow_fade: HashMap::new(),
         }
@@ -1962,6 +1965,16 @@ impl WorldRenderer {
             if player_alive {
                 let (px, py) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
                 readability::player_marker(&mut over, [px, py], self.crowd_level);
+                // Point blank it needs no pointing out, and it would tangle with the ship's marker.
+                let locked = |e: &&Enemy| {
+                    Some(e.id) == self.aim_lock
+                        && !e.is_dead
+                        && (e.pos - player_pos).length_squared() > 90.0 * 90.0
+                };
+                if let Some(e) = state.enemies.iter().find(locked) {
+                    let (x, y) = to_iso_cam(e.pos, cam, view_w, view_h, shake);
+                    readability::aim_lock(&mut over, [x, y], SimState::enemy_radius_of(&e.behavior));
+                }
             }
             #[cfg(target_os = "android")]
             over.scale_about_center([view_w * 0.5, view_h * 0.5], ui_world_scale(view_w, view_h));

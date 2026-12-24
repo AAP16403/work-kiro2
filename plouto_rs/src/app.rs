@@ -26,6 +26,7 @@ use crate::assets::resolve_asset;
 use crate::assets::resolve_data_file;
 use crate::audio::AudioManager;
 use crate::input::gamepad::{GamepadManager, PadButton, PadEvent, PadSnapshot};
+use crate::input::aim_assist::{AimAssist, Buttons};
 use crate::input::bindings::{self, Action};
 use crate::input::glyphs::InputDevice;
 use crate::input::mapping::{
@@ -234,6 +235,8 @@ struct PloutoApp {
     nav_repeat: NavRepeat,
     input_device: InputDevice,
     last_aim_dir: Vec2,
+    /// Takes over the aim on touch while Boost, Dash or Ultra is in use.
+    aim_assist: AimAssist,
     last_os_cursor: Option<[f32; 2]>,
     pad_last_t: Instant,
     /// When the currently playing rumble ends, used to rate-limit requests.
@@ -352,6 +355,7 @@ impl PloutoApp {
                 InputDevice::default()
             },
             last_aim_dir: screen_to_world_input(Vec2::new(1.0, 0.0)),
+            aim_assist: AimAssist::default(),
             last_os_cursor: None,
             pad_last_t: Instant::now(),
             rumble_until: None,
@@ -653,6 +657,7 @@ impl PloutoApp {
     }
 
     fn start_run(&mut self, daily: bool) {
+        self.aim_assist = AimAssist::default();
         self.flush_recorder();
         self.end_saved_run();
         self.progress = load_progress(&self.progress_path);
@@ -1453,7 +1458,23 @@ impl PloutoApp {
             if let Some(dir) = touch.aim_dir {
                 self.last_aim_dir = dir;
             }
-            let aim_point = state.player.pos + self.last_aim_dir * AIM_DISTANCE;
+            let buttons = Buttons {
+                boost: touch.boost_held,
+                dash: self.dash_queued,
+                ultra: self.ultra_queued || touch.ultra_held,
+            };
+            let assisted =
+                self.aim_assist
+                    .update(state, &touch, buttons, self.last_aim_dir, FIXED_DT);
+            let aim_point = match assisted {
+                Some(aim) => {
+                    // The thumb that fires is on a button, so the guns fire by themselves.
+                    fire_held = true;
+                    self.last_aim_dir = aim.dir;
+                    aim.point
+                }
+                None => state.player.pos + self.last_aim_dir * AIM_DISTANCE,
+            };
             let (sx, sy) = crate::sim::math::to_iso_pointer_cam(
                 aim_point,
                 self.world.cam_world,
@@ -1769,7 +1790,12 @@ impl PloutoApp {
                 };
                 let virtual_aim =
                     matches!(self.input_device, InputDevice::Gamepad | InputDevice::Touch);
-                let aim_world = if virtual_aim {
+                let assisted = (self.input_device == InputDevice::Touch)
+                    .then_some(&self.aim_assist);
+                self.world.aim_lock = assisted.and_then(AimAssist::target);
+                let aim_world = if let Some(aim) = assisted.and_then(AimAssist::aim) {
+                    aim.point
+                } else if virtual_aim {
                     sim.player.pos + self.last_aim_dir * AIM_DISTANCE
                 } else {
                     crate::sim::math::iso_to_world_cam(

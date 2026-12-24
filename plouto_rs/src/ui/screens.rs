@@ -3470,7 +3470,7 @@ impl GuideScreen {
                 key: "boost",
                 name: format!("Afterburner Boost ({boost}) & Ultra Overdrive ({ultra} / RMB)"),
                 icon: "BS",
-                what: format!("Boost with {boost} to move faster and take 35% less damage. Tap {ultra} or right click to cycle Beam, Tri and Shock. Hold for 0.3s with 3 charges for Wave or 4 for Cataclysm."),
+                what: format!("Boost with {boost} to move faster and take 35% less damage. Tap {ultra} or right click to cycle Beam, Tri and Shock. Hold for 0.3s with 3 charges for Wave or 4 for Cataclysm. On touch screens the ship aims and fires for you while you Boost, Dash or use Ultra."),
                 deal: "Save 3-4 Ultra charges to shatter boss cages, wipe projectiles/hazards, and take over half of a boss's health. Bosses, elites and objectives charge Ultra; ordinary kills barely do.".to_string(),
                 lore: "Overdrive tiers scale from precision beam to sweeping crescent wave to full-arena cataclysm.".to_string(),
                 accent: GOLD,

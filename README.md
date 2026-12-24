@@ -48,7 +48,7 @@ Every keyboard key below can be changed in Settings, under Controls.
 
 ## Android port
 
-The `android/` project packages the existing Rust game; it does not contain a second game build. Android uses the same deterministic simulation and adds landscape twin-stick controls, live Dash/Boost/Ultra rings, a density-aware touch HUD and menus, app-private saves, and silent audio. The control layout follows [`docs/design/ANDROID_LAYOUT_HYPOTHESIS.md`](docs/design/ANDROID_LAYOUT_HYPOTHESIS.md).
+The `android/` project packages the existing Rust game; it does not contain a second game build. Android uses the same deterministic simulation and adds landscape twin-stick controls, live Dash/Boost/Ultra rings, automatic aim while one of them is in use, a density-aware touch HUD and menus, app-private saves, and silent audio. The control layout follows [`docs/design/ANDROID_LAYOUT_HYPOTHESIS.md`](docs/design/ANDROID_LAYOUT_HYPOTHESIS.md).
 
 Open `android/` in Android Studio, or run `android\gradlew.bat assembleDebug` after installing JDK 17, Android SDK API 37 and Build Tools 36, NDK `28.2.13676358`, the Rust Android targets, and `cargo-ndk`. The current debug APK builds for arm64 phones and x86_64 emulators at `android\app\build\outputs\apk\debug\app-debug.apk` and includes density-aware combat rendering. The release workflow builds the public APK; recent versions have not been tested on a physical phone. A store release still needs the owner's release signing key. See [`docs/reports/ANDROID_PORT_REPORT.md`](docs/reports/ANDROID_PORT_REPORT.md).
 

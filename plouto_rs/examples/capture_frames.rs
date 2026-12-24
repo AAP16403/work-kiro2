@@ -744,6 +744,9 @@ fn sector_scene(dir: &str, shot: &mut Shot, world: &mut WorldRenderer) {
         if name == "hunting" && w < 1000 {
             use plouto_rs::input::touch::{TouchControls, TouchLayout};
             shot.clear();
+            // As if Boost were held: the aim assist marks its target.
+            let close = |e: &&Enemy| (e.pos - sim.player.pos).length();
+            world.aim_lock = sim.enemies.iter().filter(|e| close(e) > 120.0).min_by(|a, b| close(a).total_cmp(&close(b))).map(|e| e.id);
             let post = world.draw_world(&sim, 1.0, w as f32, h as f32, Vec2::new(1.0, 0.0), None, false, &mut shot.wa, &mut shot.wb, &mut shot.ua, &mut shot.ut, 1.0);
             hud.draw_touch(&sim, None, TouchLayout::new(w, h, 1.0), &TouchControls::default(), true, &mut shot.ua, &mut shot.ub, &mut shot.ut, &shot.text.fonts);
             let px = shot.submit(world, post);

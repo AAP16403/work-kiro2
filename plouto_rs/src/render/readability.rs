@@ -63,6 +63,18 @@ pub fn player_marker(out: &mut SdfBatch, [x, y]: [f32; 2], level: f32) {
     }
 }
 
+/// Brackets on the enemy the touch aim assist is shooting at. Not white: that is the ship's own.
+const LOCK: [u8; 3] = [120, 255, 170];
+
+pub fn aim_lock(out: &mut SdfBatch, [x, y]: [f32; 2], radius: f32) {
+    let r = radius * 1.5 + 10.0;
+    for k in 0..4 {
+        let from = k as f32 * TAU / 4.0 + TAU / 8.0 - 0.32;
+        out.arc_aspect(x, y + 4.0, r, 5.0, from - 0.05, 0.74, 1.0, linear_rgba(EDGE, 200, 1.0));
+        out.arc_aspect(x, y + 4.0, r, 2.4, from, 0.64, 1.0, linear_rgba(LOCK, 250, 1.1));
+    }
+}
+
 /// Redraws the rims of nearby hostile shots and danger zones above every effect.
 #[allow(clippy::too_many_arguments)]
 pub fn threats(

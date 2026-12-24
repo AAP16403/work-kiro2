@@ -3,7 +3,9 @@
 //! Usage: profile_progression [seeds] [difficulty]
 use std::collections::BTreeMap;
 
+use plouto_rs::sim::intermission::Stop;
 use plouto_rs::sim::math::Vec2;
+use plouto_rs::sim::shop;
 use plouto_rs::sim::state::{DamageTarget, RunSetup, SimEvent, SimInput, SimState};
 use plouto_rs::sim::step::{apply_boss_perm_reward, apply_boss_temp_reward, apply_mutation_choice, step};
 
@@ -18,7 +20,29 @@ struct WaveRow {
     dps: f32,
     hull: i32,
     taken: i32,
+    /// Damage and hits by source.
+    sources: BTreeMap<&'static str, (i32, i32)>,
     boss: Option<(String, i32)>,
+    /// At a shop that followed this wave: scrap on arrival, things bought, median price.
+    shop: Option<(i32, i32, i32)>,
+}
+
+/// Shops like a casual player: random affordable offers until nothing fits.
+fn visit_shop(state: &mut SimState, pick: &mut usize) -> (i32, i32, i32) {
+    let scrap = state.items.scrap;
+    let mut prices: Vec<i32> = state.shop.slots.iter().map(|s| s.price).collect();
+    prices.sort_unstable();
+    let mut bought = 0;
+    loop {
+        let open: Vec<usize> = (0..shop::SLOTS).filter(|&i| shop::can_buy(state, i)).collect();
+        if open.is_empty() {
+            break;
+        }
+        *pick = pick.wrapping_mul(31).wrapping_add(17) % 1_000_003;
+        shop::buy(state, open[*pick % open.len()]);
+        bought += 1;
+    }
+    (scrap, bought, prices[prices.len() / 2])
 }
 
 fn run(seed: u64, difficulty: &str) -> BTreeMap<i32, WaveRow> {
@@ -52,6 +76,11 @@ fn run(seed: u64, difficulty: &str) -> BTreeMap<i32, WaveRow> {
             let card = evolution.unwrap_or(&offer.options[pick * 7 % offer.options.len()]);
             apply_mutation_choice(&mut state, card.key);
         }
+        if state.pending_stop == Some(Stop::Shop) {
+            let visit = visit_shop(&mut state, &mut pick);
+            rows.entry(state.wave - 1).or_default().shop = Some(visit);
+        }
+        plouto_rs::sim::sectors::answer_stop(&mut state);
         let wave = state.wave;
         let was_active = state.wave_active;
         let input = bot_input(&state, frame);
@@ -71,11 +100,22 @@ fn run(seed: u64, difficulty: &str) -> BTreeMap<i32, WaveRow> {
                     .map(|b| (b.behavior.clone(), b.max_hp));
             }
             row.seconds += DT;
+            // A wave this long means an enemy nobody can reach.
+            if (row.seconds / 60.0).floor() != ((row.seconds - DT) / 60.0).floor() && row.seconds > 170.0 {
+                let left: Vec<_> = state.enemies.iter().map(|e| (&e.behavior, e.hp, e.max_hp, e.pos, e.ai.phase.clone())).collect();
+                eprintln!("STUCK seed {seed} wave {wave} {:.0}s {} player {:?} {left:?}", row.seconds, state.map_type, state.player.pos);
+            }
         }
         for event in &events {
             if let SimEvent::DamageResolved(hit) = event {
                 if hit.target == DamageTarget::Player {
-                    row.taken += hit.health_damage + hit.shield_damage;
+                    let damage = hit.health_damage + hit.shield_damage;
+                    row.taken += damage;
+                    if damage > 0 {
+                        let from = row.sources.entry(hit.source).or_default();
+                        from.0 += damage;
+                        from.1 += 1;
+                    }
                 }
             }
         }
@@ -118,6 +158,50 @@ fn main() {
             spread(&|r| r.taken as f32, 0),
             rows[0].boss.as_ref().map_or(String::new(), |(b, hp)| format!("{b} {hp}")),
         );
+    }
+    threat_report(&runs);
+    shop_report(&runs);
+}
+
+/// How dangerous each wave is: damage taken as a share of the hull, and what dealt it.
+fn threat_report(runs: &[BTreeMap<i32, WaveRow>]) {
+    println!("\nwave  damage taken, % of hull (middle / upper quarter)   hits   main sources");
+    for wave in 1..=LAST_WAVE {
+        let rows: Vec<&WaveRow> = runs.iter().filter_map(|r| r.get(&wave)).collect();
+        if rows.is_empty() {
+            continue;
+        }
+        let mut share: Vec<f32> = rows.iter().map(|r| 100.0 * r.taken as f32 / r.hull.max(1) as f32).collect();
+        share.sort_by(f32::total_cmp);
+        let mut from: BTreeMap<&str, (i32, i32)> = BTreeMap::new();
+        for (name, (damage, hits)) in rows.iter().flat_map(|r| &r.sources) {
+            let e = from.entry(name).or_default();
+            e.0 += damage;
+            e.1 += hits;
+        }
+        let hits: i32 = from.values().map(|v| v.1).sum();
+        let mut top: Vec<_> = from.into_iter().collect();
+        top.sort_by_key(|(_, v)| -v.0);
+        let n = rows.len() as i32;
+        let top: Vec<String> = top.iter().take(4).map(|(k, v)| format!("{k} {} ({}x{})", v.0 / n, v.1 / n, v.0 / v.1.max(1))).collect();
+        println!("{wave:>4}  {:>4.0} / {:>4.0}   {:>3}   {}", share[share.len() / 2], share[share.len() * 3 / 4], hits / n, top.join(", "));
+    }
+}
+
+fn shop_report(runs: &[BTreeMap<i32, WaveRow>]) {
+    println!("\nshop after wave: scrap on arrival / things bought / middle price (middle run)");
+    for wave in 1..=LAST_WAVE {
+        let mut v: Vec<(i32, i32, i32)> = runs.iter().filter_map(|r| r.get(&wave)?.shop).collect();
+        if v.is_empty() {
+            continue;
+        }
+        let mid = |f: &dyn Fn(&(i32, i32, i32)) -> i32| {
+            let mut x: Vec<i32> = v.iter().map(f).collect();
+            x.sort_unstable();
+            x[x.len() / 2]
+        };
+        println!("{wave:>4}  {:>5}  {:>3}  {:>4}", mid(&|s| s.0), mid(&|s| s.1), mid(&|s| s.2));
+        v.clear();
     }
 }
 

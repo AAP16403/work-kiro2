@@ -106,7 +106,7 @@ fn break_gauge_fills_breaks_grows_and_drains() {
 
 #[test]
 fn upgrades_cost_stardust_cap_out_and_survive_a_save() {
-    let mut dust = 40;
+    let mut dust = 50;
     let mut meta = MetaUpgrades::default();
     assert!(meta.try_buy(0, &mut dust));
     assert_eq!((meta.level(0), dust), (1, 0));
@@ -133,15 +133,15 @@ fn upgrades_cost_stardust_cap_out_and_survive_a_save() {
 
 #[test]
 fn upgrades_apply_to_normal_runs_but_not_to_the_daily() {
-    let meta = MetaUpgrades([5, 5, 3, 3, 3, 3, 3, 3]);
+    let meta = MetaUpgrades([5, 3, 3, 3, 3, 3, 3, 3, 0, 0, 0, 0, 0, 0]);
     let base = SimState::new(RunSetup::default());
     let run = SimState::new(RunSetup {
         meta,
         ..RunSetup::default()
     });
-    assert_eq!(run.player.max_hp, base.player.max_hp + 40);
+    assert_eq!(run.player.max_hp, base.player.max_hp + 15);
     assert_eq!(run.player.hp, run.player.max_hp);
-    assert!(run.player.damage > base.player.damage);
+    assert!(run.player_power() > base.player_power());
     assert_eq!(run.rerolls_left, 4);
     let daily = SimState::new(RunSetup {
         meta,
@@ -156,7 +156,7 @@ fn upgrades_apply_to_normal_runs_but_not_to_the_daily() {
 fn a_recorded_run_with_upgrades_and_a_reroll_replays_exactly() {
     let mut state = SimState::new(RunSetup {
         seed: 5,
-        meta: MetaUpgrades([2, 1, 1, 0, 1, 1, 0, 1]),
+        meta: MetaUpgrades([2, 1, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0]),
         ..RunSetup::default()
     });
     let mut rec = Recorder::from_state(&state, 980, 620);
@@ -315,7 +315,17 @@ fn every_permanent_reward_and_hangar_level_changes_something() {
                     meta: *meta,
                     ..RunSetup::default()
                 });
-                format!("{}{}{}", stats(&s), meta.xp_mult(), meta.ultra_charge_mult())
+                let hangar = (
+                    meta.xp_mult(),
+                    meta.ultra_charge_mult(),
+                    meta.luck_mult(),
+                    meta.revives(),
+                    meta.starting_common_item(),
+                    meta.broker(),
+                    meta.shop_rerolls(),
+                    meta.charts(),
+                );
+                format!("{}{}{hangar:?}", stats(&s), s.player_power())
             };
             let low = run(level, &mut meta);
             let high = run(level + 1, &mut meta);

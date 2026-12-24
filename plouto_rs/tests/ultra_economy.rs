@@ -21,6 +21,7 @@ fn charges_gained(seed: u64, dynamo: usize, last: i32) -> (i32, i32) {
         if state.wave > last {
             break;
         }
+        plouto_rs::sim::intermission::close_stop(&mut state);
         if let Some(offer) = state.pending_boss_reward.clone() {
             let temp = offer.temp_options.iter().find(|r| r.key != "temp_ultra_flux");
             if let Some(r) = temp {
@@ -37,6 +38,7 @@ fn charges_gained(seed: u64, dynamo: usize, last: i32) -> (i32, i32) {
         if let Some(key) = card {
             apply_mutation_choice(&mut state, key);
         }
+        plouto_rs::sim::sectors::answer_stop(&mut state);
         // This bot does not dodge; it measures Ultra income, not survival.
         state.player.hp = state.player.max_hp;
         let me = state.player.pos;
@@ -46,13 +48,15 @@ fn charges_gained(seed: u64, dynamo: usize, last: i32) -> (i32, i32) {
             .map(|e| e.pos)
             .min_by(|a, b| (*a - me).length_squared().total_cmp(&(*b - me).length_squared()));
         let aim = target.unwrap_or(Vec2::new(200.0, 0.0));
+        // Stand still for the last enemy: circling it can go on for ever.
+        let roam = if state.enemies.len() > 1 { 1.0 } else { 0.0 };
         let orbit = Vec2::new((state.time * 0.7).cos(), (state.time * 0.7).sin());
         // Spend every charge at once, so a full stock never hides income.
         state.player.ultra_charges = 0;
         step(
             &mut state,
             &SimInput {
-                move_dir: (orbit * 0.7 + (aim - me).normalized() * 0.5).normalized(),
+                move_dir: (orbit * 0.7 + (aim - me).normalized() * 0.5).normalized() * roam,
                 aim_world: aim,
                 fire_held: true,
                 dash_pressed: frame % 100 == 0,

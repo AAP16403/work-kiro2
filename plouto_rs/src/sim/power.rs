@@ -43,6 +43,8 @@ pub const PLAYER_SPEED_CAP: f32 = 340.0;
 
 /// Damage the player takes grows by this share per wave, to keep pace with hull upgrades.
 pub const WAVE_THREAT: f32 = 0.01;
+/// Extra threat per wave from wave 11 to 40. Hulls grow faster than attacks in the second half.
+pub const LATE_THREAT: f32 = 0.012;
 
 // New pickups.
 pub const AEGIS_SECONDS: f32 = 3.5;
@@ -74,6 +76,11 @@ pub const BOSS_HIT_CAP: f32 = 0.05;
 /// Share of max health per second a boss takes at full strength.
 pub const BOSS_SOFT_DPS: f32 = 0.03;
 const BOSS_HEAT_SECONDS: f32 = 4.0;
+/// After this long a boss's armour cracks and it takes more damage every second, so a weak build
+/// faces a long fight but not an endless one.
+pub const BOSS_CRACK_AFTER: f32 = 50.0;
+const BOSS_CRACK_RATE: f32 = 0.03;
+pub const BOSS_CRACK_MAX: f32 = 2.5;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Surge {
@@ -109,6 +116,7 @@ pub fn level_damage_mult(level: i32) -> f32 {
 
 pub fn wave_threat_mult(wave: i32) -> f32 {
     1.0 + (wave - 1).clamp(0, 60) as f32 * WAVE_THREAT
+        + (wave - 10).clamp(0, 30) as f32 * LATE_THREAT
 }
 
 pub fn is_milestone(level: i32) -> bool {
@@ -161,14 +169,19 @@ pub fn mastery_mult(mark: u8) -> f32 {
     1.0 + mark.clamp(1, MASTERY_MAX).saturating_sub(1) as f32 * MASTERY_DAMAGE
 }
 
-/// 1.0 at full strength; lower while the boss is shrugging off a burst.
+/// 1.0 at first; higher in a long fight, lower while the boss is shrugging off a burst.
 pub fn boss_armor_mult(boss: &Enemy) -> f32 {
     let calm = BOSS_SOFT_DPS * BOSS_HEAT_SECONDS;
-    if boss.ai.burst_heat <= calm {
+    let burst = if boss.ai.burst_heat <= calm {
         1.0
     } else {
         calm / boss.ai.burst_heat
-    }
+    };
+    burst * boss_crack_mult(boss)
+}
+
+pub fn boss_crack_mult(boss: &Enemy) -> f32 {
+    (1.0 + (boss.ai.fight_time - BOSS_CRACK_AFTER).max(0.0) * BOSS_CRACK_RATE).min(BOSS_CRACK_MAX)
 }
 
 /// Limits one non-Ultra hit on a boss and remembers it.
@@ -182,6 +195,7 @@ pub fn soften_boss_hit(boss: &mut Enemy, amount: i32) -> i32 {
 
 pub fn cool_boss(boss: &mut Enemy, dt: f32) {
     boss.ai.burst_heat *= (-dt / BOSS_HEAT_SECONDS).exp();
+    boss.ai.fight_time += dt;
 }
 
 /// Everything the player should be able to read about their own ship.
@@ -227,9 +241,11 @@ impl SimState {
     }
 
     /// Named damage multipliers from growth and build.
-    pub fn damage_sources(&self) -> [(&'static str, f32); 5] {
+    pub fn damage_sources(&self) -> [(&'static str, f32); 7] {
         [
+            ("Ship", crate::sim::ships::damage_mult(self)),
             ("Level", level_damage_mult(self.level)),
+            ("Items", self.items.stats.value(crate::sim::items::Stat::Damage)),
             ("Power Core", 1.0 + CORE_POWER * self.core_rank("core_power")),
             (
                 "Damage Surge",

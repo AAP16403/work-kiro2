@@ -27,14 +27,16 @@ For a public update, bump the package version in `plouto_rs/Cargo.toml`, update 
 
 ## Controls
 
+Every keyboard key below can be changed in Settings, under Controls.
+
 | Action | Keyboard / mouse | Gamepad (Xbox layout) |
 | --- | --- | --- |
 | Move | WASD or arrow keys | Left stick |
-| Aim and fire | Mouse and left click. F toggles auto-fire | Right stick aims (keeps its last aim when released); fire with right trigger, right bumper, or by pushing the right stick past halfway |
+| Aim and fire | Mouse and left click. F toggles auto-fire | Right stick aims (keeps its last aim when released); fire with right trigger, right bumper, or by pushing the right stick past halfway. Select toggles auto-fire |
 | Dash | Space | A |
 | Boost | Shift | Left trigger or left bumper |
 | Ultra ability | Tap or hold Q or right click | Tap or hold Y |
-| Pause / resume | Escape | Start |
+| Pause / resume | Escape or P | Start |
 | Navigate menus | Arrow keys and Enter | D-pad or left stick (held direction repeats); A confirms, B goes back, Start acts as Escape. B and Start do nothing on the main menu, so they cannot quit the game there. |
 
 - Controllers that `gilrs` recognises (Xbox-style, PlayStation, and generic pads) are read through `gilrs`, with hot-plug detection and automatic switching between mouse/keyboard and gamepad. No specific model has been tested.
@@ -52,25 +54,29 @@ Open `android/` in Android Studio, or run `android\gradlew.bat assembleDebug` af
 
 ## What’s in the game
 
+- **A run has a goal.** Beat the wave 40 boss to win, then finish or carry on in endless mode. The run is saved after every wave and on Save & Quit; Continue on the main menu brings it back.
+- **Choose your route.** After each boss, pick one of three sectors. Each of the 16 types has its own arena shape, rule and reward, and short events offer a choice between waves.
+- **Shop.** Enemies pay scrap. The shop opens after every boss and once in the middle of each sector, with 53 items in four tiers, item sets, rerolls, locks and selling.
+- **Six ships with four variants each.** Every variant changes how the ship plays. Flying a ship raises its mastery, which unlocks more variants.
 - Dash through an attack for a Perfect Dodge: the dash is refunded and enemies slow down for a moment.
 - Keep hitting a boss to fill its break gauge, then punish it while it is stunned. Each boss also has a named signature attack in phases II and III.
 - Every level adds damage and hull, plus a choice of three cards: 18 mutations, 6 repeatable cores and 8 evolutions. Rare and Epic cards give 2 or 3 levels at once, and every fifth level is a milestone.
 - The pause screen shows your ship's stats and where your damage comes from.
 - Take a mutation to level 3 with its partner to unlock an evolution. Reroll a draft with R (Y on a gamepad).
-- Runs earn Stardust for permanent upgrades in the Hangar. Daily Challenge runs ignore them.
+- Runs earn Stardust for 14 permanent upgrades in the Hangar, with a free respec. Daily Challenge runs ignore them.
 - Between waves, hostile shots and floor hazards clear so you can collect salvage. The wave display counts down and previews scheduled bosses.
 - Four open arena shapes—Circle, Donut, Cross, and Diamond—with clear interior lanes and no cover obstacles blocking player or enemy fire. Arena size can be set from 75% to 140%. Every five-wave sector shifts the arena circuit colors and pulses the rim on entry.
-- 10 enemy roles, each with its own movement and signature move, from Chasers that blink beside you to Engineers that string electric fences between mines. Enemies form squads that hold different sides of you, cut off your path and take turns to press, moving on curves instead of straight at you. They use 12 deterministic squad tactics (Phalanx, Pincer, Crossfire, Stalker Ambush, Swarm Encircle, etc.) and coordinate through the threat-budget attack director. Active elite affixes—Volatile, Shielded, Berserker, and Teleporter—introduce dynamic combat pressure.
+- 16 enemy types, each with its own movement and signature move, from Chasers that blink beside you to Sentinels that shield their squad and Burrowers that erupt from under the floor. After wave 10, waves have themes such as Siege. Enemies form squads that hold different sides of you, cut off your path and take turns to press, moving on curves instead of straight at you. They use 12 deterministic squad tactics (Phalanx, Pincer, Crossfire, Stalker Ambush, Swarm Encircle, etc.) and coordinate through the threat-budget attack director. Active elite affixes—Volatile, Shielded, Berserker, and Teleporter—introduce dynamic combat pressure.
 - Ultra is rare: about one charge every three waves, mostly from bosses, elites and objectives. Taps cycle between Beam, Tri and Shock. At one or two charges, pressing fires immediately. With at least three charges, hold for 0.3 seconds to spend three on Wave or four on Cataclysm.
 - Arena events create tactical openings: telegraphed meteors and solar flares hit enemy ships too, ranged enemies dodge imminent meteor strikes, and nebula clouds shield enemies that remain inside.
 - Eight named bosses—Storm Sovereign, Prisma Overlord, Forge Warden, Brood Matriarch, Gorgon Juggernaut, Ocular Abyss, Origin Nexus, and Eclipse Archon—with health that rises with each boss wave and difficulty. Every boss features dedicated wave escorts, director-gated attack safety, distinct phase shifts, and telegraphed patterns. The in-game Field Guide explains each boss's counterplay.
 - Guns found during a run have base timers of 5–20 seconds. Wave milestones drop weapons into the arena. Collecting the same gun again adds time and raises its mark, up to MK 5. When a timer expires, the Basic Gun returns, and each boss kill raises its mark.
 - Damage, fire-rate and speed pickups are 12-second surges with three tiers. Repeat pickups add time to any timed power-up, up to twice its duration.
 - After every boss, pick a temporary boon and a run reward from two drafts of three cards. The pool has 18 boons, 10 upgrades and 14 unique relics.
-- Power-ups, boss-earned run relics, skins, mutators, daily runs, 35 achievements, replays, and persistent scores. Relics can pull salvage farther away, repair hull after a wave, or turn dash endings into a damaging phase pulse.
+- Power-ups, boss-earned run relics, ships, mutators, daily runs, 35 achievements, replays, and persistent scores. Relics can pull salvage farther away, repair hull after a wave, or turn dash endings into a damaging phase pulse.
 - The Hangar has an Achievements tab that lists every achievement with its category, your completion percentage, progress bars, and secret entries shown as "???". Game-over screens show new unlocks and up to two "almost there" progress lines.
 - Shader-drawn fire, smoke, lightning, plasma and shockwaves, with attack warnings that fill before they strike.
-- Animated menus, keyboard-focused settings navigation, buff countdown rings, boss phase feedback, screen shake controls, reduced-motion options, color-aware enemy palettes, and configurable display settings.
+- Animated menus, keyboard-focused settings navigation, buff countdown rings, boss phase feedback, remappable keys, settings in the pause menu, frame limit and view zoom, screen shake controls, reduced-motion options, and color-aware enemy palettes.
 
 ## Project layout
 
@@ -93,7 +99,8 @@ cargo run --bin plouto -- --replay run.json
 
 Use `--help` to see command options. Replays verify the deterministic simulation result recorded in the file.
 
-- The replay file records `SIMULATION_RULES_VERSION` (currently 27, defined in `plouto_rs\src\sim\replay.rs`). Replays recorded under older rules versions are rejected and must be recorded again.
+- The replay file records `SIMULATION_RULES_VERSION` (currently 30, defined in `plouto_rs\src\sim\replay.rs`). Replays recorded under older rules versions are rejected and must be recorded again.
+- Saved runs work the same way: a save from other simulation rules cannot be continued and pays out its Stardust instead.
 - Recordings include the daily date, runtime settings, resizes, auto-fire changes and each boss reward pick. Recording skips progress and leaderboard submissions. Replay verification never grants achievements.
 
 ## Development

@@ -7,7 +7,7 @@ use plouto_rs::audio::{AudioManager, CUE_SPECS};
 
 use plouto_rs::save::atomic::{atomic_write_json, quarantine, PROGRESS_VERSION};
 use plouto_rs::save::progress::{
-    best_for_date, end_run, ensure_progress_file, load_progress, save_progress, skin_is_unlocked,
+    best_for_date, end_run, ensure_progress_file, load_progress, save_progress,
     RunContext,
 };
 use plouto_rs::save::scores::{load_high_scores, submit_score, top_score};
@@ -613,7 +613,7 @@ fn regular_enemy_roster_survives_a_live_ai_simulation() {
 
     let behaviors = [
         "chaser", "ranged", "charger", "tank", "spitter", "flyer", "sniper", "engineer", "bomber",
-        "swarm", "egg_sac",
+        "swarm", "egg_sac", "sentinel", "splitter", "shard", "tether", "burrower", "harvester", "conductor",
     ];
     for map_type in ["circle", "donut", "cross", "diamond"] {
         for difficulty in ["easy", "normal", "hard"] {
@@ -723,6 +723,7 @@ fn orbiting_auto_fire_bot_sweeps_all_difficulties() {
             if state.game_over {
                 break;
             }
+            plouto_rs::sim::intermission::close_stop(&mut state);
             let reward_choice = state.pending_boss_reward.as_ref().map(|offer| {
                 (
                     offer.temp_options.first().copied(),
@@ -744,6 +745,7 @@ fn orbiting_auto_fire_bot_sweeps_all_difficulties() {
             {
                 plouto_rs::sim::step::apply_mutation_choice(&mut state, key);
             }
+            plouto_rs::sim::sectors::answer_stop(&mut state);
             let radial = state.player.pos.normalized();
             let orbit = if radial.length_squared() > 1.0e-6 {
                 radial.perp()
@@ -976,7 +978,7 @@ fn test_boss_wave_rewards_weapons_and_specials() {
         seed: 777,
         difficulty: "hard".to_string(),
         map_type: "diamond".to_string(),
-        skin_id: "obsidian".to_string(),
+        variant_id: "ember".to_string(),
         ..RunSetup::default()
     };
     setup.runtime.enable_obstacles = true;
@@ -1020,6 +1022,9 @@ fn test_boss_wave_rewards_weapons_and_specials() {
     let perm_key = offer.perm_options[0].key;
     apply_boss_temp_reward(&mut state, temp_key, temp_dur);
     apply_boss_perm_reward(&mut state, perm_key);
+    // The sector choice opens on the next step.
+    step(&mut state, &SimInput::default(), 1.0 / 60.0);
+    plouto_rs::sim::sectors::answer_stop(&mut state);
     assert!(state.pending_boss_reward.is_none());
     assert!(state.active_temp_rewards.iter().any(|r| r.key == temp_key));
     assert!(state.run_permanent_rewards.iter().any(|p| p == perm_key));
@@ -1043,6 +1048,8 @@ fn test_boss_wave_rewards_weapons_and_specials() {
     }
 
     // Test Repulsor, Chain, Echo, Vortex, Afterburn, Shards
+    state.stops.clear();
+    plouto_rs::sim::intermission::close_stop(&mut state);
     state.enemies.clear();
     let target = Enemy::new(
         8801,
@@ -1541,7 +1548,6 @@ fn test_save_persistence_quarantine_migration_and_progression() {
         Some(&json!("keep-me"))
     );
     assert_eq!(summary.progress.best_score, 125_000);
-    assert!(skin_is_unlocked(&summary.progress, "obsidian"));
     assert!(summary
         .progress
         .achievements
@@ -1572,9 +1578,9 @@ fn test_save_persistence_quarantine_migration_and_progression() {
     let p2 = dir.path().join("fresh_progress.json");
     assert!(ensure_progress_file(&p2));
     let mut mod_p = load_progress(&p2);
-    mod_p.selected_skin = "frost".to_string();
+    mod_p.selected_variant = "ember".to_string();
     assert!(save_progress(&p2, &mod_p));
-    assert_eq!(load_progress(&p2).selected_skin, "frost");
+    assert_eq!(load_progress(&p2).selected_variant, "ember");
 
     // 3) Settings v0 -> v1 migration (reduced_shake -> shake_level) & unknown key preservation
     let settings_path = dir.path().join("user_settings.json");

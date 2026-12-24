@@ -111,10 +111,39 @@ pub fn compute_android_world_scale(width: f32, height: f32) -> f32 {
         .clamp(0.45, 8.0)
 }
 
+/// Desktop view zoom in percent; 0 is Auto. Display only: the simulation never sees it.
+static VIEW_ZOOM_PERCENT: AtomicU32 = AtomicU32::new(0);
+
+/// The zoom choices offered in the settings, besides Auto.
+pub const VIEW_ZOOM_STEPS: [u16; 7] = [80, 90, 100, 110, 125, 140, 150];
+
+/// Sets the desktop view zoom in percent; `None` is Auto.
+pub fn set_ui_view_zoom(percent: Option<u16>) {
+    let p = percent.map_or(0, |p| u32::from(p.clamp(80, 150)));
+    VIEW_ZOOM_PERCENT.store(p, Ordering::Relaxed);
+}
+
+/// Auto zoom: 100% up to 1080 lines, then in step with the height, at most 150%.
+pub fn auto_view_zoom(height: f32) -> f32 {
+    (height / 1080.0).clamp(1.0, 1.5)
+}
+
 /// Unified combat-world display scale (physical pixels per simulation unit).
-/// Desktop uses 1:1.
 #[inline]
 pub fn ui_world_scale(width: f32, height: f32) -> f32 {
+    if cfg!(target_os = "android") {
+        return compute_android_world_scale(width, height);
+    }
+    match VIEW_ZOOM_PERCENT.load(Ordering::Relaxed) {
+        0 => auto_view_zoom(height),
+        p => p as f32 / 100.0,
+    }
+}
+
+/// The scale that sizes the simulation's view. It ignores the player's view zoom, so
+/// nothing recorded depends on that setting.
+#[inline]
+pub fn sim_world_scale(width: f32, height: f32) -> f32 {
     if cfg!(target_os = "android") {
         compute_android_world_scale(width, height)
     } else {

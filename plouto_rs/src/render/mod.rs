@@ -1,7 +1,11 @@
 pub mod bloom;
+mod bulwark_fx;
+mod threat_fx;
+pub mod readability;
 pub mod floor;
 pub mod icons;
 pub mod models3d;
+pub mod pacing;
 pub mod particles;
 pub mod player_art;
 pub mod power_fx;
@@ -25,6 +29,7 @@ pub struct GpuContext {
     pub queue: wgpu::Queue,
     pub config: wgpu::SurfaceConfiguration,
     pub size: (u32, u32),
+    present_modes: Vec<wgpu::PresentMode>,
 }
 
 impl GpuContext {
@@ -67,13 +72,8 @@ impl GpuContext {
             .find(|f| f.is_srgb())
             .unwrap_or(caps.formats[0]);
 
-        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
-            wgpu::PresentMode::Mailbox
-        } else if caps.present_modes.contains(&wgpu::PresentMode::AutoVsync) {
-            wgpu::PresentMode::AutoVsync
-        } else {
-            wgpu::PresentMode::Fifo
-        };
+        // The player's frame limit replaces this as soon as the window is up.
+        let present_mode = wgpu::PresentMode::Fifo;
 
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -93,7 +93,17 @@ impl GpuContext {
             queue,
             config,
             size: (w, h),
+            present_modes: caps.present_modes,
         })
+    }
+
+    /// Applies a frame limit's present mode, reconfiguring the surface if it changed.
+    pub fn set_frame_limit(&mut self, limit: pacing::FrameLimit) {
+        let mode = limit.present_mode(&self.present_modes);
+        if mode != self.config.present_mode {
+            self.config.present_mode = mode;
+            self.surface.configure(&self.device, &self.config);
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {

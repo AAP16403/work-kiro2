@@ -3,6 +3,7 @@ pub mod gamepad;
 #[cfg(target_os = "android")]
 #[path = "gamepad_stub.rs"]
 pub mod gamepad;
+pub mod bindings;
 pub mod glyphs;
 pub mod mapping;
 pub mod rumble;

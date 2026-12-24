@@ -10,9 +10,11 @@
 use std::f32::consts::{PI, TAU};
 
 use crate::sim::ai_skill::AiSkill;
+use crate::sim::bulwark;
 use crate::sim::enemy::{swarm_formation_key, Enemy, EnemyRole};
 use crate::sim::math::{clamp_entity_to_map, Vec2};
 use crate::sim::perception::Perception;
+use crate::sim::state::SimState;
 use crate::sim::steer::{resolve_arena_slot, safe_dir};
 
 pub const MAX_SQUADS: usize = 4;
@@ -65,6 +67,12 @@ const fn card(
 
 pub const ENEMY_CARDS: &[EnemyCard] = &[
     card("tank", EnemyRole::Tank, Duty::Vanguard, ("bruisers", 1.0), 4, [165.0, 205.0], 110.0),
+    card("sentinel", EnemyRole::Sentinel, Duty::Vanguard, ("sentinels", 1.0), 3, [165.0, 205.0], 125.0),
+    card("splitter", EnemyRole::Splitter, Duty::Vanguard, ("mitosis", 1.0), 4, [100.0, 140.0], 85.0),
+    card("tether", EnemyRole::Tether, Duty::Striker, ("twins", 1.0), 3, [180.0, 250.0], 180.0),
+    card("burrower", EnemyRole::Burrower, Duty::Skirmisher, ("burrow", 1.0), 3, [170.0, 240.0], 165.0),
+    card("harvester", EnemyRole::Harvester, Duty::Controller, ("harvest", 1.0), 3, [235.0, 310.0], 230.0),
+    card("conductor", EnemyRole::Conductor, Duty::Marksman, ("maestro", 1.0), 4, [320.0, 400.0], 330.0),
     card("chaser", EnemyRole::Chaser, Duty::Striker, ("frontline", 1.0), 1, [185.0, 240.0], 0.0),
     card("charger", EnemyRole::Charger, Duty::Striker, ("frontline", 0.9), 2, [215.0, 265.0], 165.0),
     card("flyer", EnemyRole::Flyer, Duty::Skirmisher, ("pressure", 0.8), 3, [165.0, 245.0], 150.0),
@@ -130,6 +138,8 @@ pub struct SquadState {
     pub anchor: Vec2,
     /// Direction the first squad cuts off: where the player is heading.
     pub front: f32,
+    /// How often squads press: 1 is normal (see `sim/sectors.rs`).
+    pub tempo: f32,
     lane_timer: f32,
     camp_pos: Vec2,
     camp_time: f32,
@@ -138,6 +148,7 @@ pub struct SquadState {
 impl SquadState {
     pub fn new(player_pos: Vec2) -> Self {
         Self {
+            tempo: 1.0,
             squads: [None, None, None, None],
             anchor: player_pos,
             front: 0.0,
@@ -174,6 +185,40 @@ const CAMP_RADIUS: f32 = 115.0;
 const CAMP_S: f32 = 3.0;
 const SWARM_CONTROL_RANGE: f32 = 270.0;
 const SWARM_SIDES: [f32; 3] = [65.0, -75.0, 170.0];
+
+/// The last few enemies of a wave stop keeping their distance after this long without a kill.
+pub const STRAGGLERS: usize = 4;
+const LULL_S: f32 = 16.0;
+const LULL_RAMP_S: f32 = 20.0;
+const HURRY_MAX: f32 = 0.55;
+/// If that does not end it, they grow faster still, so nobody can be led in circles for ever.
+const CHASE_S: f32 = 45.0;
+const CHASE_RAMP_S: f32 = 30.0;
+const CHASE_EXTRA: f32 = 1.2;
+
+/// Keeps the end of a wave from turning into a chase nobody wins: the last enemies speed up, and
+/// Menders with only Menders left to mend join the fight.
+pub fn rouse_stragglers(state: &mut SimState, dt: f32) {
+    let alive = state.enemies.iter().filter(|e| !e.is_dead && e.hp > 0).count();
+    if alive != state.wave_lull_count {
+        state.wave_lull_count = alive;
+        state.wave_lull = 0.0;
+    }
+    state.wave_lull += dt;
+    let boss = state.enemies.iter().any(Enemy::is_boss);
+    let hurry = if boss || alive > STRAGGLERS {
+        0.0
+    } else {
+        ((state.wave_lull - LULL_S) / LULL_RAMP_S).clamp(0.0, 1.0) * HURRY_MAX
+            + ((state.wave_lull - CHASE_S) / CHASE_RAMP_S).clamp(0.0, 1.0) * CHASE_EXTRA
+    };
+    let mends = |e: &Enemy| e.is_elite && e.elite_affix == "mender";
+    let lone = state.enemies.iter().all(mends);
+    for enemy in &mut state.enemies {
+        enemy.ai.hurry = hurry;
+        enemy.ai.lone_mender = lone;
+    }
+}
 
 pub fn wrap_pi(a: f32) -> f32 {
     (a + PI).rem_euclid(TAU) - PI
@@ -437,7 +482,8 @@ pub fn plan_posts(
     }
 
     // Turns. Only some squads press at once, so there is always something to answer and a way out.
-    let limit = if wave >= 10 && alive.len() >= 3 { 2 } else { 1 } + usize::from(squeeze > 0.5);
+    let limit = if wave >= 10 && alive.len() >= 3 { 2 } else { 1 } + usize::from(squeeze > 0.5)
+        + usize::from(state.tempo > 1.5);
     let mut pressing = alive
         .iter()
         .filter(|&&s| state.squads[s].as_ref().is_some_and(|q| q.phase == Phase::Press))
@@ -460,8 +506,8 @@ pub fn plan_posts(
                 squad.turns += 1;
                 (Phase::Press, PRESS_S * vary)
             }
-            Phase::Press => (Phase::Regroup, REGROUP_S * vary),
-            Phase::Regroup => (Phase::Stalk, STALK_S * vary / skill.coordination),
+            Phase::Press => (Phase::Regroup, REGROUP_S * vary / state.tempo),
+            Phase::Regroup => (Phase::Stalk, STALK_S * vary / skill.coordination / state.tempo),
         };
     }
 
@@ -478,6 +524,11 @@ pub fn plan_posts(
         squad.formation = choose_formation(&duties);
         let squad = squad.clone();
         let shield = members.iter().find(|m| m.0 == Duty::Vanguard).map(|m| enemies[m.2].pos);
+        // A raised shield is something to shoot from behind.
+        let cover = members
+            .iter()
+            .find(|m| m.0 == Duty::Vanguard && bulwark::is_up(&enemies[m.2]))
+            .map(|m| enemies[m.2].pos);
         for (n, &(duty, _, i)) in members.iter().enumerate() {
             let seat = n - duties.iter().position(|d| *d == duty).unwrap_or(0);
             let same = duties.iter().filter(|d| **d == duty).count();
@@ -524,7 +575,16 @@ pub fn plan_posts(
             let bearing = squad.bearing + if escort { 0.0 } else { angle };
             let mut pos = state.anchor + Vec2::new(bearing.cos(), bearing.sin()) * radius;
             let pad = e.radius + 6.0;
-            if let (Duty::Controller, EnemyRole::Engineer, Some(tank)) = (duty, e.role, shield) {
+            let depth_behind = match (duty, e.role) {
+                (Duty::Gunner, _) => Some(62.0),
+                (Duty::Marksman, _) => Some(118.0),
+                (Duty::Controller, EnemyRole::Engineer) => Some(90.0),
+                _ => None,
+            };
+            if let (Some(cover), Some(behind)) = (cover, depth_behind) {
+                let post = bulwark::shadow_post(cover, state.anchor, behind, seat, same);
+                pos = clamp_entity_to_map(post, room_radius, pad, map_type);
+            } else if let (Duty::Controller, EnemyRole::Engineer, Some(tank)) = (duty, e.role, shield) {
                 // Engineers repair and cover the tank, so they walk behind it.
                 pos = tank + safe_dir(tank - state.anchor, Vec2::new(1.0, 0.0)) * 78.0;
                 pos = clamp_entity_to_map(pos, room_radius, pad, map_type);

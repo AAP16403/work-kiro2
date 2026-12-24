@@ -26,19 +26,23 @@ use crate::sim::config::{
     PICKUP_PULL_NEARBY_GAIN, PICKUP_RADIUS_NORMAL, PICKUP_RADIUS_SPECIAL,
 };
 use crate::sim::director::AttackDirector;
+use crate::sim::bulwark;
+use crate::sim::threats;
 use crate::sim::drone::update_drone;
+use crate::sim::victory;
 use crate::sim::enemy::{assign_run_keys, boss_title, swarm_formation_key, Enemy, EnemySubState};
-use crate::sim::events::{begin_wave_event, end_wave_event, update_arena_event, ArenaEvent};
+use crate::sim::events::{begin_wave_event, build_wave_event, end_wave_event, update_arena_event, ArenaEvent};
 use crate::sim::hazards::{LaserBeam, PendingSplit, Trap, UltraWave};
 use crate::sim::layout::resolve_circle_obstacles;
 use crate::sim::level::{
-    enemy_stats, maybe_spawn_wave_powerup, spawn_loot_on_enemy_death, spawn_wave_enemies,
+    enemy_stats, maybe_spawn_wave_powerup, spawn_loot_on_enemy_death, spawn_wave_after,
 };
 use crate::sim::locomotion::{self, MoveIntent};
 use crate::sim::math::{
     clamp_entity_to_map, dist, dist_sq, mortar_landing_target, point_segment_distance_sq,
     segment_circle_first_hit_t, Vec2,
 };
+use crate::sim::items::Stat;
 use crate::sim::mutations::{enemy_xp_value, roll_mutation_offer};
 use crate::sim::mutators::{shape_enemy_volley, steer_velocity, tick_shield_regen};
 use crate::sim::objectives::{
@@ -98,8 +102,10 @@ fn trigger_dash(state: &mut SimState, direction: Vec2, events: &mut Vec<SimEvent
                 (state.player.boost_energy + 16.0).min(state.player.boost_max_energy);
         }
         trigger_dash_missiles(state, events);
+        crate::sim::items::on_dash(state);
         state.focus.armed = true;
         crate::sim::evolution::on_dash(state, events);
+        crate::sim::ships::on_dash(state, events);
         state.run_stats.on_dash();
         events.push(SimEvent::Audio {
             clip: "dash",
@@ -230,13 +236,28 @@ fn resolve_player_damage(
         return result;
     }
 
+    if std::mem::take(&mut state.items.block_ready) {
+        result.rejected = Some(DamageRejection::Invulnerable);
+        state.player.invincibility_timer = candidate.grace_seconds.max(0.5);
+        events.push(SimEvent::Popup {
+            pos: state.player.pos,
+            text: "BLOCKED".to_string(),
+            color: [160, 210, 130],
+            big: true,
+        });
+        events.push(SimEvent::DamageResolved(result));
+        return result;
+    }
+
     let mut amount = candidate.raw_damage;
     if state.player.is_boosting {
         amount = (((amount as f32) * (1.0 - BOOST_DAMAGE_REDUCTION)).round() as i32).max(1);
     }
     let mut mult = state.incoming_damage_mult
         * state.temp_mods.incoming_damage
-        * crate::sim::power::wave_threat_mult(state.wave);
+        * crate::sim::power::wave_threat_mult(state.wave)
+        * state.items.stats.value(Stat::Armour)
+        * victory::current_mult(state).damage;
     if matches!(
         candidate.source,
         "enemy contact" | "boss contact" | "boost ram contact"
@@ -314,6 +335,18 @@ fn resolve_player_damage(
         state.add_shake(hp_shake, None);
         state.score.on_player_hit();
     }
+    // Hangar Second Wind.
+    if state.player.hp <= 0 && !state.revived && state.meta.revives() {
+        state.revived = true;
+        state.player.hp = (state.player.max_hp * 3 / 10).max(1);
+        state.player.invincibility_timer = 2.0;
+        events.push(SimEvent::Popup {
+            pos: state.player.pos,
+            text: "SECOND WIND".to_string(),
+            color: [125, 240, 165],
+            big: true,
+        });
+    }
     result.killed = state.player.hp <= 0;
     events.push(SimEvent::DamageResolved(result));
     result
@@ -389,6 +422,20 @@ pub(crate) fn damage_enemy_idx(
         events.push(SimEvent::DamageResolved(result));
         return result;
     }
+    if state.enemies[idx].is_buried() {
+        let result = DamageResult {
+            source,
+            target: DamageTarget::Enemy(target_id),
+            raw_damage: amount,
+            adjusted_damage: 0,
+            shield_damage: 0,
+            health_damage: 0,
+            rejected: Some(DamageRejection::MissingTarget),
+            killed: false,
+        };
+        events.push(SimEvent::DamageResolved(result));
+        return result;
+    }
     let pos = state.enemies[idx].pos;
     let raw_damage = amount;
     let direct_gun_hit = matches!(
@@ -444,6 +491,11 @@ pub(crate) fn damage_enemy_idx(
         let mut bonus = 1.0 + execute_bonus(&state.mutations, &state.enemies[idx]);
         if state.enemies[idx].is_boss() && state.enemies[idx].is_chilled(state.time) {
             bonus += CHILL_BOSS_BONUS[state.mutations.stacks_of("cryo_rounds").min(3) as usize];
+        }
+        if state.enemies[idx].is_boss() {
+            bonus += state.items.stats.value(Stat::BossDamage) - 1.0;
+        } else if state.enemies[idx].is_elite {
+            bonus += state.items.stats.value(Stat::EliteDamage) - 1.0;
         }
         amount = (amount as f32 * bonus).round() as i32;
         if state.enemies[idx].is_boss() {
@@ -818,6 +870,7 @@ fn kill_enemy_inner(
     }
     let e = state.enemies.remove(idx);
     remove_telegraph(&mut state.lasers, e.ai.telegraph_beam_id);
+    threats::on_death(state, &e, events);
 
     let behavior = e.behavior.clone();
     if behavior.starts_with("boss_") {
@@ -967,7 +1020,10 @@ fn kill_enemy_inner(
     }
 
     let cur_weapon = state.player.current_weapon.clone();
-    state.pity.drop_mult = scavenger_drop_mult(&state.mutations);
+    state.pity.drop_mult =
+        scavenger_drop_mult(&state.mutations)
+            * crate::sim::ships::luck_mult(state)
+            * state.items.stats.value(Stat::PowerupDrop);
     state.pity.hull_frac = state.player.hp as f32 / state.player.max_hp.max(1) as f32;
     spawn_loot_on_enemy_death(
         &behavior,
@@ -992,7 +1048,13 @@ fn kill_enemy_inner(
     } else {
         1.0
     };
+    let mult = if e.is_elite && state.sector.rules.elites_pay_double {
+        mult * 2.0
+    } else {
+        mult
+    };
     state.score.on_enemy_kill(&behavior, mult);
+    crate::sim::sectors::on_kill(state, e.id, e.pos, behavior.starts_with("boss_"), events);
     if credit {
         let boss = behavior.starts_with("boss_");
         state.run_stats.on_kill(e.is_elite, boss, state.score.combo);
@@ -1014,9 +1076,11 @@ fn kill_enemy_inner(
     }
 
     if credit {
-        let double_elites = state.rules.elite_chance_mult >= 1.9;
+        let double_elites =
+            state.rules.elite_chance_mult >= 1.9 || state.sector.rules.elites_pay_double;
         let xp_gain = enemy_xp_value(&behavior, e.is_elite, double_elites);
         grant_xp(state, xp_gain, events);
+        crate::sim::items::on_kill(state, &behavior, e.is_elite, e.pos, events);
         crate::sim::evolution::on_kill(state);
         let cap_gain = if behavior.starts_with("boss_") {
             ULTRA_CHARGE_BOSS
@@ -1074,6 +1138,13 @@ fn kill_enemy_inner(
             trigger_volatile_kill(state, e.pos, vol_stacks, events);
         }
     }
+
+    crate::sim::ships::on_kill(
+        state,
+        e.pos,
+        e.is_elite || behavior.starts_with("boss_"),
+        events,
+    );
 }
 
 fn chain_from(state: &mut SimState, origin: Vec2, events: &mut Vec<SimEvent>) {
@@ -1145,6 +1216,7 @@ fn explode_player_shell(
         "mortar" => crate::sim::config::PLAYER_MORTAR_BLAST_RADIUS,
         _ => return,
     };
+    let radius = radius * state.items.stats.value(Stat::BlastSize);
     let targets: Vec<(u64, f32)> = state
         .enemies
         .iter()
@@ -1169,12 +1241,14 @@ fn explode_player_shell(
         damage_enemy_idx(state, idx, damage, p.is_crit, source, events);
         if state.enemies[idx].hp <= 0 {
             let epos = state.enemies[idx].pos;
+            state.items.blast_kill = true;
             if state.runtime.enable_powerup_edges {
                 kill_enemy_by_id(state, id, true, true, events);
             } else {
                 kill_enemy_by_id(state, id, true, false, events);
                 chain_from(state, epos, events);
             }
+            state.items.blast_kill = false;
         }
     }
     let (blast_color, blast_ttl) = if p.projectile_type == "mortar" {
@@ -1254,6 +1328,10 @@ fn explode_enemy_bomb(state: &mut SimState, p: &Projectile, events: &mut Vec<Sim
     });
     if dist_sq(p.pos, state.player.pos) <= blast_r * blast_r {
         damage_player(state, blast_dmg, "enemy bomb", PLAYER_HIT_GRACE_SECONDS);
+    }
+    if p.weapon_name == crate::sim::behaviors::SKIP_BOMB {
+        let next = crate::sim::behaviors::skip_bomb(p, state.room_radius, &state.map_type);
+        state.projectiles.push(next);
     }
     if p.source == "boss_trapmaster" {
         let pool_dmg = (blast_dmg as f32 * 0.65).round().max(6.0) as i32;
@@ -1996,12 +2074,14 @@ pub fn reroll_mutation_offer(state: &mut SimState) -> bool {
     true
 }
 
-fn grant_xp(state: &mut SimState, raw_xp: i32, events: &mut Vec<SimEvent>) {
+pub(crate) fn grant_xp(state: &mut SimState, raw_xp: i32, events: &mut Vec<SimEvent>) {
     if raw_xp <= 0 || state.player.hp <= 0 {
         return;
     }
-    let mult = 
-        state.current_archetype().xp_mult * state.mutations.xp_mult() * state.meta.xp_mult();
+    let mult = state.current_archetype().xp_mult
+        * state.mutations.xp_mult()
+        * state.meta.xp_mult()
+        * state.items.stats.value(Stat::Xp);
     let gained = ((raw_xp as f32) * mult).round().max(1.0) as i32;
     state.xp += gained;
     while state.xp >= state.xp_next {
@@ -2041,7 +2121,8 @@ fn charge_ultra_capacitor(state: &mut SimState, amount: f32, events: &mut Vec<Si
     let mult = (state.current_archetype().ultra_charge_mult
         * state.mutations.ultra_charge_mult()
         * state.meta.ultra_charge_mult()
-        * state.score.overdrive_tier().ultra_charge_mult())
+        * state.score.overdrive_tier().ultra_charge_mult()
+        * state.items.stats.value(Stat::UltraCharge))
     .min(ULTRA_CHARGE_MULT_CAP);
     state.ultra_capacitor += amount * mult;
     while state.ultra_capacitor >= ULTRA_CAPACITOR_COST
@@ -2061,6 +2142,7 @@ fn charge_ultra_capacitor(state: &mut SimState, amount: f32, events: &mut Vec<Si
 
 fn maybe_open_pending_mutation_draft(state: &mut SimState, events: &mut Vec<SimEvent>) {
     if state.game_over
+        || state.victory_pending
         || state.player.hp <= 0
         || state.pending_boss_reward.is_some()
         || state.pending_mutation_offer.is_some()
@@ -2179,7 +2261,7 @@ fn trigger_volatile_kill(
     events: &mut Vec<SimEvent>,
 ) {
     let volt = state.mutations.volt_mult();
-    let radius = (74.0 + (stacks as f32) * 14.0) * volt;
+    let radius = (74.0 + (stacks as f32) * 14.0) * volt * state.items.stats.value(Stat::BlastSize);
     let frac = 0.25 + (stacks as f32) * 0.15;
     let dmg = ((state.effective_player_damage() as f32) * frac * 1.45 * volt)
         .round()
@@ -2286,7 +2368,9 @@ fn complete_loot_drone(state: &mut SimState, pos: Vec2, events: &mut Vec<SimEven
             None,
         ));
     }
-    events.push(SimEvent::ObjectiveCompleted {
+    let reward = crate::sim::items::SCRAP_OBJECTIVE + state.wave / 2;
+    crate::sim::items::pay(state, reward as f32, pos, events);
+                events.push(SimEvent::ObjectiveCompleted {
         pos,
         label: "LOOT DRONE DOWN!",
     });
@@ -2322,7 +2406,7 @@ fn tick_elite_menders(
             continue;
         }
         enemy.ai.mender_cd = (enemy.ai.mender_cd - enemy_dt).max(0.0);
-        if enemy.ai.mender_cd <= 0.0 {
+        if enemy.ai.mender_cd <= 0.0 && !enemy.ai.lone_mender {
             enemy.ai.mender_cd = ELITE_MENDER_INTERVAL;
             pulses.push((enemy.id, enemy.pos));
         }
@@ -2530,12 +2614,34 @@ fn tick_active_elites(state: &mut SimState, enemy_dt: f32, events: &mut Vec<SimE
     }
 }
 
+/// Rolls and offers the reward for a cleared boss wave.
+pub(crate) fn open_boss_reward(state: &mut SimState, events: &mut Vec<SimEvent>) {
+    let (temp_options, perm_options) = roll_boss_rewards(
+        &state.active_temp_rewards,
+        &state.last_reward_temp_key,
+        &state.last_reward_perm_key,
+        &state.player,
+        state.dash_cd_mult,
+        &state.run_permanent_rewards,
+        state.rules.pickups_enabled,
+        &mut state.rng,
+    );
+    state.pending_boss_reward = Some(BossRewardOffer {
+        temp_options,
+        perm_options,
+    });
+    events.push(SimEvent::Audio {
+        clip: "reward_open",
+        volume: 0.8,
+        pitch_jitter: 0.0,
+        min_gap: 0.0,
+    });
+    events.push(SimEvent::BossRewardOpened);
+}
+
 pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent> {
     let mut events = Vec::with_capacity(16);
-    if state.game_over
-        || state.pending_boss_reward.is_some()
-        || state.pending_mutation_offer.is_some()
-    {
+    if state.game_over || crate::sim::intermission::waiting(state) {
         return events;
     }
 
@@ -2555,6 +2661,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     }
     state.pending_player_damage.clear();
     state.chain_hops_this_step = 0;
+    let hull_before = (state.player.hp, state.player.max_hp);
 
     state.time += dt;
     tick_powerups(&mut state.powerups, dt);
@@ -2637,6 +2744,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     // Spawn next wave when cooldown elapsed
     if !state.wave_active && (state.time - state.last_wave_clear) >= WAVE_COOLDOWN_S {
         state.wave_active = true;
+        crate::sim::items::on_wave_start(state);
         let barrier = CORE_BARRIER * state.mutations.stacks_of("core_barrier") as i32;
         restore_reward_shield(
             state,
@@ -2655,21 +2763,27 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 dash_cd_mult,
             );
         }
-        let spawned = spawn_wave_enemies(
+        let deep = victory::current_mult(state);
+        state.run_stats.depth = victory::depth(state);
+        let spawned = spawn_wave_after(
             state.wave,
             &state.difficulty,
             &state.map_type,
             state.room_radius,
-            state.max_enemies,
-            &state.rules,
+            crate::sim::sectors::enemy_cap(state, state.max_enemies + deep.extra_enemies),
+            &crate::sim::sectors::spawn_rules(state),
             state.player.pos,
             &mut state.next_entity_id,
+            &mut state.wave_theme,
             &mut state.rng,
         );
         state.enemy_combo_value = spawned.combo_value;
         state.enemy_combo_text = spawned.combo_text;
         let intro_hint = spawned.intro_hint;
+        let theme_name = spawned.theme_name;
         for mut e in spawned.enemies {
+            victory::harden(&mut e, deep);
+            crate::sim::sectors::shape_enemy(state, &mut e);
             assign_run_keys(&mut e, &mut state.enemy_spawn_count);
             state.enemies.push(e);
         }
@@ -2682,6 +2796,16 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             &state.map_type,
             &mut state.rng,
         );
+        if let Some(choice) = state.sector.rules.forced_event {
+            state.arena_event = build_wave_event(
+                choice,
+                state.wave,
+                state.room_radius,
+                &state.map_type,
+                &mut state.rng,
+            );
+        }
+        crate::sim::sectors::on_wave_start(state, &mut events);
         state.objective = spawn_wave_objective(
             state.wave,
             is_boss_wave,
@@ -2726,17 +2850,26 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             } else {
                 format!(
                     "{}  -  {} hostiles{}",
-                    state.difficulty.to_ascii_uppercase(),
+                    theme_name.map_or_else(|| state.difficulty.to_ascii_uppercase(), str::to_string),
                     state.enemies.len(),
                     suffix
                 )
             };
-            events.push(SimEvent::Banner {
-                title: format!("WAVE {:02}", state.wave),
-                subtitle,
-                color: [200, 230, 255],
-                duration: 2.0,
-            });
+            if victory::starts_depth(state) {
+                events.push(SimEvent::Banner {
+                    title: format!("DEPTH {}", victory::depth(state)),
+                    subtitle: format!("WAVE {:02}  -  Enemies are tougher and hit harder", state.wave),
+                    color: [255, 203, 125],
+                    duration: 2.6,
+                });
+            } else {
+                events.push(SimEvent::Banner {
+                    title: format!("WAVE {:02}", state.wave),
+                    subtitle,
+                    color: [200, 230, 255],
+                    duration: 2.0,
+                });
+            }
         }
     }
 
@@ -2983,6 +3116,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 state.score.combo = (state.score.combo + 2.0).min(crate::sim::score::COMBO_MAX);
                 state.score.best_combo = state.score.best_combo.max(state.score.combo);
                 state.score.combo_timer = 0.0;
+                let reward = crate::sim::items::SCRAP_OBJECTIVE + state.wave / 2;
+                crate::sim::items::pay(state, reward as f32, pos, &mut events);
                 events.push(SimEvent::ObjectiveCompleted {
                     pos,
                     label: "RING OVERCHARGED!",
@@ -3163,7 +3298,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     let perception = build_perception(state, &mut mem, input, player_vel, dash_ended, enemy_dt);
     state.perception_mem = mem;
 
-    if state.runtime.enable_afterburn {
+    if state.runtime.enable_afterburn || crate::sim::ships::leaves_fire(state) {
         if state.player.is_dashing {
             state.afterburn.maybe_drop(state.player.pos, state.time);
         }
@@ -3203,7 +3338,11 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         let muzzle = state.player.pos + aim * muzzle_offset;
         if laser_active {
             let beam_len = state.room_radius * 1.6;
-            let end = muzzle + aim * beam_len;
+            let mut end = muzzle + aim * beam_len;
+            let blocked = bulwark::beam_block(&state.enemies, muzzle, end);
+            if let Some((_, at)) = blocked {
+                end = at;
+            }
             let dmg = ((state.effective_player_damage() as f32) * 0.9) as i32 + 14;
             let bid = state.alloc_id();
             let beam = LaserBeam::new(muzzle, end, dmg, 20.0, 0.08, 0.0, [255, 255, 160], "player")
@@ -3231,6 +3370,9 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 .map(|e| e.id)
                 .collect();
             let chains = state.runtime.enable_powerup_edges;
+            if let Some((shield, at)) = blocked {
+                bulwark::damage(state, shield, dmg, at, &mut events);
+            }
             for eid in hit_ids {
                 if let Some(idx) = state.enemies.iter().position(|e| e.id == eid) {
                     damage_enemy_idx(state, idx, dmg, false, "laser pickup", &mut events);
@@ -3250,7 +3392,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 * mastery_mult(state.weapon_mark());
             let twin_stacks = state.mutations.stacks_of("twin_barrels") as usize;
             let spd_mult = state.current_archetype().projectile_speed_mult
-                * state.mutations.projectile_speed_mult();
+                * state.mutations.projectile_speed_mult()
+                * state.items.stats.value(Stat::ProjectileSpeed);
             let extra_pierce = state.current_archetype().base_pierce
                 + state.mutations.extra_pierce()
                 + state.score.overdrive_tier().extra_pierce();
@@ -3766,6 +3909,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             child.radius + 6.0,
             &state.map_type,
         );
+        let deep = victory::current_mult(state);
+        victory::harden(&mut child, deep);
         assign_run_keys(&mut child, &mut state.enemy_spawn_count);
         if !child.is_boss() {
             live_non_boss += 1;
@@ -3813,6 +3958,19 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         }
     }
 
+    if let Some(dir) = bulwark::tick(state, enemy_dt, &mut events) {
+        if state.player.invincibility_timer <= 0.0 {
+            let damage = (14 + state.wave / 3).min(22);
+            // Ordinary grace: the shove already puts space between them.
+            damage_player(state, damage, "sentinel bash", PLAYER_HIT_GRACE_SECONDS);
+            bulwark::shove(state, dir, player_radius * 2.0 + 4.0);
+        }
+    }
+
+    for hit in threats::tick(state, enemy_dt, &mut events) {
+        damage_player(state, hit.amount, hit.source, PLAYER_HIT_GRACE_SECONDS);
+    }
+
     // Clamp enemies + obstacle resolve + player-enemy contact checks
     let p_pad = player_radius * 2.0 + 4.0;
     let live_ids: Vec<u64> = state
@@ -3826,7 +3984,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             continue;
         };
         // A leaping Juggernaut is overhead until it lands.
-        let airborne = state.enemies[idx].ai.sub_state == EnemySubState::BruteLeap;
+        let airborne = state.enemies[idx].ai.sub_state == EnemySubState::BruteLeap
+            || state.enemies[idx].is_buried();
         let rad = state.enemies[idx].radius;
         let enemy_pad = rad + 6.0;
         state.enemies[idx].pos = clamp_entity_to_map(
@@ -3862,6 +4021,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                         * state.current_archetype().ram_damage_mult)
                         .round() as i32;
                     damage_enemy_idx(state, idx, ram_damage, true, "boost ram", &mut events);
+                    crate::sim::ships::on_ram(state);
                     if state.player.dash_charges < state.player.dash_max_charges
                         && has_relic(&state.run_permanent_rewards, "relic_feedback_coil")
                     {
@@ -3929,10 +4089,25 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 state.perception_mem.player_knocked_back = true;
             } else if stunned {
                 // Stunned non-boss enemies do not damage on passive contact
+            } else if bulwark::carries_shield(state.enemies[idx].role)
+                || matches!(
+                    state.enemies[idx].role,
+                    crate::sim::enemy::EnemyRole::Splitter | crate::sim::enemy::EnemyRole::Burrower
+                )
+            {
+                // It does not burst on touch: it gives ground, and only its bash hurts.
+                let away = crate::sim::steer::safe_dir(epos - state.player.pos, Vec2::new(1.0, 0.0));
+                state.enemies[idx].pos = clamp_entity_to_map(
+                    state.player.pos + away * (hit_r + 1.0),
+                    state.room_radius,
+                    enemy_pad,
+                    &state.map_type,
+                );
             } else {
                 let damage = match state.enemies[idx].behavior.as_str() {
                     "swarm" => 6,
                     "tank" => 12,
+                    "shard" => 6,
                     _ => ENEMY_CONTACT_DAMAGE,
                 };
                 damage_player(state, damage, "enemy contact", 0.18);
@@ -3942,7 +4117,9 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     }
 
     // Afterburn tick
-    if state.runtime.enable_afterburn && !state.afterburn.segments.is_empty() {
+    if (state.runtime.enable_afterburn || crate::sim::ships::leaves_fire(state))
+        && !state.afterburn.segments.is_empty()
+    {
         let ab_enemies: Vec<(u64, Vec2, bool)> = state
             .enemies
             .iter()
@@ -3990,7 +4167,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     let homing_targets: Vec<(u64, Vec2)> = state
         .enemies
         .iter()
-        .filter(|e| !e.is_dead && e.hp > 0)
+        .filter(|e| !e.is_dead && e.hp > 0 && !e.is_buried())
         .map(|e| (e.id, e.pos))
         .collect();
     let player_homing_active = timed_active(state.player.homing_until, state.time);
@@ -4012,7 +4189,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         0
     }) + state.mutations.extra_bounces()
         + if diamond_map { 1 } else { 0 }
-        + if state.rules.ricochet_chaos { 1 } else { 0 };
+        + if state.rules.ricochet_chaos { 1 } else { 0 }
+        + crate::sim::ships::extra_bounces(state);
     let split_on_bounce = state.mutations.stacks_of("ricochet_split") > 0;
     let mut split_spawns: Vec<Projectile> = Vec::new();
     let mut pi = 0;
@@ -4201,12 +4379,25 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             let mut candidates: Vec<(usize, f32, u64, Vec2)> = state
                 .enemies
                 .iter()
-                .filter(|e| !e.is_dead && e.hp > 0 && !state.projectiles[i].hit_ids.contains(&e.id))
+                .filter(|e| {
+                    !e.is_dead && e.hp > 0 && !e.is_buried() && !state.projectiles[i].hit_ids.contains(&e.id)
+                })
                 .filter_map(|e| {
                     projectile_circle_impact(&state.projectiles[i], e.pos, e.radius + pr)
                         .map(|(path_order, hit_t, impact)| (path_order, hit_t, e.id, impact))
                 })
                 .collect();
+            // Raised shields are contacts of their own, met in path order with the bodies.
+            for e in &state.enemies {
+                let shot = &state.projectiles[i];
+                let key = e.id | bulwark::SHIELD_BIT;
+                if shot.hit_ids.contains(&key) {
+                    continue;
+                }
+                if let Some((leg, t, at)) = bulwark::intercept(e, shot, pr) {
+                    candidates.push((leg, t, key, at));
+                }
+            }
             candidates.sort_by(|a, b| {
                 a.0.cmp(&b.0)
                     .then_with(|| a.1.total_cmp(&b.1))
@@ -4218,6 +4409,27 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             while candidate_idx < candidates.len() {
                 let (_, _, eid, impact) = candidates[candidate_idx];
                 candidate_idx += 1;
+                if eid & bulwark::SHIELD_BIT != 0 {
+                    let Some(si) = state.enemies.iter().position(|e| {
+                        e.id == eid & !bulwark::SHIELD_BIT && bulwark::is_up(e)
+                    }) else {
+                        continue;
+                    };
+                    let shot = &mut state.projectiles[i];
+                    shot.hit_ids.push(eid);
+                    let force = shot.damage;
+                    if bulwark::pierces(shot) {
+                        shot.damage = (shot.damage / 2).max(1);
+                        bulwark::damage(state, si, force, impact, &mut events);
+                        continue;
+                    }
+                    bulwark::damage(state, si, force, impact, &mut events);
+                    let mut removed = state.projectiles.swap_remove(i);
+                    removed.pos = impact;
+                    resolve_player_projectile_retirement(state, &removed, None, &mut events);
+                    projectile_retired = true;
+                    break;
+                }
                 let Some(ei) = state
                     .enemies
                     .iter()
@@ -4262,6 +4474,9 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                     color: ecolor,
                 });
 
+                if state.projectiles[i].pierce_left > 0 {
+                    crate::sim::ships::on_pierce(state, eid, epos);
+                }
                 if state.mutations.stacks_of("cryo_rounds") > 0 {
                     state.enemies[ei].chill_until = state.time + CHILL_SECONDS;
                 }
@@ -4426,6 +4641,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                             );
                             sac.ai.hatch_timer = 3.5;
                             sac.ai.max_hatch_timer = 3.5;
+                            let deep = victory::current_mult(state);
+                            victory::harden(&mut sac, deep);
                             assign_run_keys(&mut sac, &mut state.enemy_spawn_count);
                             state.enemies.push(sac);
                             events.push(SimEvent::Shockwave {
@@ -4608,7 +4825,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             // Rolling through the front spends it, so it cannot catch the end of the dash.
             ring.hit_done = true;
             if !state.player.is_dashing && ring.damage > 0 {
-                let damage = ring.damage;
+                let damage = ring.front_damage();
                 damage_player(state, damage, "ground shockwave", PLAYER_HIT_GRACE_SECONDS);
             }
         }
@@ -4906,7 +5123,10 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     } else {
         0.0
     };
-    let mag_bonus = state.temp_mods.magnet + relic_magnet_bonus + state.mutations.magnet_bonus();
+    let mag_bonus = state.temp_mods.magnet
+        + relic_magnet_bonus
+        + state.mutations.magnet_bonus()
+        + state.items.stats.value(Stat::PickupReach);
     let mut pui = 0;
     while state.player.hp > 0 && pui < state.powerups.len() {
         let is_special = matches!(state.powerups[pui].kind.as_str(), "weapon" | "ultra");
@@ -4915,7 +5135,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         } else {
             MAGNET_RADIUS_NORMAL
         };
-        let mag_r = (base_mag + mag_bonus) * mag_r_mult;
+        let mag_r =
+            (base_mag + mag_bonus) * mag_r_mult * crate::sim::ships::magnet_reach(state);
         let mut d2 = dist_sq(state.powerups[pui].pos, state.player.pos);
         if d2 > 1e-12 && d2 < mag_r * mag_r {
             let d = d2.sqrt();
@@ -4940,7 +5161,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             });
             let rare = is_rare_powerup(&pu.kind);
             let previous_fire_rate = state.effective_player_fire_rate();
-            state.player.powerup_time_mult = scavenger_time_mult(&state.mutations);
+            state.player.powerup_time_mult = scavenger_time_mult(&state.mutations)
+                * state.items.stats.value(Stat::PowerupTime);
             let outcome = apply_powerup(
                 &mut state.player,
                 &pu,
@@ -4961,6 +5183,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 }
             }
             shorten_pending_fire_cooldown(state, previous_fire_rate);
+            crate::sim::ships::on_pickup(state);
             state.run_stats.on_pickup();
             events.push(SimEvent::Audio {
                 clip: match outcome.sound {
@@ -5022,6 +5245,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         }
     }
 
+    crate::sim::squads::rouse_stragglers(state, enemy_dt);
     tick_elite_menders(state, enemy_dt, dt, &mut events);
     tick_engineer_support(state, enemy_dt, dt, &mut events);
     tick_active_elites(state, enemy_dt, &mut events);
@@ -5118,31 +5342,24 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         );
 
         state.score.on_wave_clear(cleared_wave);
+        crate::sim::sectors::on_wave_clear(state, cleared_wave % boss_every == 0);
+        crate::sim::items::on_wave_clear(state, cleared_wave, &mut events);
+        crate::sim::intermission::queue_after_wave(
+            state,
+            cleared_wave,
+            cleared_wave % boss_every == 0,
+        );
         events.push(SimEvent::WaveCleared(cleared_wave));
 
-        if cleared_wave % boss_every == 0 {
-            let (temp_options, perm_options) = roll_boss_rewards(
-                &state.active_temp_rewards,
-                &state.last_reward_temp_key,
-                &state.last_reward_perm_key,
-                &state.player,
-                state.dash_cd_mult,
-                &state.run_permanent_rewards,
-                state.rules.pickups_enabled,
-                &mut state.rng,
-            );
-            state.pending_boss_reward = Some(BossRewardOffer {
-                temp_options,
-                perm_options,
-            });
-            events.push(SimEvent::Audio {
-                clip: "reward_open",
-                volume: 0.8,
-                pitch_jitter: 0.0,
-                min_gap: 0.0,
-            });
-            events.push(SimEvent::BossRewardOpened);
+        if !victory::check_win(state, cleared_wave, &mut events) && cleared_wave % boss_every == 0 {
+            open_boss_reward(state, &mut events);
         }
+    }
+    // The sim stops here until the player answers, so no impact is left shaking the view.
+    if state.victory_pending {
+        state.hitstop = 0.0;
+        state.shake = 0.0;
+        hit_shake = 0.0;
     }
 
     if hit_shake > 0.0 {
@@ -5162,6 +5379,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         // player is not asked to pick a reward while dead.
         state.pending_boss_reward = None;
         state.pending_mutation_offer = None;
+        state.victory_pending = false;
         // Record the final run numbers inside the sim so the replay hash (which includes
         // RunStats) matches what replay_and_verify reproduces. `finish` is idempotent.
         let best_combo = state.score.best_combo;
@@ -5172,7 +5390,11 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         state.game_over = true;
         events.push(SimEvent::GameOver);
     } else {
+        crate::sim::ships::tick(state, dt, &mut events);
+        crate::sim::sectors::on_step(state, hull_before, &mut events);
         maybe_open_pending_mutation_draft(state, &mut events);
+        crate::sim::sectors::bless_draft(state);
+        crate::sim::intermission::advance(state, &mut events);
     }
 
     events

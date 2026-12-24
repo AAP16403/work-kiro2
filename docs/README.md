@@ -57,3 +57,7 @@ Working rule from the current plans: do not launch the game window. Headless `ca
 - `design\GAMEPAD.md`: Gamepad support as implemented on 2026-11-17: supported controllers, bindings, menu navigation, settings, and rumble. Not tested on real hardware.
 - `design\ANDROID_LAYOUT_HYPOTHESIS.md`: Landscape Android twin-stick and HUD layout based on the supplied schematic, with the baseline source implementation status recorded at the top.
 - `design\ACHIEVEMENTS.md`: The 35 achievements as of 2026-11-17, with their definitions, settlement rules, and the skins they unlock.
+
+## Research
+
+- `research\GAME_SURVEY.md`, `research\ENEMY_MOVEMENT_SURVEY.md` and `research\ROGUELIKE_SURVEY.md`: How other games handle levelling, enemy movement, and shops, routes, ships and endings. Agents wrote them; many figures are unchecked.

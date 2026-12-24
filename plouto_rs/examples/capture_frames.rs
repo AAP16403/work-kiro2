@@ -8,6 +8,8 @@
 //!   perf                                   average frame time of a busy wave
 //!   boss <behavior> <phase 0-2>           six frames across one boss phase, as a sheet
 //!   power [icons|pickups|fx]               the power system's icons, pickups and world effects
+//!   ships [w h]                            hangar tabs, menu and run report
+//!   options [w h]                          settings tabs, pause, dialogs and view zoom
 //!   menu | hangar | guide | settings | pause | gameover | draft
 use plouto_rs::render::bloom::{BloomPostProcess, PostFxUniform};
 use plouto_rs::render::sdf::{linear_rgba, SdfBatch, SdfRenderer};
@@ -30,6 +32,8 @@ use plouto_rs::sim::step::{
 use plouto_rs::ui::boss_reward::BossRewardScreen;
 use plouto_rs::ui::hangar::HangarScreen;
 use plouto_rs::ui::hud::HudState;
+use plouto_rs::render::icons::items::draw_item_icon;
+use plouto_rs::ui::shop::{Focus, ShopScreen};
 use plouto_rs::ui::screens::{
     GameOverScreen, GuideScreen, MenuScreen, PauseScreen, SettingsScreen,
 };
@@ -215,6 +219,21 @@ fn save(path: &str, w: u32, h: u32, rgba: &[u8]) {
     println!("{path}");
 }
 
+/// Small cropped cells laid out in a grid.
+fn sheet_cells(path: &str, cells: &[Vec<u8>], cols: u32, w: u32, h: u32) {
+    let rows = (cells.len() as u32).div_ceil(cols);
+    let mut out = vec![0u8; (w * cols * h * rows * 4) as usize];
+    for (i, c) in cells.iter().enumerate() {
+        let (cx, cy) = (i as u32 % cols, i as u32 / cols);
+        for y in 0..h {
+            let src = (y * w * 4) as usize;
+            let dst = (((cy * h + y) * w * cols + cx * w) * 4) as usize;
+            out[dst..dst + (w * 4) as usize].copy_from_slice(&c[src..src + (w * 4) as usize]);
+        }
+    }
+    save(path, w * cols, h * rows, &out);
+}
+
 fn sheet(path: &str, frames: &[Vec<u8>], cols: u32) {
     let rows = (frames.len() as u32).div_ceil(cols);
     let mut out = vec![0u8; (W * cols * H * rows * 4) as usize];
@@ -263,6 +282,7 @@ fn bot(sim: &SimState, frame: usize) -> SimInput {
 }
 
 fn tick(sim: &mut SimState, world: &mut WorldRenderer, hud: &mut HudState, frame: usize) {
+    plouto_rs::sim::intermission::close_stop(sim);
     if let Some(offer) = sim.pending_boss_reward.clone() {
         if let Some(r) = offer.temp_options.first() {
             apply_boss_temp_reward(sim, r.key, r.duration);
@@ -278,6 +298,7 @@ fn tick(sim: &mut SimState, world: &mut WorldRenderer, hud: &mut HudState, frame
     if let Some(key) = key {
         apply_mutation_choice(sim, key);
     }
+    plouto_rs::sim::sectors::answer_stop(sim);
     let input = bot(sim, frame);
     world.capture_prev(sim);
     let events = step(sim, &input, DT);
@@ -337,11 +358,71 @@ fn rich_sim() -> SimState {
     sim
 }
 
+/// The station: a fresh visit, a selling view with many items, and a bought-out shelf.
+fn shop_scene(dir: &str, shot: &mut Shot, world: &mut WorldRenderer) {
+    use plouto_rs::sim::{intermission::Stop, items, shop};
+    let (w, h) = size();
+    let mut sim = rich_sim();
+    sim.pending_stop = Some(Stop::Shop);
+    sim.items.scrap = 190;
+    shop::open(&mut sim);
+    let mut frame = |shot: &mut Shot, sim: &SimState, screen: &mut ShopScreen, name: &str| {
+        (0..40).for_each(|_| screen.update(sim, DT, false));
+        shot.clear();
+        world.draw_menu_backdrop(&mut shot.wa, &mut shot.wb, w as f32, h as f32, DT, false);
+        screen.draw(sim, &mut shot.ua, &mut shot.ub, &mut shot.ut, &shot.text.fonts, w, h);
+        let px = shot.submit(world, WorldPostState::default());
+        save(&format!("{dir}/{name}_{w}x{h}.png"), w, h, &px);
+    };
+    let mut screen = ShopScreen::new();
+    screen.open(&sim);
+    frame(shot, &sim, &mut screen, "shop");
+    for i in 0..items::ITEMS.len() as u8 {
+        if i % 3 == 0 {
+            items::change_stacks(&mut sim, i, true);
+        }
+    }
+    items::change_stacks(&mut sim, 0, true);
+    screen.focus = Focus::Item(1);
+    frame(shot, &sim, &mut screen, "shop_sell");
+    // A shelf of the wordiest wares.
+    for (slot, key) in ["cluster_rig", "iron_curse", "credit_chip"].iter().enumerate() {
+        sim.shop.slots[slot].offer = shop::Offer::Item(items::item_index(key).unwrap());
+        sim.shop.slots[slot].price = 140;
+    }
+    sim.shop.slots[3].offer = shop::Offer::Relic("relic_rangefinder");
+    sim.shop.slots[4].offer = shop::Offer::Upgrade("aegis_weave");
+    sim.shop.slots[5].sold = true;
+    sim.shop.slots[1].locked = true;
+    screen.focus = Focus::Card(1);
+    frame(shot, &sim, &mut screen, "shop_wordy");
+    screen.focus = Focus::Card(0);
+    sim.items.scrap = 20;
+    screen.input_device = plouto_rs::input::glyphs::InputDevice::Gamepad;
+    frame(shot, &sim, &mut screen, "shop_sets");
+    // Every item icon on one sheet, large and at chip size.
+    shot.clear();
+    shot.ua.panel(0.0, 0.0, w as f32, h as f32, 0.0, linear_rgba([10, 16, 28], 255, 1.0));
+    for (i, def) in items::ITEMS.iter().enumerate() {
+        let x = 60.0 + (i % 13) as f32 * 96.0;
+        let y = h as f32 - 80.0 - (i / 13) as f32 * 130.0;
+        let color = def.tags[0].color();
+        draw_item_icon(&mut shot.ua, def.key, x, y, 30.0, color, 1.0);
+        draw_item_icon(&mut shot.ua, def.key, x, y - 52.0, 10.0, color, 1.0);
+    }
+    let px = shot.submit(world, WorldPostState::default());
+    save(&format!("{dir}/shop_icons.png"), w, h, &px);
+}
+
 fn ui_scene(dir: &str, shot: &mut Shot, world: &mut WorldRenderer) {
     use plouto_rs::sim::mutations::{mutation_def, MutationOffer, Rarity};
     let (w, h) = size();
     let tag = format!("{w}x{h}");
     let mut sim = rich_sim();
+    for i in (0..plouto_rs::sim::items::ITEMS.len() as u8).step_by(2) {
+        plouto_rs::sim::items::change_stacks(&mut sim, i, true);
+    }
+    sim.items.scrap = 1234;
 
     // HUD with a boss that is shrugging off a burst.
     let mut boss = Enemy::new(sim.alloc_id(), Vec2::new(150.0, 0.0), 21000, 75.0, "boss_brute");
@@ -376,6 +457,9 @@ fn ui_scene(dir: &str, shot: &mut Shot, world: &mut WorldRenderer) {
     pause.on_key(-1, false, false);
     pause.on_key(0, true, false);
     menu_frame(shot, world, "pause_page2", &|shot| draw_pause(&pause, shot));
+    pause.scroll_build(100);
+    pause.update(DT, w, h, false);
+    menu_frame(shot, world, "pause_scrolled", &|shot| draw_pause(&pause, shot));
 
     let offer = |level: i32, keys: [&str; 3], rarities: [Rarity; 3]| MutationOffer {
         options: keys.iter().map(|k| mutation_def(k).unwrap()).collect(),
@@ -402,13 +486,43 @@ fn ui_scene(dir: &str, shot: &mut Shot, world: &mut WorldRenderer) {
         });
     }
 
+    let mut over = GameOverScreen::new();
+    over.score = 31_400;
+    over.wave = 24;
+    over.build = vec![("twin_barrels".into(), 3), ("core_power".into(), 6)];
+    over.items = sim.items.owned.iter().map(|&(i, _)| plouto_rs::sim::items::ITEMS[i as usize].name.to_string()).collect();
+    over.stardust_gain = 120;
+    (0..300).for_each(|_| over.update(DT, w, h, false, false));
+    menu_frame(shot, world, "gameover", &|shot| {
+        over.draw(&mut shot.ua, &mut shot.ub, &mut shot.ut, w, h, false);
+    });
+
+    let mut victory = plouto_rs::ui::victory::VictoryScreen::new();
+    victory.open(
+        plouto_rs::ui::victory::VictoryStats {
+            boss: "Eclipse Archon".to_string(),
+            time_s: 1834.0,
+            score: 184_250,
+            level: 31,
+            kills: 2140,
+            perfect_dodges: 17,
+            build: vec![("twin_barrels".into(), 3), ("core_power".into(), 6)],
+            stardust: 420,
+        },
+        false,
+    );
+    (0..400).for_each(|_| victory.update(DT, w, h, false, false));
+    menu_frame(shot, world, "victory", &|shot| {
+        victory.draw(&mut shot.ua, &mut shot.ub, &mut shot.ut, &shot.text.fonts, w, h);
+    });
+
     let mut settings = SettingsScreen::new(UserSettings::default(), true, true);
     (0..60).for_each(|_| settings.update(DT, w, h));
     menu_frame(shot, world, "settings", &|shot| {
         settings.draw(&mut shot.ua, &mut shot.ub, &mut shot.ut, w, h);
     });
 
-    for (name, tab_key, pages) in [("powerups", 1, 6), ("basics", 2, 2), ("systems", 3, 4)] {
+    for (name, tab_key, pages) in [("enemies", 0, 3), ("powerups", 1, 6), ("basics", 2, 3), ("systems", 3, 30)] {
         let mut guide = GuideScreen::new();
         guide.open();
         (0..tab_key).for_each(|_| {
@@ -417,7 +531,7 @@ fn ui_scene(dir: &str, shot: &mut Shot, world: &mut WorldRenderer) {
         (0..60).for_each(|_| guide.update(DT, w, h, false));
         for page in 0..pages {
             let wanted = match (name, page) {
-                ("powerups", 0 | 4 | 5) | ("systems", 0) | ("basics", 1) => true,
+                ("powerups", 0 | 4 | 5) | ("systems", 0 | 1 | 5 | 6 | 7) | ("basics", 0 | 1) | ("enemies", 0 | 2) => true,
                 _ => false,
             };
             if wanted {
@@ -430,14 +544,344 @@ fn ui_scene(dir: &str, shot: &mut Shot, world: &mut WorldRenderer) {
     }
 }
 
+fn options_scene(dir: &str, shot: &mut Shot, world: &mut WorldRenderer) {
+    use plouto_rs::input::glyphs::InputDevice;
+    use plouto_rs::ui::save_ui::Dialog;
+    use plouto_rs::ui::theme::set_ui_view_zoom;
+    let (w, h) = size();
+    let tag = format!("{w}x{h}");
+    let mut sim = rich_sim();
+    let id = sim.alloc_id();
+    sim.enemies.push(Enemy::new(id, Vec2::new(150.0, 40.0), 900, 80.0, "brute"));
+    let still = |shot: &mut Shot, world: &mut WorldRenderer, name: &str, draw: &dyn Fn(&mut Shot)| {
+        shot.clear();
+        world.draw_menu_backdrop(&mut shot.wa, &mut shot.wb, w as f32, h as f32, DT, false);
+        draw(shot);
+        let px = shot.submit(world, WorldPostState::default());
+        save(&format!("{dir}/{name}_{tag}.png"), w, h, &px);
+    };
+
+    let mut pause = PauseScreen::new();
+    pause.open();
+    pause.set_sim(Some(&sim));
+    pause.focus_settings();
+    (0..30).for_each(|_| pause.update(DT, w, h, false));
+    still(shot, world, "pause", &|shot| {
+        pause.draw(&mut shot.ua, &mut shot.ub, &mut shot.ut, &shot.text.fonts, w, h, false);
+    });
+    for (name, dialog) in [("restart", Dialog::restart()), ("quit", Dialog::quit())] {
+        still(shot, world, name, &|shot| {
+            dialog.draw(&mut shot.ua, &mut shot.ub, &mut shot.ut, &shot.text.fonts, w, h, None);
+        });
+    }
+
+    let mut settings = SettingsScreen::new(UserSettings::default(), true, true);
+    let draw_settings = |shot: &mut Shot, world: &mut WorldRenderer, name: &str, s: &mut SettingsScreen| {
+        (0..30).for_each(|_| s.update(DT, w, h));
+        still(shot, world, name, &|shot| {
+            s.draw(&mut shot.ua, &mut shot.ub, &mut shot.ut, w, h);
+        });
+    };
+    settings.open(false);
+    for name in ["set_gameplay", "set_controls", "set_display", "set_audio"] {
+        draw_settings(shot, world, name, &mut settings);
+        settings.next_tab();
+    }
+    settings.open(true);
+    draw_settings(shot, world, "set_in_run", &mut settings);
+    settings.next_tab();
+    settings.on_key_nav(0, 0, true, false);
+    draw_settings(shot, world, "set_capture", &mut settings);
+    settings.capture_key(winit::keyboard::KeyCode::Escape);
+    settings.input_device = InputDevice::Gamepad;
+    draw_settings(shot, world, "set_pad", &mut settings);
+
+    for (name, zoom) in [("zoom80", Some(80)), ("zoomauto", None), ("zoom150", Some(150))] {
+        set_ui_view_zoom(zoom);
+        let mut hud = HudState::new();
+        world.reset(&sim);
+        for _ in 0..60 {
+            world.update_camera(&sim, w as f32, h as f32, None, DT);
+            hud.update(&sim, DT);
+        }
+        let px = shot.world_frame(&sim, world, &hud);
+        save(&format!("{dir}/{name}_{tag}.png"), w, h, &px);
+    }
+    set_ui_view_zoom(None);
+}
+
+fn ships_scene(dir: &str, shot: &mut Shot, world: &mut WorldRenderer) {
+    use plouto_rs::save::progress::{MasteryGain, ProgressData};
+    use plouto_rs::save::scores::SubmitOutcome;
+    use plouto_rs::ui::hangar::HangarTab;
+    let (w, h) = size();
+    let tag = format!("{w}x{h}");
+    let frame = |shot: &mut Shot, world: &mut WorldRenderer, name: &str, draw: &dyn Fn(&mut Shot)| {
+        shot.clear();
+        world.draw_menu_backdrop(&mut shot.wa, &mut shot.wb, w as f32, h as f32, DT, false);
+        draw(shot);
+        let px = shot.submit(world, WorldPostState::default());
+        save(&format!("{dir}/{name}_{tag}.png"), w, h, &px);
+    };
+    let mut data = ProgressData {
+        stardust: 640,
+        runs_played: 6,
+        best_wave: 9,
+        total_kills: 420,
+        bosses_defeated: 1,
+        selected_ship: "interceptor".into(),
+        selected_variant: "ghost".into(),
+        ..ProgressData::default()
+    };
+    data.mastery.insert("interceptor".into(), 520);
+    data.meta.0[0] = 2;
+    data.meta.0[1] = 1;
+    data.meta.0[5] = 1;
+    let mut hangar = HangarScreen::new();
+    hangar.open_with_progress(data.clone());
+    for (name, tab, cursor, variant) in [
+        ("ships", HangarTab::Ships, 1, 1),
+        ("ships_locked", HangarTab::Ships, 4, 3),
+        ("upgrades", HangarTab::Upgrades, 8, 0),
+    ] {
+        hangar.set_tab(tab);
+        hangar.cursor = cursor;
+        hangar.variant_cursor = variant;
+        (0..60).for_each(|_| hangar.update(DT, w, h, false));
+        frame(shot, world, name, &|shot| {
+            hangar.draw(&mut shot.ua, &mut shot.ub, &mut shot.ut, &shot.text.fonts, w, h);
+        });
+    }
+    let mut menu = MenuScreen::new();
+    menu.set_loadout(&data, &UserSettings::default());
+    (0..120).for_each(|_| menu.update(DT, w, h, false));
+    frame(shot, world, "menu", &|shot| {
+        menu.draw(
+            &mut shot.ua, &mut shot.ub, &mut shot.ut, &shot.text.fonts, w, h, 48_250, "normal",
+            "2026-12-23", "ricochet", None, &[], false,
+        );
+    });
+    let mut over = GameOverScreen::new();
+    let outcome = SubmitOutcome { is_new_best: false, rank: 3, points_to_next: Some(900), saved: true };
+    over.open(31_400, 12, 412.0, 188, 5.5, &outcome, &[], None, &["First Blood".into()], &[
+        "Duke of Dash: 80 / 100".into(),
+    ], false);
+    over.bosses_defeated = 2;
+    over.stardust_gain = 107;
+    over.stardust_total = 747;
+    over.build = vec![("twin_barrels".into(), 2)];
+    over.mastery = Some(MasteryGain {
+        ship: "interceptor",
+        from_xp: 420,
+        to_xp: 720,
+        unlocked: vec!["+1.5% speed".into(), "+2% damage".into()],
+    });
+    (0..240).for_each(|_| over.update(DT, w, h, false, false));
+    frame(shot, world, "gameover", &|shot| {
+        over.draw(&mut shot.ua, &mut shot.ub, &mut shot.ut, w, h, false);
+    });
+}
+
+/// The sector cards, events, pause route and each sector's look in play.
+fn sector_scene(dir: &str, shot: &mut Shot, world: &mut WorldRenderer) {
+    use plouto_rs::sim::intermission::Stop;
+    use plouto_rs::sim::sectors::{self, Offer, SectorRules};
+    use plouto_rs::ui::sector_choice::SectorScreen;
+    let (w, h) = size();
+    let tag = format!("{w}x{h}");
+    let fresh = || SimState::new(RunSetup { view_w: w, view_h: h, ..RunSetup::default() });
+    let screen_shot = |shot: &mut Shot, world: &mut WorldRenderer, sim: &SimState, name: &str| {
+        let mut screen = SectorScreen::new();
+        screen.open(sim);
+        (0..40).for_each(|_| screen.update(DT, w, h, false));
+        shot.clear();
+        shot.time = sim.time;
+        world.reset(sim);
+        world.draw_world(sim, 1.0, w as f32, h as f32, Vec2::new(1.0, 0.0), None, false, &mut shot.wa, &mut shot.wb, &mut shot.ua, &mut shot.ut, 1.0);
+        shot.ut.clear();
+        screen.draw(&mut shot.ua, &mut shot.ub, &mut shot.ut, &shot.text.fonts, w, h);
+        let px = shot.submit(world, WorldPostState::default());
+        save(&format!("{dir}/{name}_{tag}.png"), w, h, &px);
+    };
+    let mut sim = fresh();
+    sim.pending_stop = Some(Stop::Sector);
+    sim.sector.number = 3;
+    sim.sector.paid = "Elite Court paid the relic Salvage Mesh".into();
+    let offers = |a, b, c, hidden| {
+        vec![Offer { kind: a, hidden: false }, Offer { kind: b, hidden: false }, Offer { kind: c, hidden }]
+    };
+    for (name, list) in [("choice_a", offers(1, 14, 12, false)), ("choice_b", offers(5, 10, 15, true)), ("choice_c", offers(16, 7, 3, false))] {
+        sim.sector.offers = list;
+        screen_shot(shot, world, &sim, name);
+    }
+    for id in [1u8, 4, 3] {
+        sim.pending_stop = Some(Stop::Event);
+        sim.sector.event = Some(id);
+        sim.player.hp = 70;
+        screen_shot(shot, world, &sim, &format!("event{id}"));
+    }
+    // In play: (sector type, seconds after arrival, name).
+    for (kind, secs, name) in [(6u8, 6.0f32, "dark"), (10, 8.0, "acid"), (15, 0.25, "warp"), (12, 7.0, "meteor"), (16, 6.0, "hunting")] {
+        let def = sectors::def(kind);
+        let mut sim = fresh();
+        sim.sector.number = 2;
+        sim.sector.done = vec![0, 1];
+        sim.sector.kind = kind;
+        sim.sector.rules = SectorRules::of(def.rule);
+        sectors::enter_arena(&mut sim, def.shape);
+        sim.wave = 12;
+        sim.sector.waves_done = 1;
+        sim.sector.entered_at = 0.0;
+        sim.player.max_hp = 100_000;
+        sim.player.hp = 72_000;
+        let mut hud = HudState::new();
+        world.reset(&sim);
+        for f in 1..=(secs / DT) as usize {
+            tick(&mut sim, world, &mut hud, f);
+        }
+        let px = shot.world_frame(&sim, world, &hud);
+        save(&format!("{dir}/play_{name}_{tag}.png"), w, h, &px);
+        if name == "hunting" && w < 1000 {
+            use plouto_rs::input::touch::{TouchControls, TouchLayout};
+            shot.clear();
+            let post = world.draw_world(&sim, 1.0, w as f32, h as f32, Vec2::new(1.0, 0.0), None, false, &mut shot.wa, &mut shot.wb, &mut shot.ua, &mut shot.ut, 1.0);
+            hud.draw_touch(&sim, None, TouchLayout::new(w, h, 1.0), &TouchControls::default(), true, &mut shot.ua, &mut shot.ub, &mut shot.ut, &shot.text.fonts);
+            let px = shot.submit(world, post);
+            save(&format!("{dir}/play_touch_{tag}.png"), w, h, &px);
+        }
+        if name == "acid" {
+            let mut pause = PauseScreen::new();
+            pause.open();
+            pause.set_sim(Some(&sim));
+            (0..30).for_each(|_| pause.update(DT, w, h, false));
+            shot.clear();
+            world.draw_menu_backdrop(&mut shot.wa, &mut shot.wb, w as f32, h as f32, DT, false);
+            pause.draw(&mut shot.ua, &mut shot.ub, &mut shot.ut, &shot.text.fonts, w, h, false);
+            let px = shot.submit(world, WorldPostState::default());
+            save(&format!("{dir}/pause_{tag}.png"), w, h, &px);
+        }
+    }
+}
+
+/// The crowded fight and the sparse end of a wave, for readability checks. Phone-sized
+/// captures use the touch HUD.
+fn combat_scene(dir: &str, shot: &mut Shot, world: &mut WorldRenderer) {
+    use plouto_rs::input::touch::{TouchControls, TouchLayout};
+    let (w, h) = size();
+    let phone = w < 1000;
+    for name in ["crowd", "endgame"] {
+        let mut sim = SimState::new(RunSetup { view_w: w, view_h: h, ..RunSetup::default() });
+        sim.wave = 17;
+        sim.wave_active = true;
+        sim.time = 50.0;
+        sim.player.max_hp = 200;
+        sim.player.hp = 190;
+        sim.player.shield = 30;
+        let add = |sim: &mut SimState, at: Vec2, kind: &str, affix: &str| {
+            let id = sim.alloc_id();
+            let mut e = Enemy::new(id, at, 400, 18.0, kind);
+            e.t = 3.0;
+            e.is_elite = !affix.is_empty();
+            e.elite_affix = affix.into();
+            sim.enemies.push(e);
+        };
+        if name == "crowd" {
+            for i in 0..14 {
+                let a = i as f32 * 0.9;
+                let kind = ["chaser", "tank", "ranged", "swarm", "flyer"][i % 5];
+                add(&mut sim, Vec2::new(a.cos(), a.sin()) * (45.0 + 12.0 * i as f32), kind, "");
+            }
+            add(&mut sim, Vec2::new(-200.0, 40.0), "tank", "warden");
+            add(&mut sim, Vec2::new(150.0, -170.0), "chaser", "mender");
+            add(&mut sim, Vec2::new(120.0, 180.0), "tank", "volatile");
+            for i in 0..8 {
+                let a = i as f32 * 0.8;
+                let at = Vec2::new(a.cos(), a.sin()) * 95.0;
+                sim.projectiles.push(Projectile::new(at, -at, 5, 2.0, "enemy", "standard"));
+            }
+        } else {
+            add(&mut sim, Vec2::new(900.0, 200.0), "chaser", "");
+            add(&mut sim, Vec2::new(-850.0, -100.0), "sniper", "");
+            add(&mut sim, Vec2::new(160.0, -60.0), "tank", "");
+            let mut rare = PowerUp::new(Vec2::new(-1300.0, 1300.0), "nova", None);
+            rare.ttl = 3.4;
+            sim.powerups.push(rare);
+            sim.objective = Some(ArenaObjective::CaptureRing(CaptureRing {
+                pos: Vec2::new(-220.0, 120.0),
+                radius: 80.0,
+                progress: 0.0,
+                elapsed: 11.6,
+                ttl: 12.0,
+            }));
+        }
+        world.reset(&sim);
+        let mut hud = HudState::new();
+        hud.update(&sim, DT);
+        if name == "endgame" {
+            sim.player.hp = 48;
+            sim.player.shield = 0;
+        }
+        // Long enough for the hull bar to settle while the cues are still up.
+        (0..5).for_each(|_| hud.update(&sim, 0.06));
+        let mut events = Vec::new();
+        if name == "crowd" {
+            for i in 0..10 {
+                events.push(SimEvent::DeathExplosion {
+                    pos: Vec2::new(i as f32 * 6.0 - 30.0, 10.0),
+                    color: [255, 130, 60],
+                    behavior: "tank".into(),
+                });
+            }
+        } else {
+            events.push(SimEvent::Popup {
+                pos: Vec2::new(0.0, -34.0),
+                text: "PERFECT DODGE".into(),
+                color: [150, 245, 255],
+                big: true,
+            });
+        }
+        world.on_step_post(&sim, &events, w as f32, h as f32);
+        for _ in 0..8 {
+            world.tick_visual_dt(DT);
+            shot.clear();
+            world.draw_world(
+                &sim, 1.0, w as f32, h as f32, Vec2::new(1.0, 0.0), None, true, &mut shot.wa,
+                &mut shot.wb, &mut shot.ua, &mut shot.ut, 1.0,
+            );
+        }
+        shot.clear();
+        shot.time = sim.time;
+        let post = world.draw_world(
+            &sim, 1.0, w as f32, h as f32, Vec2::new(1.0, 0.0), None, true, &mut shot.wa,
+            &mut shot.wb, &mut shot.ua, &mut shot.ut, 1.0,
+        );
+        if phone {
+            hud.draw_touch(
+                &sim, None, TouchLayout::new(w, h, 1.0), &TouchControls::default(), true,
+                &mut shot.ua, &mut shot.ub, &mut shot.ut, &shot.text.fonts,
+            );
+        } else {
+            hud.draw_with_badges(
+                &sim, None, w, h, &mut shot.ua, Some(&mut shot.ub), &mut shot.ut, &shot.text.fonts,
+            );
+        }
+        let px = shot.submit(world, post);
+        save(&format!("{dir}/{name}_{w}x{h}.png"), w, h, &px);
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = args.first().cloned().unwrap_or_else(|| "capture".into());
     std::fs::create_dir_all(&dir).unwrap();
     let scene = args.get(1).map(String::as_str).unwrap_or("run");
     let num = |i: usize, d: f32| args.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(d);
-    if scene == "ui" {
+    if matches!(scene, "ui" | "ships" | "sectors" | "shop" | "themes" | "options" | "combat") {
         let _ = SIZE.set((num(2, W as f32) as u32, num(3, H as f32) as u32));
+        // An optional third number is the view zoom in percent.
+        if args.len() > 4 {
+            plouto_rs::ui::theme::set_ui_view_zoom(Some(num(4, 100.0) as u16));
+        }
     }
     let mut shot = Shot::new();
     let mut world = WorldRenderer::new();
@@ -883,6 +1327,318 @@ fn main() {
                 save(&format!("{dir}/{scene}_{page}.png"), CW * cols, CH * rows, &out);
             }
         }
+        // threats <name> [colorblind]: one of the newer enemies over its whole cycle.
+        "threats" => {
+            const CW: u32 = 480;
+            const CH: u32 = 360;
+            let name = args.get(2).cloned().unwrap_or_default();
+            let mut sim = SimState::new(RunSetup { view_w: W, view_h: H, seed: 11, auto_shoot: false, ..RunSetup::default() });
+            sim.wave = 26;
+            sim.wave_active = true;
+            sim.runtime.colorblind_palette = args.get(3).is_some_and(|a| a == "colorblind");
+            sim.runtime.enable_obstacles = false;
+            sim.player.max_hp = 100_000;
+            sim.player.hp = 100_000;
+            sim.player.pos = Vec2::new(-90.0, -60.0);
+            let crew: &[(&str, (f32, f32))] = match name.as_str() {
+                "splitter" => &[("splitter", (-20.0, 40.0))],
+                "harvester" => &[("harvester", (120.0, -40.0))],
+                "conductor" => &[("conductor", (150.0, 140.0)), ("ranged", (40.0, 90.0))],
+                "burrower" => &[("burrower", (120.0, 60.0))],
+                "tether" => &[("tether", (80.0, -150.0)), ("tether", (-200.0, 90.0))],
+                _ => &[],
+            };
+            for (kind, at) in crew {
+                let (hp, speed, _) = plouto_rs::sim::level::enemy_stats(kind, sim.wave, "normal");
+                let mut e = Enemy::new(sim.alloc_id(), Vec2::new(at.0, at.1), hp * 20, speed, kind);
+                e.max_hp = e.hp;
+                e.attack_cd = 1.0;
+                sim.enemies.push(e);
+            }
+            let mut world = WorldRenderer::new();
+            world.reset(&sim);
+            if name == "harvester" {
+                for (kind, at) in [("heal", (100.0, 110.0)), ("damage", (-10.0, 130.0)), ("shield", (150.0, 40.0))] {
+                    sim.powerups.push(PowerUp::new(Vec2::new(at.0, at.1), kind, None));
+                }
+            }
+            let mut cells: Vec<Vec<u8>> = Vec::new();
+            let mut last = String::new();
+            let mut pending = Vec::new();
+            for f in 1..=720usize {
+                let input = SimInput { aim_world: Vec2::ZERO, ..SimInput::default() };
+                let strike = match name.as_str() {
+                    "splitter" => f == 240,
+                    "tether" => f == 420,
+                    "harvester" => f == 400,
+                    "conductor" => f == 500,
+                    _ => false,
+                };
+                if strike {
+                    let take = if name == "tether" { 1 } else { sim.enemies.len() };
+                    let dead: Vec<u64> = sim.enemies.iter().take(take).map(|e| e.id).collect();
+                    for id in dead {
+                        if let Some(e) = sim.enemies.iter_mut().find(|e| e.id == id) {
+                            e.hp = 1;
+                            let from = e.pos + Vec2::new(-8.0, 0.0);
+                            sim.projectiles.push(Projectile::new(from, Vec2::new(900.0, 0.0), 5, 1.0, "player", "bullet"));
+                        }
+                    }
+                }
+                world.capture_prev(&sim);
+                let events = step(&mut sim, &input, DT);
+                world.on_step_post(&sim, &events, W as f32, H as f32);
+                world.tick_visual_dt(DT);
+                hud.update(&sim, DT);
+                let now = sim.enemies.iter().map(|e| format!("{:?}{}", e.ai.sub_state, e.behavior)).collect::<Vec<_>>().join(",");
+                sim.pending_mutation_offer = None;
+                if now != last {
+                    last = now;
+                    pending.push(f + 14);
+                }
+                if pending.contains(&f) || f == 40 || f % 150 == 0 {
+                    pending.retain(|&p| p > f);
+                    world.cam_world = sim.player.pos * 0.5;
+                    let px = shot.world_frame(&sim, &mut world, &hud);
+                    let (x0, y0) = ((W - CW) / 2, (H - CH) / 2);
+                    let mut out = Vec::with_capacity((CW * CH * 4) as usize);
+                    for y in y0..y0 + CH {
+                        let a = ((y * W + x0) * 4) as usize;
+                        out.extend_from_slice(&px[a..a + (CW * 4) as usize]);
+                    }
+                    cells.push(out);
+                    eprintln!("cell {} frame {f}: {last}", cells.len() - 1);
+                    if cells.len() == 12 {
+                        break;
+                    }
+                }
+            }
+            sheet_cells(&format!("{}/threat_{name}.png", args[0]), &cells, 3, CW, CH);
+        }
+        // themes <width> <height>: one banner for each wave theme and later lesson, the late-wave
+        // upgrades, and the Field Guide pages of the newer enemies.
+        "themes" => {
+            let (w, h) = size();
+            let fresh = |wave: i32, seed: u64| {
+                let mut sim = SimState::new(RunSetup { view_w: w, view_h: h, seed, ..RunSetup::default() });
+                sim.wave = wave;
+                sim.auto_shoot = false;
+                sim.player.max_hp = 100_000;
+                sim.player.hp = 100_000;
+                sim
+            };
+            let mut wanted: Vec<(String, i32, u8)> = (1..=6).map(|t| (format!("theme{t}"), 27, t)).collect();
+            wanted.extend([13, 16, 18, 21, 24].map(|wave| (format!("lesson{wave}"), wave, 0)));
+            for (name, wave, theme) in wanted {
+                let seed = (1..500)
+                    .find(|&seed| {
+                        let mut sim = fresh(wave, seed);
+                        for _ in 0..600 {
+                            step(&mut sim, &SimInput::default(), DT);
+                            if sim.wave_active {
+                                break;
+                            }
+                        }
+                        sim.wave_theme == theme
+                    })
+                    .expect("a seed with that theme");
+                let mut sim = fresh(wave, seed);
+                let mut world = WorldRenderer::new();
+                world.reset(&sim);
+                let mut hud = HudState::new();
+                let mut since = 0;
+                for f in 1..900 {
+                    let input = SimInput { aim_world: Vec2::ZERO, ..SimInput::default() };
+                    world.capture_prev(&sim);
+                    let events = step(&mut sim, &input, DT);
+                    world.on_step_post(&sim, &events, w as f32, h as f32);
+                    world.tick_visual_dt(DT);
+                    world.update_camera(&sim, w as f32, h as f32, None, DT);
+                    hud.update(&sim, DT);
+                    since += usize::from(sim.wave_active && f > 0);
+                    if since == 100 {
+                        break;
+                    }
+                }
+                let px = shot.world_frame(&sim, &mut world, &hud);
+                save(&format!("{}/{name}_{w}x{h}.png", args[0]), w, h, &px);
+            }
+            for role in ["chaser", "flyer", "bomber", "swarm"] {
+                let mut sim = fresh(24, 5);
+                sim.wave_active = true;
+                sim.runtime.enable_obstacles = false;
+                sim.player.pos = Vec2::ZERO;
+                for i in 0..if role == "swarm" { 9 } else { 1 } {
+                    let (hp, speed, _) = plouto_rs::sim::level::enemy_stats(role, 24, "normal");
+                    let mut e = Enemy::new(sim.alloc_id(), Vec2::new(90.0 + 20.0 * i as f32, 150.0), hp * 50, speed, role);
+                    e.max_hp = e.hp;
+                    e.attack_cd = 0.5;
+                    sim.enemies.push(e);
+                }
+                let mut world = WorldRenderer::new();
+                world.reset(&sim);
+                let (mut frames, mut second, mut taken) = (Vec::new(), 0, 0);
+                for _ in 1..2000 {
+                    let input = SimInput { aim_world: Vec2::ZERO, ..SimInput::default() };
+                    // Step aside from a lunge: a chaser that connects is spent.
+                    let lunging = sim.enemies.iter().any(|e| e.ai.lunge_t > 0.0);
+                    sim.player.pos = Vec2::new(if lunging { 150.0 } else { 0.0 }, 0.0);
+                    sim.player.hp = sim.player.max_hp;
+                    let events = step(&mut sim, &input, DT);
+                    world.on_step_post(&sim, &events, w as f32, h as f32);
+                    world.tick_visual_dt(DT);
+                    let on = sim.enemies.iter().any(|e| e.ai.encore > 0)
+                        || sim.projectiles.iter().any(|p| p.weapon_name == "skip")
+                        || sim.swarm_brain.as_ref().is_some_and(|b| b.rebound.contains(&true));
+                    second = if on { second + 1 } else { 0 };
+                    if (second > 0 && second % 14 == 6) || (taken == 0 && second == 1) {
+                        world.cam_world = Vec2::ZERO;
+                        let px = shot.world_frame(&sim, &mut world, &HudState::new());
+                        let (x0, y0) = ((w - 480) / 2, (h - 360) / 2);
+                        let mut out = Vec::new();
+                        for y in y0..y0 + 360 {
+                            let a = ((y * w + x0) * 4) as usize;
+                            out.extend_from_slice(&px[a..a + 480 * 4]);
+                        }
+                        frames.push(out);
+                        taken += 1;
+                        if taken == 6 {
+                            break;
+                        }
+                    }
+                }
+                assert!(!frames.is_empty(), "{role} never took its second step");
+                sheet_cells(&format!("{}/veteran_{role}.png", args[0]), &frames, 3, 480, 360);
+            }
+            let mut guide = GuideScreen::new();
+            guide.open();
+            (0..60).for_each(|_| guide.update(DT, w, h, false));
+            for page in 0..17 {
+                shot.clear();
+                guide.draw(&mut shot.ua, &mut shot.ub, &mut shot.ut, &shot.text.fonts, w, h, false);
+                let px = shot.submit(&world, WorldPostState::default());
+                save(&format!("{}/guide{page}_{w}x{h}.png", args[0]), w, h, &px);
+                guide.on_key(1, false, false, w, h, false);
+            }
+        }
+        "sentinel" => {
+            const CW: u32 = 360;
+            const CH: u32 = 300;
+            let crop = |px: &[u8]| {
+                let (x0, y0) = ((W - CW) / 2, (H - CH) / 2);
+                let mut out = Vec::with_capacity((CW * CH * 4) as usize);
+                for y in y0..y0 + CH {
+                    let a = ((y * W + x0) * 4) as usize;
+                    out.extend_from_slice(&px[a..a + (CW * 4) as usize]);
+                }
+                out
+            };
+            let colorblind = args.get(2).is_some_and(|a| a == "colorblind");
+            let towards = |deg: f32| deg.to_radians();
+            type Case = (f32, f32, f32, f32, plouto_rs::sim::enemy::EnemySubState, bool);
+            use plouto_rs::sim::enemy::EnemySubState as S;
+            // (facing, shield share, broken-for, flash, attack, elite)
+            let cases: [Case; 12] = [
+                (225.0, 1.0, 0.0, 0.0, S::None, false),
+                (45.0, 1.0, 0.0, 0.0, S::None, false),
+                (135.0, 1.0, 0.0, 0.0, S::None, false),
+                (315.0, 1.0, 0.0, 0.0, S::None, false),
+                (225.0, 0.9, 0.0, 1.0, S::None, false),
+                (225.0, 0.6, 0.0, 0.0, S::None, false),
+                (225.0, 0.4, 0.0, 0.0, S::None, false),
+                (225.0, 0.15, 0.0, 0.0, S::None, false),
+                (225.0, 0.0, 4.5, 0.0, S::None, false),
+                (200.0, 1.0, 0.0, 0.0, S::SentinelBashWindup, false),
+                (200.0, 1.0, 0.0, 0.0, S::SentinelBashing, false),
+                (225.0, 1.0, 0.0, 0.0, S::None, true),
+            ];
+            let fresh = || {
+                let mut sim = SimState::new(RunSetup { view_w: W, view_h: H, ..RunSetup::default() });
+                sim.wave_active = true;
+                sim.time = 20.0;
+                sim.runtime.colorblind_palette = colorblind;
+                sim.player.pos = Vec2::new(-1500.0, 0.0);
+                sim
+            };
+            let make = |c: &Case| {
+                let mut e = Enemy::new(77, Vec2::ZERO, 100, 60.0, "sentinel");
+                e.t = 5.0;
+                e.bulwark.max = 150;
+                e.bulwark.hp = (150.0 * c.1) as i32;
+                e.bulwark.down = c.2;
+                e.bulwark.facing = towards(c.0);
+                e.bulwark.flash = c.3;
+                e.ai.sub_state = c.4;
+                e.ai.sub_timer = 0.2;
+                e.ai.windup_span = 0.6;
+                e.ai.lunge_dir = Vec2::new(towards(c.0).cos(), towards(c.0).sin());
+                if c.2 > 0.0 {
+                    e.stun_until = 100.0;
+                }
+                if c.5 {
+                    e.is_elite = true;
+                    e.elite_affix = "shielded".into();
+                    e.shield = 30;
+                }
+                e
+            };
+            let mut cells = Vec::new();
+            for c in &cases {
+                let mut sim = fresh();
+                sim.enemies.push(make(c));
+                let mut world = WorldRenderer::new();
+                world.reset(&sim);
+                for _ in 0..30 {
+                    world.tick_visual_dt(DT);
+                }
+                world.cam_world = Vec2::ZERO;
+                cells.push(crop(&shot.world_frame(&sim, &mut world, &hud)));
+            }
+            // The break, over time.
+            let mut sim = fresh();
+            sim.enemies.push(make(&cases[8]));
+            let mut world = WorldRenderer::new();
+            world.reset(&sim);
+            let dir = Vec2::new(towards(225.0).cos(), towards(225.0).sin());
+            world.particles.handle_sim_events(&[SimEvent::ShieldBreak { pos: Vec2::ZERO, dir, color: plouto_rs::sim::config::enemy_color("sentinel", colorblind) }], false);
+            let mut f = 0;
+            for at in [2, 7, 14, 28] {
+                while f < at {
+                    world.tick_visual_dt(DT);
+                    sim.time += DT;
+                    f += 1;
+                }
+                world.cam_world = Vec2::ZERO;
+                cells.push(crop(&shot.world_frame(&sim, &mut world, &hud)));
+            }
+            sheet_cells(&format!("{dir_out}/sentinel.png", dir_out = args[0]), &cells, 4, CW, CH);
+
+            // A squad at work: the guns settle into the shield's shadow.
+            let mut sim = SimState::new(RunSetup { view_w: W, view_h: H, seed: 11, ..RunSetup::default() });
+            sim.wave = 16;
+            sim.wave_active = true;
+            sim.runtime.colorblind_palette = colorblind;
+            sim.player.max_hp = 100_000;
+            sim.player.hp = 100_000;
+            sim.player.damage = 1;
+            sim.player.pos = Vec2::new(-130.0, -90.0);
+            for (kind, at) in [("sentinel", (60.0, 30.0)), ("ranged", (180.0, 90.0)), ("spitter", (150.0, 170.0)), ("sniper", (260.0, 150.0))] {
+                let (hp, speed, _) = plouto_rs::sim::level::enemy_stats(kind, 16, "normal");
+                let mut e = Enemy::new(sim.alloc_id(), Vec2::new(at.0, at.1), hp * 50, speed, kind);
+                e.max_hp = e.hp;
+                sim.enemies.push(e);
+            }
+            let mut world = WorldRenderer::new();
+            world.reset(&sim);
+            let mut frames = Vec::new();
+            for f in 1..=600 {
+                tick(&mut sim, &mut world, &mut hud, f);
+                if f % 150 == 0 {
+                    frames.push(shot.world_frame(&sim, &mut world, &hud));
+                }
+            }
+            sheet(&format!("{}/sentinel_squad.png", args[0]), &frames, 2);
+        }
         "pseq" => {
             const CW: u32 = 320;
             const CH: u32 = 200;
@@ -967,6 +1723,12 @@ fn main() {
             save(&format!("{dir}/pseq.png"), CW * 6, CH * rows, &out);
         }
         "ui" => ui_scene(&dir, &mut shot, &mut world),
+        "combat" => combat_scene(&dir, &mut shot, &mut world),
+        "ships" => ships_scene(&dir, &mut shot, &mut world),
+        "ship_models" => ship_models_scene(&dir, &mut shot, &mut world),
+        "sectors" => sector_scene(&dir, &mut shot, &mut world),
+        "shop" => shop_scene(&dir, &mut shot, &mut world),
+        "options" => options_scene(&dir, &mut shot, &mut world),
         "perf_fights" => {
             // Whole boss fights, drawn every fourth frame: explosions, hazards and beams included.
             shot.readback = false;
@@ -1292,3 +2054,143 @@ fn power_sheets(shot: &mut Shot, dir: &str, only: &str) {
         cell_sheet(&format!("{dir}/power_blasts.png"), &cells, 4);
     }
 }
+
+/// Every ship: preview cards, game size on the real floor, ship states and live fire.
+fn ship_models_scene(dir: &str, shot: &mut Shot, world: &mut WorldRenderer) {
+    use plouto_rs::render::models3d::{Hull, Look};
+    use plouto_rs::render::player_art::{draw_ship_preview, PlayerVisualState};
+    use plouto_rs::sim::skins::DEFAULT_PALETTE as PAL;
+    const LOOKS: [(u8, bool, &str); 5] =
+        [(0, false, "v1"), (1, false, "v2"), (2, false, "v3"), (3, false, "v4"), (3, true, "v4 gold")];
+    let (w, h) = (W as f32, H as f32);
+    let label = |ut: &mut TextBatch, text: String, x: f32, y: f32| {
+        ut.draw(text, FontId::Bold, 13.0, x, y, AlignX::Center, AlignY::Center, [235, 240, 255], 255, true);
+    };
+
+    for (name, size, only) in [("preview", 1.9, 5), ("preview_small", 0.95, 5)] {
+        shot.clear();
+        shot.ua.rect(0.0, 0.0, w, h, linear_rgba([10, 20, 34], 255, 1.0));
+        for (col, hull) in Hull::ALL.into_iter().enumerate() {
+            for (row, (variant, gold, tag)) in LOOKS.into_iter().take(only).enumerate() {
+                let (x, y) = (110.0 + col as f32 * 212.0, h - 90.0 - row as f32 * 138.0);
+                let look = Look { hull, variant, gold };
+                let ship = plouto_rs::sim::ships::ship(&format!("{hull:?}").to_lowercase());
+                let wears = &ship.variants[variant as usize];
+                let pal = plouto_rs::sim::skins::palette_for(wears.look);
+                draw_ship_preview(look, &mut shot.ua, &mut shot.ub, x, y, size, 1.0, false, false, &pal);
+                label(&mut shot.ut, format!("{hull:?} {} {}", wears.name, tag.trim_start_matches(|c| c != ' ')), x, y - 62.0);
+            }
+        }
+        let px = shot.submit(world, WorldPostState::default());
+        save(&format!("{dir}/{name}.png"), W, H, &px);
+    }
+
+    // The floor with the player parked far away; ships are added on top at game size.
+    let floor = |shot: &mut Shot, world: &mut WorldRenderer, sim: &SimState| {
+        world.reset(sim);
+        world.cam_world = Vec2::ZERO;
+        shot.clear();
+        shot.time = sim.time;
+        world.draw_world(
+            sim, 1.0, w, h, Vec2::new(1.0, 0.0), None, false, &mut shot.wa, &mut shot.wb,
+            &mut shot.ua, &mut shot.ut, 1.0,
+        )
+    };
+    let mut sim = SimState::new(RunSetup { view_w: W, view_h: H, ..RunSetup::default() });
+    sim.wave_active = true;
+    sim.time = 20.0;
+    sim.player.pos = Vec2::new(9000.0, 9000.0);
+
+    // state: idle, moving, dash, boost, damaged, shield, headings
+    let draw = |shot: &mut Shot, look: Look, x: f32, y: f32, aim: Vec2, state: &str| {
+        let mut art = PlayerVisualState::new();
+        art.look = look;
+        let moving = state == "dash" || state == "boost";
+        let speed = if state == "dash" { 800.0 } else { 260.0 };
+        let vel = if moving { aim * speed } else { Vec2::ZERO };
+        let mut a = SdfBatch::default();
+        let mut b = SdfBatch::default();
+        for n in 0..12 {
+            a.clear();
+            b.clear();
+            let back = if moving {
+                let v = plouto_rs::sim::math::to_iso_vec(aim);
+                let d = (11 - n) as f32 * if state == "dash" { 9.0 } else { 0.0 };
+                (v.x * d, v.y * d)
+            } else {
+                (0.0, 0.0)
+            };
+            let t = 1.0 + n as f32 * DT;
+            art.draw(
+                &mut a, &mut b, x - back.0, y - back.1, t, t, vel, aim,
+                if state == "damaged" { 0.15 } else { 1.0 }, true,
+                if state == "shield" { 80 } else { 0 }, state == "dash", aim,
+                state == "boost", false, 0.0, 0.0, true, true, false, &PAL, &PAL,
+            );
+        }
+        shot.wa.instances.extend(a.instances);
+        shot.wb.instances.extend(b.instances);
+    };
+
+    let post = floor(shot, world, &sim);
+    for (col, hull) in Hull::ALL.into_iter().enumerate() {
+        for (row, (variant, gold, tag)) in LOOKS.into_iter().enumerate() {
+            let (x, y) = (140.0 + col as f32 * 200.0, h - 90.0 - row as f32 * 130.0);
+            draw(shot, Look { hull, variant, gold }, x, y, Vec2::new(1.0, 0.25).normalized(), "idle");
+            label(&mut shot.ut, format!("{hull:?} {tag}"), x, y - 52.0);
+        }
+    }
+    let px = shot.submit(world, post);
+    save(&format!("{dir}/game_looks.png"), W, H, &px);
+
+    let post = floor(shot, world, &sim);
+    for (col, hull) in Hull::ALL.into_iter().enumerate() {
+        for k in 0..8 {
+            let (x, y) = (140.0 + col as f32 * 200.0, h - 55.0 - k as f32 * 87.0);
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            draw(shot, Look { hull, variant: 0, gold: false }, x, y, Vec2::new(a.cos(), a.sin()), "idle");
+        }
+    }
+    let px = shot.submit(world, post);
+    save(&format!("{dir}/game_headings.png"), W, H, &px);
+
+    let post = floor(shot, world, &sim);
+    for (col, hull) in Hull::ALL.into_iter().enumerate() {
+        for (row, state) in ["moving", "dash", "boost", "damaged", "shield"].into_iter().enumerate() {
+            let (x, y) = (150.0 + col as f32 * 205.0, h - 90.0 - row as f32 * 134.0);
+            draw(shot, Look { hull, variant: 0, gold: false }, x, y, Vec2::new(1.0, -0.35).normalized(), state);
+            label(&mut shot.ut, format!("{hull:?} {state}"), x, y - 62.0);
+        }
+    }
+    let px = shot.submit(world, post);
+    save(&format!("{dir}/game_states.png"), W, H, &px);
+
+    // Real play, firing, with the Phase Ward up: a close crop per ship.
+    let mut cells = Vec::new();
+    for id in ["vanguard", "interceptor", "lancer", "bulwark", "tactician", "prospector"] {
+        let mut sim = SimState::new(RunSetup { view_w: W, view_h: H, ..RunSetup::default() });
+        sim.ship_id = id.to_string();
+        sim.wave = 3;
+        sim.player.max_hp = 100_000;
+        sim.player.hp = 100_000;
+        world.reset(&sim);
+        let mut hud = HudState::new();
+        for f in 1..=421 {
+            if f == 330 {
+                sim.player.aegis_until = sim.time + 20.0;
+            }
+            tick(&mut sim, world, &mut hud, f);
+            if f == 250 || f == 301 || f == 421 {
+                let px = shot.world_frame(&sim, world, &hud);
+                let mut out = Vec::new();
+                for y in H / 2 - 170..H / 2 + 50 {
+                    let a = ((y * W + W / 2 - 160) * 4) as usize;
+                    out.extend_from_slice(&px[a..a + 320 * 4]);
+                }
+                cells.push(out);
+            }
+        }
+    }
+    cell_sheet(&format!("{dir}/game_fire.png"), &cells, 3);
+}
+

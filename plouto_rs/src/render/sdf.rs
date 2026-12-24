@@ -166,7 +166,7 @@ impl SdfBatch {
                     instance.params[0] = third[0];
                     instance.params[1] = third[1];
                 }
-                6 => {
+                6 | 7 => {
                     scale_point(&mut instance.p0);
                     instance.p1[0] *= scale;
                     instance.p1[1] *= scale;
@@ -216,6 +216,18 @@ impl SdfBatch {
             params: [time, combat, if stars { 1.0 } else { 0.0 }, planet_size],
             color: [tint[0], tint[1], tint[2], radius],
             kind: 5,
+            _pad: [0; 3],
+        });
+    }
+
+    /// Darkens the view outside an ellipse, fading in from its edge.
+    pub fn darkness(&mut self, center: [f32; 2], radii: [f32; 2], strength: f32) {
+        self.instances.push(SdfInstance {
+            p0: center,
+            p1: radii,
+            params: [0.0; 4],
+            color: [0.0, 0.0, 0.0, strength],
+            kind: 7,
             _pad: [0; 3],
         });
     }

@@ -34,6 +34,9 @@ pub struct RunRules {
     pub vampire_hull: bool,
     pub overclock_mult: f32,
     pub boss_wave_every: i32,
+    /// Set by the sector's rule for one wave: a spawn class and how much of the wave it takes.
+    pub favor_class: Option<&'static str>,
+    pub favor_share: f32,
 }
 
 impl Default for RunRules {
@@ -54,6 +57,8 @@ impl Default for RunRules {
             vampire_hull: false,
             overclock_mult: 1.0,
             boss_wave_every: crate::sim::config::BOSS_WAVE_EVERY,
+            favor_class: None,
+            favor_share: 0.0,
         }
     }
 }

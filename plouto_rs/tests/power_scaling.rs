@@ -252,3 +252,24 @@ fn arena_size_setting_changes_the_arena() {
     assert!((at(0.75) / at(1.0) - 0.75).abs() < 0.01);
     assert!(at(1.0) > 850.0, "standard arena radius is {}", at(1.0));
 }
+
+#[test]
+fn a_long_boss_fight_cracks_its_armour() {
+    use plouto_rs::sim::power::{boss_crack_mult, BOSS_CRACK_AFTER, BOSS_CRACK_MAX};
+    let mut target = boss(10_000);
+    cool_boss(&mut target, BOSS_CRACK_AFTER);
+    assert_eq!(boss_crack_mult(&target), 1.0);
+    cool_boss(&mut target, 10.0);
+    assert!(boss_crack_mult(&target) > 1.2);
+    cool_boss(&mut target, 600.0);
+    assert_eq!(boss_crack_mult(&target), BOSS_CRACK_MAX);
+}
+
+#[test]
+fn enemies_hit_harder_in_the_second_half_of_a_run() {
+    use plouto_rs::sim::power::wave_threat_mult;
+    let early = wave_threat_mult(10) - wave_threat_mult(1);
+    let late = wave_threat_mult(40) - wave_threat_mult(31);
+    assert!(late > early * 2.0, "late waves climb faster: {early} then {late}");
+    assert!((1.6..1.9).contains(&wave_threat_mult(40)));
+}

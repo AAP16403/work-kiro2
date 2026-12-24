@@ -308,6 +308,8 @@ fn profile_run(difficulty: &str, seed: u64, guarantee_ultra: bool) -> RunResult 
 }
 
 fn apply_first_boss_reward(state: &mut SimState) {
+    // Shops are left empty-handed here.
+    plouto_rs::sim::intermission::close_stop(state);
     let choices = state.pending_boss_reward.as_ref().map(|offer| {
         (
             offer

@@ -38,6 +38,15 @@ pub fn holding_telegraph(enemy: &Enemy) -> bool {
         EnemyRole::Engineer => enemy.ai.sub_state == EnemySubState::EngineerWindup,
         EnemyRole::Bomber => enemy.ai.sub_state == EnemySubState::BomberWindup,
         EnemyRole::Tank => enemy.ai.sub_state == EnemySubState::TankWindup,
+        EnemyRole::Sentinel => enemy.ai.sub_state == EnemySubState::SentinelBashWindup,
+        EnemyRole::Splitter => enemy.ai.sub_state == EnemySubState::SplitterWindup,
+        EnemyRole::Burrower => enemy.ai.sub_state != EnemySubState::None,
+        EnemyRole::Harvester => enemy.ai.sub_state == EnemySubState::HarvesterWindup,
+        EnemyRole::Conductor => enemy.ai.sub_state == EnemySubState::ConductorWindup,
+        EnemyRole::Tether => matches!(
+            enemy.ai.sub_state,
+            EnemySubState::TetherWindup | EnemySubState::TetherSweep | EnemySubState::TetherShot
+        ),
         EnemyRole::Chaser => enemy.ai.lunge_windup > 0.0 || enemy.ai.lunge_t > 0.0,
         _ => false,
     }

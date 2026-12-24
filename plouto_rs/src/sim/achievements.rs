@@ -361,6 +361,30 @@ pub const ACHIEVEMENTS: &[AchievementDef] = &[
         category: AchCategory::Survival,
         secret: true,
     },
+    AchievementDef {
+        id: "eclipse_fallen",
+        name: "Eclipse Fallen",
+        description: "Win a run by beating the final boss.",
+        cond: AchCondition::RunAtLeast("won", 1),
+        category: AchCategory::Bosses,
+        secret: false,
+    },
+    AchievementDef {
+        id: "hard_victory",
+        name: "Hard Won",
+        description: "Win a run on Hard.",
+        cond: AchCondition::RunAtLeast("won_hard", 1),
+        category: AchCategory::Mastery,
+        secret: false,
+    },
+    AchievementDef {
+        id: "depth_three",
+        name: "Into the Depths",
+        description: "Reach Depth 3 in endless.",
+        cond: AchCondition::RunAtLeast("depth", 3),
+        category: AchCategory::Survival,
+        secret: false,
+    },
 ];
 
 /// Ids that shipped in the original 20-achievement release. Saved progress depends on them.
@@ -417,6 +441,8 @@ pub fn shown_description(def: &AchievementDef, earned: bool) -> &'static str {
 /// the recording rules requires `SIMULATION_RULES_VERSION` to be bumped.
 #[derive(Debug, Clone)]
 pub struct RunStats {
+    /// Ship flown, for mastery.
+    pub ship: String,
     pub kills: i32,
     pub elite_kills: i32,
     pub boss_kills: i32,
@@ -453,6 +479,14 @@ pub struct RunStats {
     /// Bitmask over `ARENA_SHAPES`: arena shapes that had at least one wave cleared this run.
     pub arenas_cleared: u32,
     hits_at_last_clear: i32,
+    /// The run beat the final boss (`sim/victory.rs`).
+    pub won: bool,
+    pub won_hard: bool,
+    pub win_time_s: f32,
+    /// Endless Depth reached; 0 outside endless mode.
+    pub depth: i32,
+    /// Stardust from sector rewards and events, paid with the run.
+    pub bonus_stardust: i32,
 }
 
 impl Default for RunStats {
@@ -464,6 +498,7 @@ impl Default for RunStats {
 impl RunStats {
     pub fn new() -> Self {
         Self {
+            ship: String::new(),
             kills: 0,
             elite_kills: 0,
             boss_kills: 0,
@@ -486,6 +521,11 @@ impl RunStats {
             boss_kinds: 0,
             arenas_cleared: 0,
             hits_at_last_clear: 0,
+            won: false,
+            won_hard: false,
+            win_time_s: 0.0,
+            depth: 0,
+            bonus_stardust: 0,
         }
     }
 
@@ -673,6 +713,9 @@ fn run_value(key: &str, run: &RunStats) -> Option<i64> {
         "ultra_kills" => run.ultra_kills as i64,
         "pickups" => run.pickups as i64,
         "shield_blocks" => run.shield_blocks as i64,
+        "won" => run.won as i64,
+        "won_hard" => run.won_hard as i64,
+        "depth" => run.depth as i64,
         // Wave reached, only when at least one mutator was active.
         "wave_mutated" => {
             if run.mutator_count > 0 {

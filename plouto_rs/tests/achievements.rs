@@ -57,6 +57,9 @@ const CASES: &[(&str, i64)] = &[
     ("five_thousand", 5000),
     ("old_hand", 50),
     ("clean_sweep", 10),
+    ("eclipse_fallen", 1),
+    ("hard_victory", 1),
+    ("depth_three", 3),
 ];
 
 /// Builds a state where the achievement's stat equals `n` (thousandths for float conditions).
@@ -106,6 +109,9 @@ fn case(id: &str, n: u32) -> (RunStats, AchTotals) {
         }
         "marathon" | "endurance" => run.finish(0, 0, n as f32 / 1000.0, None),
         "five_digits" | "stellar_score" => run.finish(n as i32, 0, 0.0, None),
+        "eclipse_fallen" => run.won = n > 0,
+        "hard_victory" => run.won_hard = n > 0,
+        "depth_three" => run.depth = n as i32,
         "veteran" | "old_hand" => {
             for _ in 0..n {
                 let mut r = RunStats::new();
@@ -182,7 +188,7 @@ fn settled(f: impl FnOnce(&mut RunStats)) -> RunStats {
 
 #[test]
 fn ids_are_unique_complete_and_named() {
-    assert_eq!(ACHIEVEMENTS.len(), 35, "20 legacy + 15 new achievements");
+    assert_eq!(ACHIEVEMENTS.len(), 38, "20 legacy + 18 new achievements");
     for (i, a) in ACHIEVEMENTS.iter().enumerate() {
         assert!(!a.id.is_empty() && !a.name.is_empty() && !a.description.is_empty());
         for b in ACHIEVEMENTS.iter().skip(i + 1) {

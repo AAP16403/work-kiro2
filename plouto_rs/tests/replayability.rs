@@ -26,7 +26,7 @@ fn base_state(map_type: &str, archetype: &str, mutators: Vec<&str>) -> SimState 
     SimState::new(RunSetup {
         seed: 42,
         map_type: map_type.to_string(),
-        archetype_id: archetype.to_string(),
+        ship_id: archetype.to_string(),
         mutator_ids: mutators.into_iter().map(str::to_string).collect(),
         auto_shoot: false,
         ..Default::default()
@@ -35,7 +35,7 @@ fn base_state(map_type: &str, archetype: &str, mutators: Vec<&str>) -> SimState 
 
 #[test]
 fn rules_version_bumped_for_replayability_overhaul() {
-    assert_eq!(SIMULATION_RULES_VERSION, 28);
+    assert_eq!(SIMULATION_RULES_VERSION, 30);
 }
 
 #[test]
@@ -248,7 +248,7 @@ fn objectives_and_arena_shape_mechanics_work_deterministically() {
 
 #[test]
 fn archetypes_and_expanded_mutators_apply_and_replay_deterministically() {
-    assert_eq!(ARCHETYPES.len(), 5);
+    assert_eq!(ARCHETYPES.len(), 6);
     assert_eq!(MUTATORS.len(), 10);
 
     let interceptor = base_state(MAP_CIRCLE, "interceptor", vec![]);

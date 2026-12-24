@@ -6,18 +6,19 @@ use crate::sim::math::Vec2;
 use crate::sim::skins::Palette;
 
 use super::geom::*;
-use super::pod_mesh;
 use super::project::*;
+use super::ships::{anchors, moving_parts, ship_mesh, Anchors, Hull, Look, GOLD_TRIM};
 
 pub(crate) struct PodMesh {
     pub(crate) mesh: Mesh,
     /// Low-poly outline of the same ship for dash afterimages.
-    ghost: Mesh,
+    pub(crate) ghost: Mesh,
 }
 
 const NOZZLE_X: f32 = -21.0;
 const NOZZLE_Y: f32 = 7.2;
 const NOZZLE_Z: f32 = -2.6;
+const BEACON_R: f32 = 2.4;
 const BEACON: V3 = V3::new(-21.0, 0.0, 23.0);
 
 /// Swept wings, chin prow and tail fin: what gives the ship a clear heading.
@@ -165,7 +166,7 @@ pub(crate) fn build_pod_mesh() -> PodMesh {
     }
     features.with_bias(0, -6.5);
 
-    hull.ellipsoid(BEACON, V3::new(2.4, 2.4, 2.4), 10, 6, Material::Core);
+    hull.ellipsoid(BEACON, V3::new(BEACON_R, BEACON_R, BEACON_R), 10, 6, Material::Core);
 
     let mut mesh = Mesh::default();
     mesh.faces
@@ -182,6 +183,7 @@ pub(crate) fn build_pod_mesh() -> PodMesh {
 /// One dash afterimage: the ship's outline in a single skin colour.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_pod_ghost(
+    hull: Hull,
     alpha: &mut SdfBatch,
     center: [f32; 2],
     facing: Vec2,
@@ -191,7 +193,7 @@ pub(crate) fn draw_pod_ghost(
     opacity: f32,
 ) {
     draw_world_mesh_culled(
-        &pod_mesh().ghost,
+        &ship_mesh(Look { hull, ..Look::default() }).ghost,
         alpha,
         center,
         facing,
@@ -217,19 +219,22 @@ fn draw_flames(
     time: f32,
     glow: [u8; 3],
     opacity: f32,
+    hull: &Anchors,
 ) {
+    let (wide, long) = hull.flame;
     let point = |v: V3| project_player_point(v, center, scale, pitch, roll, yaw);
     let flicker = 0.9 + 0.1 * (time * if boosting { 41.0 } else { 27.0 }).sin();
-    for side in [-1.0_f32, 1.0] {
-        let root = V3::new(NOZZLE_X - 1.5, side * NOZZLE_Y, NOZZLE_Z);
-        let tip = |length: f32| point(root - V3::new(length * flicker, 0.0, 0.0));
+    for nozzle in hull.nozzles {
+        let side = if nozzle[1] < 0.0 { -1.0_f32 } else { 1.0 };
+        let root = V3::new(nozzle[0] - 1.5, nozzle[1], nozzle[2]);
+        let tip = |length: f32| point(root - V3::new(length * long * flicker, 0.0, 0.0));
         let seed = 0.5 + side * 0.21;
         if boosting {
             for k in 0..2 {
                 let life = (time * 2.2 + k as f32 * 0.5 + side * 0.2).rem_euclid(1.0);
                 batch.smoke(
                     tip(40.0 + life * 30.0),
-                    (5.0 + life * 8.0) * scale,
+                    (5.0 + life * 8.0) * wide * scale,
                     life,
                     seed + k as f32 * 0.3,
                     linear_rgba_f([92, 66, 66], 0.55 * opacity, 1.0),
@@ -244,7 +249,7 @@ fn draw_flames(
                 batch.comet(
                     point(root),
                     tip(length),
-                    radius * scale,
+                    radius * wide * scale,
                     style,
                     time,
                     seed,
@@ -255,7 +260,7 @@ fn draw_flames(
             batch.comet(
                 point(root),
                 tip(10.0 + thrust * 17.0),
-                (2.7 + thrust * 1.1) * scale,
+                (2.7 + thrust * 1.1) * wide * scale,
                 CometStyle::Friendly,
                 time,
                 seed,
@@ -289,8 +294,36 @@ pub(crate) fn project_player_point(
     )
 }
 
+/// The vanguard pod; other ships go through `draw_player_ship`.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_player_pod(
+    alpha: &mut SdfBatch,
+    add: &mut SdfBatch,
+    center: [f32; 2],
+    facing: Vec2,
+    gaze: Vec2,
+    scale: f32,
+    roll: f32,
+    pitch: f32,
+    time: f32,
+    opacity: f32,
+    blinking: bool,
+    worried: bool,
+    boosting: bool,
+    shield: i32,
+    laser_active: bool,
+    reduce_motion: bool,
+    palette: &Palette,
+) {
+    draw_player_ship(
+        Look::default(), alpha, add, center, facing, gaze, scale, roll, pitch, time, opacity,
+        blinking, worried, boosting, shield, laser_active, reduce_motion, palette,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_player_ship(
+    look: Look,
     alpha: &mut SdfBatch,
     add: &mut SdfBatch,
     center: [f32; 2],
@@ -321,8 +354,13 @@ pub fn draw_player_pod(
         mix_rgb(palette.accent, [255, 255, 220], 0.18),
         cap_material(palette.cheek, 236),
     ];
+    let mut colors = colors;
+    if look.gold {
+        colors[Material::Accent as usize] = GOLD_TRIM;
+    }
+    let hull_at = anchors(look.hull);
     let yaw = player_yaw(facing);
-    let pod = pod_mesh();
+    let pod = ship_mesh(look);
     // Movement pitches the pod forward, which doubles as the throttle reading.
     let thrust = (pitch / 0.09).clamp(0.0, 1.0);
     let flame_t = if reduce_motion { 0.0 } else { time };
@@ -334,30 +372,35 @@ pub fn draw_player_pod(
     if !tail_visible {
         draw_flames(
             alpha, center, scale, (pitch, roll, yaw), thrust, boosting, flame_t, palette.glow,
-            opacity,
+            opacity, hull_at,
         );
     }
     // Rotate the real mesh in world space, then project it through the fixed
     // isometric camera. The camera no longer follows the heading, so the face
     // naturally narrows at side angles and disappears when the pod turns away.
-    draw_world_mesh_culled(
-        &pod.mesh, alpha, center, facing, scale, pitch, roll, yaw, &colors, opacity,
+    let moving = moving_parts(look.hull, flame_t);
+    let mut parts = vec![&pod.mesh];
+    parts.extend(moving.as_ref());
+    draw_meshes_combined(
+        &parts, alpha, center, facing, scale, pitch, roll, yaw, &colors, opacity, true, true,
     );
 
     if tail_visible {
         draw_flames(
             alpha, center, scale, (pitch, roll, yaw), thrust, boosting, flame_t, palette.glow,
-            opacity,
+            opacity, hull_at,
         );
     }
     let face_visible = nose_toward_camera > 0.10;
     // The eye domes and visor are part of the 3D mesh. Tiny highlights and
     // expression marks use the same 3D transform and disappear with the face.
+    let [eye_x, eye_y, eye_z] = hull_at.eye;
+    let size = hull_at.eye_size;
     for side in [-1.0_f32, 1.0].into_iter().filter(|_| face_visible) {
-        let eye_local = V3::new(18.2, side * 4.2, 4.0);
+        let eye_local = V3::new(eye_x, side * eye_y, eye_z);
         if blinking {
             let mut a = project_player_point(
-                eye_local + V3::new(0.0, -2.4, 0.0),
+                eye_local + V3::new(0.0, -2.4 * size, 0.0),
                 center,
                 scale,
                 pitch,
@@ -365,7 +408,7 @@ pub fn draw_player_pod(
                 yaw,
             );
             let mut b = project_player_point(
-                eye_local + V3::new(0.0, 2.4, 0.0),
+                eye_local + V3::new(0.0, 2.4 * size, 0.0),
                 center,
                 scale,
                 pitch,
@@ -381,7 +424,7 @@ pub fn draw_player_pod(
                 a[1],
                 b[0],
                 b[1],
-                2.3 * scale,
+                2.3 * size * scale,
                 linear_rgba_f([7, 15, 28], opacity * 0.92, 1.0),
             );
         } else {
@@ -396,7 +439,7 @@ pub fn draw_player_pod(
             alpha.circle(
                 glint[0] + gaze.x,
                 glint[1] + gaze.y,
-                0.72 * scale,
+                0.72 * size * scale,
                 linear_rgba_f([235, 252, 255], opacity * 0.82, 1.0),
             );
         }
@@ -404,7 +447,7 @@ pub fn draw_player_pod(
     if !blinking && worried && face_visible {
         for side in [-1.0_f32, 1.0] {
             let mut a = project_player_point(
-                V3::new(18.0, side * 4.2 - 2.2, 6.6),
+                V3::new(eye_x - 0.2, side * eye_y - 2.2 * size, eye_z + 2.6 * size),
                 center,
                 scale,
                 pitch,
@@ -412,7 +455,7 @@ pub fn draw_player_pod(
                 yaw,
             );
             let mut b = project_player_point(
-                V3::new(18.0, side * 4.2 + 2.2, 6.6),
+                V3::new(eye_x - 0.2, side * eye_y + 2.2 * size, eye_z + 2.6 * size),
                 center,
                 scale,
                 pitch,
@@ -439,7 +482,8 @@ pub fn draw_player_pod(
     } else {
         0.86 + 0.14 * (time * if boosting { 17.0 } else { 10.0 }).sin()
     };
-    let beacon = project_player_point(BEACON, center, scale, pitch, roll, yaw);
+    let [bx, by, bz] = hull_at.beacon;
+    let beacon = project_player_point(V3::new(bx, by, bz), center, scale, pitch, roll, yaw);
     // Keep the beacon legible as a model detail without blooming over the hull.
     add.glow(
         beacon[0],
@@ -448,6 +492,16 @@ pub fn draw_player_pod(
         1.2,
         linear_rgba_f(palette.accent, opacity * 0.12, 1.15),
     );
+    // Each hull's own light: the lancer's rail charge and the prospector's lamp.
+    let lamp = match look.hull {
+        Hull::Lancer => Some((V3::new(37.0, 0.0, -10.0), 7.0 * pulse, palette.glow, 0.45)),
+        Hull::Prospector if face_visible => Some((V3::new(18.0, 0.0, 16.0), 13.0, [255, 226, 150], 0.34)),
+        _ => None,
+    };
+    if let Some((at, radius, color, strength)) = lamp {
+        let p = project_player_point(at, center, scale, pitch, roll, yaw);
+        add.glow(p[0], p[1], radius * scale, 1.6, linear_rgba_f(color, opacity * strength, 1.2));
+    }
     if laser_active {
         // Two arcs chase each other round the hull while the beam is powered.
         for k in 0..2 {

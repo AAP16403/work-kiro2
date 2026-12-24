@@ -6,7 +6,7 @@ Every enemy has one duty. The duty decides where it stands, what it does on its 
 
 | Duty | Job | Where it stands | On its squad's turn | Today |
 |---|---|---|---|---|
-| Vanguard | Shields the squad, walks the line forward | In front, 165–205 | Advances | Tank |
+| Vanguard | Shields the squad, walks the line forward | In front, 165–205 | Advances | Tank, Sentinel |
 | Striker | Threatens the flanks | 44–48° to each side with a tank or in a pincer, 185–265 | Dives in, at most half the strikers at once | Chaser, Charger |
 | Skirmisher | Never lets the player settle | Sweeps about 55° each way, 165–245 | Keeps sweeping | Flyer |
 | Gunner | Crossfire from middle distance | Behind a tank, or 40° or more to each side | Shifts to a new angle | Ranged, Spitter |
@@ -34,8 +34,12 @@ card("lancer", EnemyRole::Lancer, Duty::Striker, ("frontline", 0.6), 3, [200.0, 
 
 The compiler reports the first group. Tests or your eyes catch the second.
 
-1. `EnemyRole` in `enemy.rs`, with `from_key`, `key` and `index`; its `Kinematics` in `locomotion.rs`; its `update_…` function in `behaviors.rs`; its `attack_category_for_role` in `director.rs`.
-2. Health and speed in `level.rs::profile_for`, size and colour in `config.rs`, XP in `mutations.rs`, points in `score.rs`, model in `render/models3d`, Field Guide entry in `ui/screens.rs`.
+1. **Rules the compiler reports:** `EnemyRole` in `enemy.rs` (`from_key`, `key`, `index`), its substates and `attack_phase`; `Kinematics` in `locomotion.rs`; `update_…` and the commit branch in `behaviors.rs`; `attack_category_for_role`, `active_attack_weight` and the per-role array sizes in `director.rs` and `tactics.rs`.
+2. **Rules nothing reports:** `holding_telegraph` in `steer.rs` and `enemy_holds_body_anchor` in `locomotion.rs` for its windups; health and speed in `level.rs::profile_for`; the authored wave table and `wave_intro_hint` in `level.rs`; size and colours in `config.rs`; XP in `mutations.rs`; points in `score.rs`.
+3. **Looks:** its model and the lists in `render/models3d/mod.rs`, effects in `world.rs`, death in `particles.rs`, HUD role icon and name in `ui/hud.rs`, Field Guide entry, tip and list in `ui/screens.rs`.
+4. **Test rosters:** `ai_fairness.rs`, `role_moves.rs`, `render_and_ui.rs`, `sim_and_save.rs` and `squads.rs` each list the enemies.
+
+`sim/bulwark.rs`, `render/models3d/enemies/sentinel.rs` and `tests/sentinel.rs` show a complete example.
 
 In the behaviour function:
 

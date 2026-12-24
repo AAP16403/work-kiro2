@@ -152,6 +152,10 @@ fn every_third_chaser_attack_is_a_plain_lunge_and_blinks_are_rationed() {
     }
     let mut blink_times: Vec<f32> = Vec::new();
     for _ in 0..1200 {
+        // Only this pack: a cleared wave brings the next one.
+        if !pack.wave_active || pack.wave != 12 {
+            break;
+        }
         let before: Vec<(u64, f32)> = pack.enemies.iter().map(|e| (e.id, e.ai.role_cd)).collect();
         step(&mut pack, &SimInput::default(), DT);
         for e in &pack.enemies {
@@ -389,9 +393,9 @@ fn egg_sac_leaves_acid_when_it_hatches() {
 
 #[test]
 fn mixed_roster_is_deterministic_and_stays_in_the_arena() {
-    const ROSTER: [&str; 11] = [
+    const ROSTER: [&str; 18] = [
         "chaser", "ranged", "sniper", "bomber", "tank", "charger", "spitter", "flyer", "engineer",
-        "swarm", "egg_sac",
+        "swarm", "egg_sac", "sentinel", "splitter", "shard", "tether", "burrower", "harvester", "conductor",
     ];
     for map in MAPS {
         let simulate = || {

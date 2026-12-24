@@ -90,8 +90,8 @@ fn vs_main(
         let mid = inst.params.x + select(-sweep * 0.5, sweep * 0.5, inst.params.y >= 0.0);
         let half_sw = sweep * 0.5;
         aux0 = vec4<f32>(cos(-mid), sin(-mid), cos(half_sw), sin(half_sw));
-    } else if (inst.kind == 5u) {
-        // Sky: always covers the whole view
+    } else if (inst.kind == 5u || inst.kind == 7u) {
+        // Sky and darkness: always cover the whole view
         bmax = u_screen.resolution;
     } else if (inst.kind == 6u) {
         // Arena floor: the bounding box includes the side wall below the rim
@@ -342,7 +342,9 @@ fn hex_cell(p: vec2<f32>) -> vec3<f32> {
 // p0 = arena centre, p1 = screen radii, params = (time, shape, rim pulse, seed), color.rgb = accent
 fn floor_material(px: vec2<f32>, p0: vec2<f32>, p1: vec2<f32>, params: vec4<f32>, accent: vec3<f32>) -> vec4<f32> {
     let time = params.x;
-    let shape = params.y;
+    // Shapes from 10 up are card miniatures: brighter plates and a slimmer rim.
+    let mini = step(9.5, params.y);
+    let shape = params.y - 10.0 * mini;
     let e = (px - p0) / p1 * ROOT2;
     let w = vec2<f32>(e.x + e.y, e.y - e.x) * 0.5;
     let sd = arena_sd(w, shape);
@@ -427,7 +429,8 @@ fn floor_material(px: vec2<f32>, p0: vec2<f32>, p1: vec2<f32>, params: vec4<f32>
 
     var top = base + accent * glow;
     // Rim: metal kerb, then a bright light strip
-    let rim_px = -sd / aa;
+    top *= 1.0 + 1.6 * mini;
+    let rim_px = -sd / aa * (1.0 + 1.8 * mini);
     let kerb = 1.0 - smoothstep(11.0, 12.5, rim_px);
     let kerb_notch = step(0.5, fract(ang * 48.0 / 6.2831853));
     top = mix(top, vec3<f32>(0.036, 0.046, 0.064) * (0.8 + 0.25 * kerb_notch) + accent * 0.018, kerb * 0.9);
@@ -450,6 +453,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     if (in.kind == 5u) {
         return vec4<f32>(sky_material(p, in.p0, vec3<f32>(in.p1, in.color.a), in.params, in.color.rgb), 1.0);
+    }
+    if (in.kind == 7u) {
+        let d = length((p - in.p0) / in.p1);
+        let dark = smoothstep(0.18, 0.82, d) * in.color.a;
+        return vec4<f32>(0.0, 0.001, 0.004, dark);
     }
     if (in.kind >= 10u) {
         let v = vfx_material(in);

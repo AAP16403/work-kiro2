@@ -1,43 +1,39 @@
 use std::path::Path;
 
+use crate::input::glyphs::InputDevice;
 use crate::render::icons::{draw_icon, IconId};
-use crate::render::player_art::draw_character_preview;
+use crate::render::models3d::{Hull, Look};
+use crate::render::player_art::draw_ship_preview;
 use crate::render::sdf::{linear_rgba, mix_rgb, SdfBatch};
 use crate::render::text::{AlignX, AlignY, FontId, FontPack, TextBatch};
-use crate::save::progress::{load_progress, save_progress, skin_is_unlocked, ProgressData};
+use crate::save::progress::{
+    goal_progress, load_progress, loadout, mastery_level, mastery_xp, save_progress,
+    ship_is_unlocked, variant_is_unlocked, ProgressData,
+};
 use crate::sim::achievements::{
     progress_of, shown_description, shown_name, AchCategory, AchCondition, AchTotals,
     AchievementDef, RunStats, ACHIEVEMENTS,
 };
-use crate::sim::archetypes::{
-    get_archetype, normalize_archetype_id, ARCHETYPES, DEFAULT_ARCHETYPE_ID,
-};
-use crate::sim::meta::{META_COUNT, META_UPGRADES};
+use crate::sim::archetypes::scaled_archetype_max_hp;
+use crate::sim::config::PLAYER_HP;
+use crate::sim::meta::{BRANCH_NAMES, META_COUNT, META_UPGRADES};
+use crate::sim::ships::{self, level_for_xp, Rule, ShipDef, MASTERY_XP, SHIPS, VARIANT_LEVEL};
 use crate::ui::hud::format_score_commas;
-use crate::sim::skins::{get_skin, unlock_hint, Palette, UnlockRule, DEFAULT_SKIN_ID, SKINS};
+use crate::sim::skins::{palette_for, TRIM_GOLD};
 use crate::ui::theme::{
     draw_button, draw_chip, draw_panel, pt_px, ui_scale, ui_scale_cap, ButtonStyle, UiRect, ACCENT,
     BACKGROUND, DANGER, GOLD, MUTED, PANEL, SUCCESS, TEXT,
 };
 
 const MESSAGE_SECONDS: f32 = 3.0;
-const MIN_CARD_W: f32 = 240.0;
-const CARD_MAX_H: f32 = 160.0;
-const CARD_GAP: f32 = 14.0;
 const ROW_H: f32 = 82.0;
 const ROW_GAP: f32 = 10.0;
-const UPGRADE_MIN_CARD_W: f32 = 196.0;
-const UPGRADE_CARD_MAX_H: f32 = 150.0;
-const UPGRADE_NOTE_H: f32 = 26.0;
-/// Band above the upgrade cards that holds the Stardust balance.
-const UPGRADE_BALANCE_H: f32 = 24.0;
 const SHAKE_SECONDS: f32 = 0.3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HangarTab {
     Ships,
     Upgrades,
-    Skins,
     Achievements,
 }
 
@@ -54,8 +50,10 @@ pub enum HangarAction {
     None,
     Back,
     Moved,
-    SkinEquipped(String),
-    ArchetypeEquipped(String),
+    /// Ship id and variant id.
+    Equipped(String, String),
+    /// An upgrade was bought, or all were refunded.
+    Bought(String),
     LockedRefused,
 }
 
@@ -103,31 +101,71 @@ pub fn page_step(page: usize, delta: isize, total_pages: usize) -> usize {
     ((page as isize) + delta).rem_euclid(total_pages as isize) as usize
 }
 
+fn moved(yes: bool) -> HangarAction {
+    if yes {
+        HangarAction::Moved
+    } else {
+        HangarAction::None
+    }
+}
+
+/// Upgrade indices of one branch, top to bottom.
+fn branch_nodes(branch: usize) -> impl Iterator<Item = usize> {
+    (0..META_COUNT).filter(move |&i| META_UPGRADES[i].branch as usize == branch)
+}
+
+/// Cursor movement in the upgrade tree. `META_COUNT` is the Respec button under it.
+fn tree_step(cursor: usize, dir: NavDir) -> usize {
+    if cursor >= META_COUNT {
+        return match dir {
+            NavDir::Up | NavDir::Left => branch_nodes(2).last().unwrap_or(0),
+            _ => cursor,
+        };
+    }
+    let branch = META_UPGRADES[cursor].branch as usize;
+    let column: Vec<usize> = branch_nodes(branch).collect();
+    let row = column.iter().position(|&i| i == cursor).unwrap_or(0);
+    let across = |b: usize| {
+        let other: Vec<usize> = branch_nodes(b).collect();
+        other[row.min(other.len() - 1)]
+    };
+    match dir {
+        NavDir::Up => column[row.saturating_sub(1)],
+        NavDir::Down => column.get(row + 1).copied().unwrap_or(META_COUNT),
+        NavDir::Left if branch > 0 => across(branch - 1),
+        NavDir::Right if branch < 2 => across(branch + 1),
+        _ => cursor,
+    }
+}
+
 struct HangarLayout {
     s: f32,
     panel: UiRect,
     area: UiRect,
     btn_ships: UiRect,
-    btn_skins: UiRect,
+    btn_upgrades: UiRect,
     btn_ach: UiRect,
     btn_back: UiRect,
     btn_prev: UiRect,
     btn_next: UiRect,
-    btn_upgrades: UiRect,
-    cols: usize,
-    cards: Vec<(UiRect, &'static str)>,
-    ship_cols: usize,
-    ship_cards: Vec<(UiRect, &'static str)>,
-    upgrade_cols: usize,
-    upgrade_cards: Vec<UiRect>,
-    upgrade_note_y: f32,
+    ship_rows: Vec<UiRect>,
+    preview: UiRect,
+    variant_cards: Vec<UiRect>,
+    stats: UiRect,
+    upgrade_nodes: Vec<UiRect>,
+    branch_heads: Vec<UiRect>,
+    respec: UiRect,
     ach_per_page: usize,
     ach_page_count: usize,
 }
 
 pub struct HangarScreen {
     pub tab: HangarTab,
+    pub input_device: InputDevice,
+    /// Ship shown on the Ships tab, or upgrade on the Upgrades tab (`META_COUNT` is Respec).
     pub cursor: usize,
+    /// Variant card shown on the Ships tab.
+    pub variant_cursor: usize,
     pub ach_page: usize,
     pub progress: ProgressData,
     t: f32,
@@ -137,10 +175,11 @@ pub struct HangarScreen {
     /// Seconds left of the failed-purchase shake on the cursor card.
     shake_left: f32,
     reduce_motion: bool,
+    /// Respec was pressed once and waits for the second press.
+    respec_armed: bool,
 
     btn_ships: ButtonStyle,
     btn_upgrades: ButtonStyle,
-    btn_skins: ButtonStyle,
     btn_ach: ButtonStyle,
     btn_back: ButtonStyle,
     btn_prev: ButtonStyle,
@@ -156,11 +195,47 @@ impl Default for HangarScreen {
     }
 }
 
+/// Share of the way from the current mastery level to the next one.
+pub fn level_fraction(xp: i32) -> f32 {
+    let level = level_for_xp(xp) as usize;
+    if level >= MASTERY_XP.len() {
+        return 1.0;
+    }
+    let (from, to) = (MASTERY_XP[level - 1], MASTERY_XP[level]);
+    ((xp - from) as f32 / (to - from) as f32).clamp(0.0, 1.0)
+}
+
+/// A rounded progress bar.
+pub fn draw_bar(sdf: &mut SdfBatch, r: UiRect, frac: f32, color: [u8; 3], alpha: f32) {
+    let a = |v: f32| (v * alpha.clamp(0.0, 1.0)) as u8;
+    sdf.panel(r.x, r.y, r.w, r.h, r.h * 0.5, linear_rgba([30, 44, 66], a(230.0), 1.0));
+    if frac > 0.0 {
+        let w = (r.w * frac.min(1.0)).max(r.h);
+        sdf.panel(r.x, r.y, w, r.h, r.h * 0.5, linear_rgba(color, a(240.0), 1.0));
+    }
+}
+
+/// Stats shown as bars, each as a ratio to the Vanguard.
+fn stat_ratios(ship: &ShipDef, variant: usize) -> [(&'static str, f32); 5] {
+    let a = ships::stats(ship, variant);
+    let v = &ship.variants[variant];
+    let hull = scaled_archetype_max_hp(PLAYER_HP, &a) + a.starting_shield;
+    [
+        ("HULL", hull as f32 / PLAYER_HP as f32),
+        ("DAMAGE", a.damage_mult * v.damage),
+        ("FIRE RATE", 1.0 / a.fire_rate_mult),
+        ("SPEED", a.speed_mult),
+        ("CRIT", if v.rule == Rule::Ram { 0.0 } else { 1.0 + a.crit_chance_bonus * 4.0 }),
+    ]
+}
+
 impl HangarScreen {
     pub fn new() -> Self {
         Self {
+            input_device: InputDevice::default(),
             tab: HangarTab::Ships,
             cursor: 0,
+            variant_cursor: 0,
             ach_page: 0,
             progress: ProgressData::default(),
             t: 0.0,
@@ -169,9 +244,9 @@ impl HangarScreen {
             message_left: 0.0,
             shake_left: 0.0,
             reduce_motion: false,
+            respec_armed: false,
             btn_ships: ButtonStyle::new("Ships", PANEL, ACCENT),
             btn_upgrades: ButtonStyle::new("Upgrades", PANEL, ACCENT),
-            btn_skins: ButtonStyle::new("Skins", PANEL, ACCENT),
             btn_ach: ButtonStyle::new("Achievements", PANEL, ACCENT),
             btn_back: ButtonStyle::new("Back", [90, 110, 145], ACCENT),
             btn_prev: ButtonStyle::new("Prev", PANEL, ACCENT),
@@ -195,58 +270,26 @@ impl HangarScreen {
         self.message.clear();
         self.message_left = 0.0;
         self.ach_page = 0;
+        self.respec_armed = false;
         self.sync_cursor_for_tab();
     }
 
     fn sync_cursor_for_tab(&mut self) {
         match self.tab {
             HangarTab::Ships => {
-                let sel = self.selected_archetype_id().to_string();
-                self.cursor = ARCHETYPES.iter().position(|a| a.id == sel).unwrap_or(0);
+                let (ship, variant) = loadout(&self.progress);
+                self.cursor = SHIPS.iter().position(|s| s.id == ship.id).unwrap_or(0);
+                self.variant_cursor = variant;
             }
             HangarTab::Upgrades => self.cursor = 0,
-            HangarTab::Skins => {
-                let sel = self.selected_id().to_string();
-                self.cursor = SKINS.iter().position(|s| s.id == sel).unwrap_or(0);
-            }
             HangarTab::Achievements => {}
-        }
-    }
-
-    pub fn selected_archetype_id(&self) -> &str {
-        if self.progress.selected_archetype.is_empty() {
-            DEFAULT_ARCHETYPE_ID
-        } else {
-            &self.progress.selected_archetype
-        }
-    }
-
-    pub fn choose_archetype(
-        &mut self,
-        arch_id: &str,
-        progress_path: Option<&Path>,
-    ) -> HangarAction {
-        let norm = normalize_archetype_id(arch_id);
-        let arch = get_archetype(&norm);
-        self.progress.selected_archetype = norm.clone();
-        if let Some(p) = progress_path {
-            save_progress(p, &self.progress);
-        }
-        self.flash(format!("{} ship selected", arch.name), SUCCESS);
-        HangarAction::ArchetypeEquipped(norm)
-    }
-
-    pub fn selected_id(&self) -> &str {
-        if self.progress.selected_skin.is_empty() {
-            DEFAULT_SKIN_ID
-        } else {
-            &self.progress.selected_skin
         }
     }
 
     pub fn set_tab(&mut self, tab: HangarTab) {
         if self.tab != tab {
             self.tab = tab;
+            self.respec_armed = false;
             self.sync_cursor_for_tab();
         }
     }
@@ -257,35 +300,68 @@ impl HangarScreen {
         self.message_left = MESSAGE_SECONDS;
     }
 
-    pub fn choose(&mut self, skin_id: &str, progress_path: Option<&Path>) -> HangarAction {
-        let Some(skin) = get_skin(skin_id) else {
-            return HangarAction::None;
-        };
-        if !skin_is_unlocked(&self.progress, skin_id) {
+    fn viewed_ship(&self) -> &'static ShipDef {
+        &SHIPS[self.cursor.min(SHIPS.len() - 1)]
+    }
+
+    /// Looks at a ship, on its equipped variant when it is the equipped ship.
+    fn view_ship(&mut self, index: usize) {
+        self.cursor = index.min(SHIPS.len() - 1);
+        let (ship, variant) = loadout(&self.progress);
+        self.variant_cursor = if ship.id == SHIPS[self.cursor].id { variant } else { 0 };
+    }
+
+    /// Equips a ship and variant when both are unlocked.
+    pub fn choose(
+        &mut self,
+        ship_id: &str,
+        variant: usize,
+        progress_path: Option<&Path>,
+    ) -> HangarAction {
+        let ship = ships::ship(ship_id);
+        let variant = variant.min(ship.variants.len() - 1);
+        if !ship_is_unlocked(&self.progress, ship) {
+            self.flash(format!("{} is locked. {}", ship.name, ship.goal.text()), DANGER);
+            return HangarAction::LockedRefused;
+        }
+        if !variant_is_unlocked(&self.progress, ship, variant) {
             self.flash(
-                format!("{} is locked. {}", skin.name, unlock_hint(skin)),
+                format!(
+                    "Reach {} mastery {} to fly {}",
+                    ship.name, VARIANT_LEVEL[variant], ship.variants[variant].name
+                ),
                 DANGER,
             );
             return HangarAction::LockedRefused;
         }
-        self.progress.selected_skin = skin.id.to_string();
+        let id = ship.variants[variant].id;
+        self.progress.selected_ship = ship.id.to_string();
+        self.progress.selected_variant = id.to_string();
         if let Some(p) = progress_path {
             save_progress(p, &self.progress);
         }
-        self.flash(format!("{} selected", skin.name), SUCCESS);
-        HangarAction::SkinEquipped(skin.id.to_string())
+        self.flash(
+            format!("{} · {} equipped", ship.name, ship.variants[variant].name),
+            SUCCESS,
+        );
+        HangarAction::Equipped(ship.id.to_string(), id.to_string())
+    }
+
+    fn fresh_data(&self, progress_path: Option<&Path>) -> ProgressData {
+        match progress_path {
+            Some(p) if p.is_file() => load_progress(p),
+            _ => self.progress.clone(),
+        }
     }
 
     /// Buys the next level of permanent upgrade `idx`. The file is reloaded first so Stardust
     /// earned or spent elsewhere since the screen opened is never overwritten.
     fn buy_upgrade(&mut self, idx: usize, progress_path: Option<&Path>) -> HangarAction {
+        self.respec_armed = false;
         let Some(def) = META_UPGRADES.get(idx) else {
             return HangarAction::None;
         };
-        let mut data = match progress_path {
-            Some(p) if p.is_file() => load_progress(p),
-            _ => self.progress.clone(),
-        };
+        let mut data = self.fresh_data(progress_path);
         let Some(cost) = data.meta.next_cost(idx) else {
             self.progress = data;
             self.flash(format!("{} is already maxed", def.name), DANGER);
@@ -308,8 +384,36 @@ impl HangarScreen {
         }
         let level = self.progress.meta.level(idx);
         self.flash(format!("{} level {level}", def.name), SUCCESS);
-        // Reuses the equip cue; the payload is not read by the caller.
-        HangarAction::SkinEquipped(def.key.to_string())
+        HangarAction::Bought(def.key.to_string())
+    }
+
+    /// Sells every upgrade back for its full price. Takes two presses.
+    pub fn respec(&mut self, progress_path: Option<&Path>) -> HangarAction {
+        let mut data = self.fresh_data(progress_path);
+        if data.meta.refund_value() == 0 {
+            self.progress = data;
+            self.flash("Nothing to refund yet", MUTED);
+            return HangarAction::LockedRefused;
+        }
+        if !self.respec_armed {
+            self.respec_armed = true;
+            self.flash(
+                format!(
+                    "Press again to sell all upgrades for {} Stardust",
+                    format_score_commas(data.meta.refund_value())
+                ),
+                GOLD,
+            );
+            return HangarAction::Moved;
+        }
+        self.respec_armed = false;
+        let back = data.meta.respec(&mut data.stardust);
+        self.progress = data;
+        if let Some(p) = progress_path {
+            save_progress(p, &self.progress);
+        }
+        self.flash(format!("{} Stardust refunded", format_score_commas(back)), SUCCESS);
+        HangarAction::Bought("respec".to_string())
     }
 
     pub fn update(&mut self, dt: f32, view_w: u32, view_h: u32, reduce_motion: bool) {
@@ -325,6 +429,7 @@ impl HangarScreen {
             self.message_left = (self.message_left - dt).max(0.0);
             if self.message_left <= 0.0 {
                 self.message.clear();
+                self.respec_armed = false;
             }
         }
         let layout = self.compute_layout(view_w, view_h);
@@ -332,39 +437,19 @@ impl HangarScreen {
         // step from the page the player actually sees.
         self.ach_page = self.clamped_ach_page(&layout);
         let [mx, my] = self.hovered_pos;
-        let on_ships = self.tab == HangarTab::Ships;
-        let on_upgrades = self.tab == HangarTab::Upgrades;
-        let on_skins = self.tab == HangarTab::Skins;
         let on_ach = self.tab == HangarTab::Achievements;
-        self.btn_ships.selected = on_ships;
-        self.btn_upgrades.selected = on_upgrades;
-        self.btn_skins.selected = on_skins;
+        self.btn_ships.selected = self.tab == HangarTab::Ships;
+        self.btn_upgrades.selected = self.tab == HangarTab::Upgrades;
         self.btn_ach.selected = on_ach;
-        self.btn_ships.update_hover(
-            self.has_pointer && layout.btn_ships.contains(mx, my),
-            dt,
-            reduce_motion,
-        );
-        self.btn_upgrades.update_hover(
-            self.has_pointer && layout.btn_upgrades.contains(mx, my),
-            dt,
-            reduce_motion,
-        );
-        self.btn_skins.update_hover(
-            self.has_pointer && layout.btn_skins.contains(mx, my),
-            dt,
-            reduce_motion,
-        );
-        self.btn_ach.update_hover(
-            self.has_pointer && layout.btn_ach.contains(mx, my),
-            dt,
-            reduce_motion,
-        );
-        self.btn_back.update_hover(
-            self.has_pointer && layout.btn_back.contains(mx, my),
-            dt,
-            reduce_motion,
-        );
+        let pointer = self.has_pointer;
+        for (btn, rect) in [
+            (&mut self.btn_ships, layout.btn_ships),
+            (&mut self.btn_upgrades, layout.btn_upgrades),
+            (&mut self.btn_ach, layout.btn_ach),
+            (&mut self.btn_back, layout.btn_back),
+        ] {
+            btn.update_hover(pointer && rect.contains(mx, my), dt, reduce_motion);
+        }
         self.btn_prev.alpha = if on_ach { 1.0 } else { 0.0 };
         self.btn_next.alpha = if on_ach { 1.0 } else { 0.0 };
         self.btn_prev.update_hover(
@@ -398,58 +483,45 @@ impl HangarScreen {
         if layout.btn_back.contains(x, y) {
             return HangarAction::Back;
         }
-        if layout.btn_ships.contains(x, y) {
-            self.set_tab(HangarTab::Ships);
-            return HangarAction::None;
+        for (rect, tab) in [
+            (layout.btn_ships, HangarTab::Ships),
+            (layout.btn_upgrades, HangarTab::Upgrades),
+            (layout.btn_ach, HangarTab::Achievements),
+        ] {
+            if rect.contains(x, y) {
+                self.set_tab(tab);
+                return HangarAction::None;
+            }
         }
-        if layout.btn_upgrades.contains(x, y) {
-            self.set_tab(HangarTab::Upgrades);
-            return HangarAction::None;
-        }
-        if layout.btn_skins.contains(x, y) {
-            self.set_tab(HangarTab::Skins);
-            return HangarAction::None;
-        }
-        if layout.btn_ach.contains(x, y) {
-            self.set_tab(HangarTab::Achievements);
-            return HangarAction::None;
-        }
-        if self.tab == HangarTab::Ships {
-            for (i, (rect, aid)) in layout.ship_cards.iter().enumerate() {
-                if rect.contains(x, y) {
-                    self.cursor = i;
-                    return self.choose_archetype(aid, progress_path);
+        match self.tab {
+            HangarTab::Ships => {
+                if let Some(i) = layout.ship_rows.iter().position(|r| r.contains(x, y)) {
+                    self.view_ship(i);
+                    return HangarAction::Moved;
+                }
+                if let Some(i) = layout.variant_cards.iter().position(|r| r.contains(x, y)) {
+                    self.variant_cursor = i;
+                    return self.choose(self.viewed_ship().id, i, progress_path);
                 }
             }
-        } else if self.tab == HangarTab::Upgrades {
-            for (i, rect) in layout.upgrade_cards.iter().enumerate() {
-                if rect.contains(x, y) {
+            HangarTab::Upgrades => {
+                if layout.respec.contains(x, y) {
+                    self.cursor = META_COUNT;
+                    return self.respec(progress_path);
+                }
+                if let Some(i) = layout.upgrade_nodes.iter().position(|r| r.contains(x, y)) {
                     self.cursor = i;
                     return self.buy_upgrade(i, progress_path);
                 }
             }
-        } else if self.tab == HangarTab::Skins {
-            for (i, (rect, sid)) in layout.cards.iter().enumerate() {
-                if rect.contains(x, y) {
-                    let moved = i != self.cursor;
-                    self.cursor = i;
-                    let act = self.choose(sid, progress_path);
-                    if act == HangarAction::None && moved {
+            HangarTab::Achievements => {
+                for (rect, delta) in [(layout.btn_prev, -1), (layout.btn_next, 1)] {
+                    if rect.contains(x, y) {
+                        let page = self.clamped_ach_page(&layout);
+                        self.ach_page = page_step(page, delta, layout.ach_page_count);
                         return HangarAction::Moved;
                     }
-                    return act;
                 }
-            }
-        } else {
-            if layout.btn_prev.contains(x, y) {
-                let page = self.clamped_ach_page(&layout);
-                self.ach_page = page_step(page, -1, layout.ach_page_count);
-                return HangarAction::Moved;
-            }
-            if layout.btn_next.contains(x, y) {
-                let page = self.clamped_ach_page(&layout);
-                self.ach_page = page_step(page, 1, layout.ach_page_count);
-                return HangarAction::Moved;
             }
         }
         HangarAction::None
@@ -471,62 +543,58 @@ impl HangarScreen {
         if toggle_tab {
             self.set_tab(match self.tab {
                 HangarTab::Ships => HangarTab::Upgrades,
-                HangarTab::Upgrades => HangarTab::Skins,
-                HangarTab::Skins => HangarTab::Achievements,
+                HangarTab::Upgrades => HangarTab::Achievements,
                 HangarTab::Achievements => HangarTab::Ships,
             });
             return HangarAction::Moved;
         }
-        let layout = self.compute_layout(view_w, view_h);
-        if self.tab == HangarTab::Ships {
-            if let Some(d) = dir {
-                let before = self.cursor;
-                self.cursor = grid_step(self.cursor, d, ARCHETYPES.len(), layout.ship_cols);
-                return if self.cursor != before {
-                    HangarAction::Moved
-                } else {
-                    HangarAction::None
-                };
+        // Keys take over from the pointer's hover.
+        if dir.is_some() || activate {
+            self.has_pointer = false;
+        }
+        match self.tab {
+            HangarTab::Ships => {
+                if let Some(d) = dir {
+                    let before = (self.cursor, self.variant_cursor);
+                    match d {
+                        NavDir::Up => self.view_ship(self.cursor.saturating_sub(1)),
+                        NavDir::Down => self.view_ship(self.cursor + 1),
+                        NavDir::Left => self.variant_cursor = self.variant_cursor.saturating_sub(1),
+                        NavDir::Right => self.variant_cursor = (self.variant_cursor + 1).min(3),
+                    }
+                    return moved(before != (self.cursor, self.variant_cursor));
+                }
+                if activate {
+                    return self.choose(self.viewed_ship().id, self.variant_cursor, progress_path);
+                }
             }
-            if activate && !ARCHETYPES.is_empty() {
-                let aid = ARCHETYPES[self.cursor.min(ARCHETYPES.len() - 1)].id;
-                return self.choose_archetype(aid, progress_path);
+            HangarTab::Upgrades => {
+                if let Some(d) = dir {
+                    let before = self.cursor;
+                    self.cursor = tree_step(self.cursor, d);
+                    self.respec_armed &= self.cursor == before;
+                    return moved(self.cursor != before);
+                }
+                if activate {
+                    return if self.cursor >= META_COUNT {
+                        self.respec(progress_path)
+                    } else {
+                        self.buy_upgrade(self.cursor, progress_path)
+                    };
+                }
             }
-        } else if self.tab == HangarTab::Upgrades {
-            if let Some(d) = dir {
-                let before = self.cursor;
-                self.cursor = grid_step(self.cursor, d, META_COUNT, layout.upgrade_cols);
-                return if self.cursor != before {
-                    HangarAction::Moved
-                } else {
-                    HangarAction::None
-                };
+            HangarTab::Achievements => {
+                if let Some(d) = dir {
+                    let step = match d {
+                        NavDir::Left | NavDir::Up => -1,
+                        NavDir::Right | NavDir::Down => 1,
+                    };
+                    let layout = self.compute_layout(view_w, view_h);
+                    let page = self.clamped_ach_page(&layout);
+                    self.ach_page = page_step(page, step, layout.ach_page_count);
+                    return HangarAction::Moved;
+                }
             }
-            if activate {
-                return self.buy_upgrade(self.cursor.min(META_COUNT - 1), progress_path);
-            }
-        } else if self.tab == HangarTab::Skins {
-            if let Some(d) = dir {
-                let before = self.cursor;
-                self.cursor = grid_step(self.cursor, d, SKINS.len(), layout.cols);
-                return if self.cursor != before {
-                    HangarAction::Moved
-                } else {
-                    HangarAction::None
-                };
-            }
-            if activate && !SKINS.is_empty() {
-                let sid = SKINS[self.cursor.min(SKINS.len() - 1)].id;
-                return self.choose(sid, progress_path);
-            }
-        } else if let Some(d) = dir {
-            let step = match d {
-                NavDir::Left | NavDir::Up => -1,
-                NavDir::Right | NavDir::Down => 1,
-            };
-            let page = self.clamped_ach_page(&layout);
-            self.ach_page = page_step(page, step, layout.ach_page_count);
-            return HangarAction::Moved;
         }
         HangarAction::None
     }
@@ -559,15 +627,13 @@ impl HangarScreen {
         let top_row_y = panel_y + panel_h - pad - btn_h;
         let gap = 8.0 * s;
         let back_w = (140.0 * s).min(panel_w * 0.22);
-        let avail_tabs = (panel_w - pad * 2.0 - back_w - gap * 4.0).max(260.0 * s);
-        let ships_w = (120.0 * s).min(avail_tabs * 0.22);
-        let upgrades_w = (146.0 * s).min(avail_tabs * 0.26);
-        let skins_w = (120.0 * s).min(avail_tabs * 0.22);
-        let ach_w = (176.0 * s).min(avail_tabs - ships_w - upgrades_w - skins_w);
+        let avail_tabs = (panel_w - pad * 2.0 - back_w - gap * 3.0).max(260.0 * s);
+        let ships_w = (130.0 * s).min(avail_tabs * 0.3);
+        let upgrades_w = (146.0 * s).min(avail_tabs * 0.32);
+        let ach_w = (176.0 * s).min(avail_tabs - ships_w - upgrades_w);
         let btn_ships = UiRect::new(panel_x + pad, top_row_y, ships_w, btn_h);
         let btn_upgrades = UiRect::new(btn_ships.x + btn_ships.w + gap, top_row_y, upgrades_w, btn_h);
-        let btn_skins = UiRect::new(btn_upgrades.x + btn_upgrades.w + gap, top_row_y, skins_w, btn_h);
-        let btn_ach = UiRect::new(btn_skins.x + btn_skins.w + gap, top_row_y, ach_w, btn_h);
+        let btn_ach = UiRect::new(btn_upgrades.x + btn_upgrades.w + gap, top_row_y, ach_w, btn_h);
         let btn_back = UiRect::new(panel_x + panel_w - pad - back_w, top_row_y, back_w, btn_h);
 
         let band_h = 50.0 * s;
@@ -583,70 +649,57 @@ impl HangarScreen {
         let area_h = (top_row_y - 14.0 * s - area_y).max(120.0);
         let area = UiRect::new(area_x, area_y, area_w, area_h);
 
-        // Compute skin grid
-        let n = SKINS.len();
-        let cgap = CARD_GAP * s;
-        let min_w = MIN_CARD_W * s;
-        let cols = (((area_w + cgap) / (min_w + cgap)).floor() as usize).clamp(1, n.max(1));
-        let rows = (n + cols - 1) / cols;
-        let card_w = (area_w - cgap * ((cols.saturating_sub(1)) as f32)) / cols as f32;
-        let card_h = (CARD_MAX_H * s)
-            .min((area_h - cgap * ((rows.saturating_sub(1)) as f32)) / rows.max(1) as f32)
-            .max(70.0);
-        let grid_h = card_h * (rows as f32) + cgap * (rows.saturating_sub(1) as f32);
-        let grid_top = area_y + area_h - ((area_h - grid_h).max(0.0)) * 0.5;
+        // Ships tab uses the whole panel below the tabs: list, preview, variants and stats.
+        let low = panel_y + 10.0 * s;
+        let tall = top_row_y - 10.0 * s - low;
+        let cg = 10.0 * s;
+        let list_w = area_w * 0.19;
+        let preview_w = area_w * 0.33;
+        let row_h = ((tall - 5.0 * cg * 0.6) / 6.0).min(64.0 * s);
+        let ship_rows = (0..SHIPS.len())
+            .map(|i| {
+                let y = low + tall - (i + 1) as f32 * row_h - i as f32 * cg * 0.6;
+                UiRect::new(area_x, y, list_w, row_h)
+            })
+            .collect();
+        let preview = UiRect::new(area_x + list_w + cg, low, preview_w, tall);
+        let right_x = preview.x + preview_w + cg;
+        let right_w = area_x + area_w - right_x;
+        let stats_h = (tall * 0.30).min(120.0 * s);
+        let stats = UiRect::new(right_x, low, right_w, stats_h);
+        let card_w = (right_w - cg) * 0.5;
+        let card_h = (tall - stats_h - cg * 2.0) * 0.5;
+        let variant_cards = (0..4)
+            .map(|i| {
+                let x = right_x + (i % 2) as f32 * (card_w + cg);
+                let y = low + tall - (i / 2 + 1) as f32 * card_h - (i / 2) as f32 * cg;
+                UiRect::new(x, y, card_w, card_h)
+            })
+            .collect();
 
-        let mut cards = Vec::with_capacity(n);
-        for (i, skin) in SKINS.iter().enumerate() {
-            let r = i / cols;
-            let c = i % cols;
-            let x = area_x + (c as f32) * (card_w + cgap);
-            let y = grid_top - ((r + 1) as f32) * card_h - (r as f32) * cgap;
-            cards.push((UiRect::new(x, y, card_w, card_h), skin.id));
+        // Upgrades tab: three branches side by side, each a chain from its header down.
+        let col_w = (area_w - cg * 2.0) / 3.0;
+        let head_h = 20.0 * s;
+        let longest = (0..3).map(|b| branch_nodes(b).count()).max().unwrap_or(1) as f32;
+        let link = 5.0 * s;
+        let nodes_top = area_y + area_h - head_h - link;
+        let node_h = ((nodes_top - low - 34.0 * s - link * (longest - 1.0)) / longest).min(62.0 * s);
+        let branch_heads = (0..3)
+            .map(|b| {
+                let x = area_x + b as f32 * (col_w + cg);
+                UiRect::new(x, area_y + area_h - head_h, col_w, head_h)
+            })
+            .collect();
+        let mut upgrade_nodes = vec![UiRect::new(0.0, 0.0, 0.0, 0.0); META_COUNT];
+        for b in 0..3 {
+            for (row, i) in branch_nodes(b).enumerate() {
+                let x = area_x + b as f32 * (col_w + cg);
+                let y = nodes_top - (row + 1) as f32 * node_h - row as f32 * link;
+                upgrade_nodes[i] = UiRect::new(x, y, col_w, node_h);
+            }
         }
-
-        // Compute ship archetype grid
-        let sn = ARCHETYPES.len();
-        let ship_cols = (((area_w + cgap) / (min_w + cgap)).floor() as usize).clamp(1, sn.max(1));
-        let srows = (sn + ship_cols - 1) / ship_cols;
-        let scard_w = (area_w - cgap * ((ship_cols.saturating_sub(1)) as f32)) / ship_cols as f32;
-        let scard_h = (192.0 * s)
-            .min((area_h - cgap * ((srows.saturating_sub(1)) as f32)) / srows.max(1) as f32)
-            .max(82.0);
-        let sgrid_h = scard_h * (srows as f32) + cgap * (srows.saturating_sub(1) as f32);
-        let sgrid_top = area_y + area_h - ((area_h - sgrid_h).max(0.0)) * 0.5;
-        let mut ship_cards = Vec::with_capacity(sn);
-        for (i, arch) in ARCHETYPES.iter().enumerate() {
-            let r = i / ship_cols;
-            let c = i % ship_cols;
-            let x = area_x + (c as f32) * (scard_w + cgap);
-            let y = sgrid_top - ((r + 1) as f32) * scard_h - (r as f32) * cgap;
-            ship_cards.push((UiRect::new(x, y, scard_w, scard_h), arch.id));
-        }
-
-        // Upgrades grid: top-aligned, with a note row kept free at the bottom.
-        let upgrade_note_y = area_y + 6.0 * s;
-        let up_grid_h = (area_h - (UPGRADE_NOTE_H + UPGRADE_BALANCE_H) * s).max(120.0);
-        let up_min_w = UPGRADE_MIN_CARD_W * s;
-        let upgrade_cols = if area_w >= 4.0 * up_min_w + 3.0 * cgap {
-            4
-        } else {
-            2
-        };
-        let up_rows = (META_COUNT + upgrade_cols - 1) / upgrade_cols;
-        let up_card_w = (area_w - cgap * (upgrade_cols - 1) as f32) / upgrade_cols as f32;
-        let up_card_h = ((up_grid_h - cgap * (up_rows - 1) as f32) / up_rows as f32)
-            .min(UPGRADE_CARD_MAX_H * s)
-            .max(70.0);
-        let up_top = area_y + area_h - UPGRADE_BALANCE_H * s;
-        let mut upgrade_cards = Vec::with_capacity(META_COUNT);
-        for i in 0..META_COUNT {
-            let r = i / upgrade_cols;
-            let c = i % upgrade_cols;
-            let x = area_x + c as f32 * (up_card_w + cgap);
-            let y = up_top - (r + 1) as f32 * up_card_h - r as f32 * cgap;
-            upgrade_cards.push(UiRect::new(x, y, up_card_w, up_card_h));
-        }
+        let respec_w = 160.0 * s;
+        let respec = UiRect::new(area_x + area_w - respec_w, low, respec_w, 28.0 * s);
 
         // Compute achievements pagination
         let rgap = ROW_GAP * s;
@@ -660,18 +713,17 @@ impl HangarScreen {
             area,
             btn_ships,
             btn_upgrades,
-            btn_skins,
             btn_ach,
             btn_back,
             btn_prev,
             btn_next,
-            cols,
-            cards,
-            ship_cols,
-            ship_cards,
-            upgrade_cols,
-            upgrade_cards,
-            upgrade_note_y,
+            ship_rows,
+            preview,
+            variant_cards,
+            stats,
+            upgrade_nodes,
+            branch_heads,
+            respec,
             ach_per_page,
             ach_page_count,
         }
@@ -709,11 +761,15 @@ impl HangarScreen {
             true,
         );
         let sub = match self.tab {
-            HangarTab::Ships => "Choose a starter ship archetype with unique combat perks.",
-            HangarTab::Upgrades => "Spend Stardust on permanent upgrades that carry into every run.",
-            HangarTab::Skins => "Pick a paint for your ship. Locked skins show how to earn them.",
+            HangarTab::Ships => "Pick a ship and a variant. Flying a ship raises its mastery.",
+            HangarTab::Upgrades => "Spend Stardust on upgrades that last. Daily Challenge ignores them.",
             HangarTab::Achievements => "Every achievement, and earned status across all runs.",
         };
+        // The achievements page carries the won-run record.
+        let record = (self.tab == HangarTab::Achievements)
+            .then(|| crate::save::wins::WinRecord::of(&self.progress).line())
+            .flatten();
+        let sub = record.as_deref().unwrap_or(sub);
         ui_text.draw(
             sub,
             FontId::Regular,
@@ -752,43 +808,40 @@ impl HangarScreen {
         };
         draw_button(ui_alpha, ui_text, l.btn_ships, &tab_look(&self.btn_ships), tab_px, s);
         draw_button(ui_alpha, ui_text, l.btn_upgrades, &tab_look(&self.btn_upgrades), tab_px, s);
-        draw_button(ui_alpha, ui_text, l.btn_skins, &tab_look(&self.btn_skins), tab_px, s);
         draw_button(ui_alpha, ui_text, l.btn_ach, &tab_look(&self.btn_ach), tab_px, s);
         draw_button(ui_alpha, ui_text, l.btn_back, &self.btn_back, tab_px, s);
 
-        if self.tab == HangarTab::Ships {
-            self.draw_ships_tab(&l, ui_alpha, ui_add, ui_text, fonts);
-        } else if self.tab == HangarTab::Upgrades {
-            self.draw_upgrades_tab(&l, ui_alpha, ui_add, ui_text, fonts);
-        } else if self.tab == HangarTab::Skins {
-            self.draw_skins_tab(&l, ui_alpha, ui_add, ui_text, fonts);
-        } else {
-            self.draw_achievements_tab(&l, ui_alpha, ui_add, ui_text, fonts);
-            let pg_px = pt_px(13.5, s, 10.0);
-            draw_button(ui_alpha, ui_text, l.btn_prev, &self.btn_prev, pg_px, s);
-            draw_button(ui_alpha, ui_text, l.btn_next, &self.btn_next, pg_px, s);
+        match self.tab {
+            HangarTab::Ships => self.draw_ships_tab(&l, ui_alpha, ui_add, ui_text, fonts),
+            HangarTab::Upgrades => self.draw_upgrades_tab(&l, ui_alpha, ui_add, ui_text, fonts),
+            HangarTab::Achievements => {
+                self.draw_achievements_tab(&l, ui_alpha, ui_add, ui_text, fonts);
+                let pg_px = pt_px(13.5, s, 10.0);
+                draw_button(ui_alpha, ui_text, l.btn_prev, &self.btn_prev, pg_px, s);
+                draw_button(ui_alpha, ui_text, l.btn_next, &self.btn_next, pg_px, s);
+            }
         }
 
         // Footer bar / status flash
         let (footer_txt, footer_col) = if self.message_left > 0.0 && !self.message.is_empty() {
             (self.message.as_str(), self.message_color)
-        } else if self.tab == HangarTab::Ships {
-            (
-                "ARROWS move  |  ENTER equip  |  TAB upgrades  |  ESC back",
-                MUTED,
-            )
-        } else if self.tab == HangarTab::Upgrades {
-            (
-                "ARROWS move  |  ENTER buy  |  TAB skins  |  ESC back",
-                MUTED,
-            )
-        } else if self.tab == HangarTab::Skins {
-            (
-                "ARROWS move  |  ENTER select  |  TAB achievements  |  ESC back",
-                MUTED,
-            )
         } else {
-            ("ARROWS page  |  TAB ships  |  ESC back", MUTED)
+            use HangarTab::{Achievements, Ships, Upgrades};
+            use InputDevice::{Gamepad, KeyboardMouse, Touch};
+            let keys = match (self.input_device, self.tab) {
+                (KeyboardMouse, Ships) => {
+                    "UP/DOWN ship  |  LEFT/RIGHT variant  |  ENTER equip  |  TAB upgrades  |  ESC back"
+                }
+                (KeyboardMouse, Upgrades) => "ARROWS move  |  ENTER buy  |  TAB achievements  |  ESC back",
+                (KeyboardMouse, Achievements) => "ARROWS page  |  TAB ships  |  ESC back",
+                (Gamepad, Ships) => "D-PAD ship and variant  |  A equip  |  RB upgrades  |  B back",
+                (Gamepad, Upgrades) => "D-PAD move  |  A buy  |  RB achievements  |  B back",
+                (Gamepad, Achievements) => "D-PAD page  |  RB ships  |  B back",
+                (Touch, Ships) => "Tap a ship, then tap a variant to equip it.",
+                (Touch, Upgrades) => "Tap an upgrade to buy it.",
+                (Touch, Achievements) => "Tap Prev or Next to turn the page.",
+            };
+            (keys, MUTED)
         };
         let footer_pt = pt_px(11.5, s, 9.5);
         let footer_fit = fonts.fit_text(FontId::Regular, footer_pt, footer_txt, w - 40.0 * s);
@@ -815,160 +868,292 @@ impl HangarScreen {
         fonts: &FontPack,
     ) {
         let s = l.s;
-        let selected_id = self.selected_archetype_id();
-        for (idx, (rect, aid)) in l.ship_cards.iter().enumerate() {
-            let arch = get_archetype(aid);
-            let is_selected = arch.id == selected_id;
-            let is_cursor = idx == self.cursor;
-            let is_hovered =
-                self.has_pointer && rect.contains(self.hovered_pos[0], self.hovered_pos[1]);
-            if is_cursor {
-                let pad = 3.0 * s;
-                ui_alpha.panel_outline(
-                    rect.x - pad,
-                    rect.y - pad,
-                    rect.w + 2.0 * pad,
-                    rect.h + 2.0 * pad,
-                    10.0 * s,
-                    2.6,
-                    linear_rgba(arch.accent, 240, 1.0),
-                );
-            }
-            let bg = if is_selected {
-                mix_rgb(PANEL, arch.accent, 0.22)
-            } else if is_hovered {
-                mix_rgb(PANEL, arch.accent, 0.12)
+        let (equipped, equipped_variant) = loadout(&self.progress);
+        let ship = self.viewed_ship();
+        let shown = self.variant_cursor.min(3);
+        let owned = ship_is_unlocked(&self.progress, ship);
+        let accent = ship.base().accent;
+
+        let mut line = |text: &str, font: FontId, px: f32, x: f32, y: f32, ax: AlignX, max: f32, rgb: [u8; 3]| {
+            ui_text.draw(
+                fonts.fit_text(font, px, text, max),
+                font,
+                px,
+                x,
+                y,
+                ax,
+                AlignY::Center,
+                rgb,
+                250,
+                true,
+            );
+        };
+
+        // Ship list.
+        for (i, (rect, entry)) in l.ship_rows.iter().zip(&SHIPS).enumerate() {
+            let here = i == self.cursor;
+            let open = ship_is_unlocked(&self.progress, entry);
+            let col = entry.base().accent;
+            let hover = self.has_pointer && rect.contains(self.hovered_pos[0], self.hovered_pos[1]);
+            draw_panel(
+                ui_alpha,
+                *rect,
+                7.0 * s,
+                if here { 2.2 } else { 1.0 },
+                mix_rgb(PANEL, col, if here { 0.28 } else if hover { 0.18 } else { 0.07 }),
+                230,
+                if open { col } else { [82, 96, 118] },
+                if here { 240 } else { 90 },
+                if here { 4.0 * s } else { 0.0 },
+            );
+            let x = rect.x + 10.0 * s;
+            let max = rect.w - 18.0 * s;
+            line(
+                entry.name,
+                FontId::Head,
+                pt_px(12.5, s, 9.5),
+                x,
+                rect.y + rect.h * 0.66,
+                AlignX::Left,
+                max,
+                if open { TEXT } else { MUTED },
+            );
+            let (note, note_col) = if !open {
+                ("Locked".to_string(), DANGER)
+            } else if entry.id == equipped.id {
+                (format!("Lv {} · Equipped", mastery_level(&self.progress, entry.id)), SUCCESS)
             } else {
-                mix_rgb(PANEL, [24, 38, 60], 0.35)
+                (format!("Lv {}", mastery_level(&self.progress, entry.id)), MUTED)
             };
+            line(
+                &note,
+                FontId::Regular,
+                pt_px(10.0, s, 8.0),
+                x,
+                rect.y + rect.h * 0.27,
+                AlignX::Left,
+                max,
+                note_col,
+            );
+        }
+
+        // Live preview with the mastery bar or the unlock goal under it.
+        let p = l.preview;
+        draw_panel(
+            ui_alpha,
+            p,
+            10.0 * s,
+            1.4,
+            mix_rgb(PANEL, accent, 0.06),
+            215,
+            accent,
+            110,
+            0.0,
+        );
+        let mid = p.x + p.w * 0.5;
+        let max = p.w - 20.0 * s;
+        line(
+            &format!("{} - {}", ship.name, ship.variants[shown].name),
+            FontId::Head,
+            pt_px(15.0, s, 11.0),
+            mid,
+            p.y + p.h - 18.0 * s,
+            AlignX::Center,
+            max,
+            TEXT,
+        );
+        line(
+            ship.base().role,
+            FontId::Bold,
+            pt_px(10.0, s, 8.0),
+            mid,
+            p.y + p.h - 36.0 * s,
+            AlignX::Center,
+            max,
+            accent,
+        );
+        let xp = mastery_xp(&self.progress, ship.id);
+        let level = level_for_xp(xp);
+        let mut pal = palette_for(ship.variants[shown].look);
+        if level >= ships::MASTERY_MAX_LEVEL {
+            pal.accent = TRIM_GOLD;
+        }
+        let bottom = 72.0 * s;
+        let room = p.h - 46.0 * s - bottom;
+        let look = Look {
+            hull: Hull::from_id(ship.id),
+            variant: shown as u8,
+            gold: level >= ships::MASTERY_MAX_LEVEL,
+        };
+        draw_ship_preview(
+            look,
+            ui_alpha,
+            ui_add,
+            mid,
+            p.y + bottom + room * 0.48,
+            (room / (52.0 * s)).min(p.w / (90.0 * s)).min(3.4) * s,
+            self.t,
+            true,
+            !owned || !variant_is_unlocked(&self.progress, ship, shown),
+            &pal,
+        );
+        let small = pt_px(10.5, s, 8.5);
+        if owned {
+            line(
+                &format!("Mastery {level}"),
+                FontId::Head,
+                pt_px(12.0, s, 9.5),
+                p.x + 12.0 * s,
+                p.y + 54.0 * s,
+                AlignX::Left,
+                max * 0.5,
+                if level >= ships::MASTERY_MAX_LEVEL { GOLD } else { TEXT },
+            );
+            let next = MASTERY_XP.get(level as usize);
+            let count = next.map_or("MAX".to_string(), |n| format!("{xp} / {n} XP"));
+            line(
+                &count,
+                FontId::Regular,
+                small,
+                p.x + p.w - 12.0 * s,
+                p.y + 54.0 * s,
+                AlignX::Right,
+                max * 0.5,
+                MUTED,
+            );
+            let bar = UiRect::new(p.x + 12.0 * s, p.y + 34.0 * s, p.w - 24.0 * s, 9.0 * s);
+            draw_bar(ui_alpha, bar, level_fraction(xp), GOLD, 1.0);
+            let reward = match next {
+                Some(_) => format!("Next: {}", ships::reward_text(ship, level + 1)),
+                None => "Gold trim earned".to_string(),
+            };
+            line(&reward, FontId::Regular, small, mid, p.y + 17.0 * s, AlignX::Center, max, ACCENT);
+        } else {
+            let (now, need) = goal_progress(&self.progress, ship.goal);
+            let bar = UiRect::new(p.x + 12.0 * s, p.y + 34.0 * s, p.w - 24.0 * s, 9.0 * s);
+            draw_bar(ui_alpha, bar, now as f32 / need.max(1) as f32, ACCENT, 1.0);
+            let goal = format!("{}  ({} / {need})", ship.goal.text(), now.min(need));
+            line(&goal, FontId::Regular, small, mid, p.y + 17.0 * s, AlignX::Center, max, TEXT);
+        }
+
+        // Stat bars against the Vanguard: the tick is the Vanguard's value.
+        let st = l.stats;
+        draw_panel(ui_alpha, st, 8.0 * s, 1.0, PANEL, 215, [82, 96, 118], 110, 0.0);
+        let ratios = stat_ratios(ship, shown);
+        let step = (st.h - 22.0 * s) / ratios.len() as f32;
+        line(
+            "COMPARED WITH VANGUARD",
+            FontId::Bold,
+            pt_px(9.0, s, 7.5),
+            st.x + 10.0 * s,
+            st.y + st.h - 11.0 * s,
+            AlignX::Left,
+            st.w - 20.0 * s,
+            MUTED,
+        );
+        let label_w = 74.0 * s;
+        let bar_w = st.w - label_w - 20.0 * s;
+        for (i, (name, ratio)) in ratios.iter().enumerate() {
+            let y = st.y + st.h - 22.0 * s - (i as f32 + 0.5) * step;
+            line(
+                name,
+                FontId::Regular,
+                pt_px(9.0, s, 7.5),
+                st.x + 10.0 * s,
+                y,
+                AlignX::Left,
+                label_w,
+                TEXT,
+            );
+            let col = if *ratio > 1.001 {
+                SUCCESS
+            } else if *ratio < 0.999 {
+                DANGER
+            } else {
+                ACCENT
+            };
+            let h = (step * 0.55).min(7.0 * s);
+            let bar = UiRect::new(st.x + 10.0 * s + label_w, y - h * 0.5, bar_w, h);
+            draw_bar(ui_alpha, bar, ratio / 1.6, col, 1.0);
+            ui_alpha.rect(bar.x + bar.w / 1.6 - 1.0, y - h, 2.0, h * 2.0, linear_rgba(TEXT, 210, 1.0));
+        }
+
+        // Variant cards.
+        for (i, (rect, v)) in l.variant_cards.iter().zip(&ship.variants).enumerate() {
+            let open = owned && variant_is_unlocked(&self.progress, ship, i);
+            let here = i == shown;
+            let worn = ship.id == equipped.id && i == equipped_variant;
+            let look = palette_for(v.look);
+            let hover = self.has_pointer && rect.contains(self.hovered_pos[0], self.hovered_pos[1]);
             draw_panel(
                 ui_alpha,
                 *rect,
                 8.0 * s,
-                if is_selected { 2.0 } else { 1.4 },
-                bg,
-                225,
-                if is_selected {
-                    arch.accent
-                } else {
-                    [90, 108, 138]
-                },
-                if is_selected { 235 } else { 120 },
-                3.0 * s,
+                if here { 2.4 } else { 1.0 },
+                mix_rgb(PANEL, look.accent, if here || hover { 0.16 } else { 0.06 }),
+                230,
+                if worn { SUCCESS } else if here { look.accent } else { [82, 96, 118] },
+                if here || worn { 240 } else { 110 },
+                if here { 4.0 * s } else { 0.0 },
             );
-            let pad = 12.0 * s;
-            let top = rect.y + rect.h - pad;
-            let inner_w = (rect.w - 2.0 * pad).max(40.0);
-            // A pod emblem sits in the top-right corner of taller cards; text keeps clear of it.
-            let emblem_w = if rect.h >= 120.0 * s { 66.0 * s } else { 0.0 };
-            let text_w = (inner_w - emblem_w).max(40.0);
-            ui_text.draw(
-                arch.role,
-                FontId::Bold,
-                pt_px(9.5, s, 8.0),
-                rect.x + pad,
-                top - 6.0 * s,
-                AlignX::Left,
-                AlignY::Center,
-                arch.accent,
-                245,
-                false,
-            );
-            let title_pt = pt_px(17.0, s, 12.5);
-            ui_text.draw(
-                fonts.fit_text(FontId::Head, title_pt, arch.name, text_w),
+            // Colour chip of the variant's look.
+            let chip = 9.0 * s;
+            let top = rect.y + rect.h - 13.0 * s;
+            for (n, c) in [look.body, look.accent, look.trail].into_iter().enumerate() {
+                ui_alpha.panel(
+                    rect.x + rect.w - 10.0 * s - (3 - n) as f32 * (chip + 2.0 * s),
+                    top - chip * 0.5,
+                    chip,
+                    chip,
+                    2.0 * s,
+                    linear_rgba(c, if open { 255 } else { 110 }, 1.0),
+                );
+            }
+            let x = rect.x + 9.0 * s;
+            let max = rect.w - 16.0 * s;
+            line(
+                v.name,
                 FontId::Head,
-                title_pt,
-                rect.x + pad,
-                top - 26.0 * s,
+                pt_px(12.0, s, 9.5),
+                x,
+                top,
                 AlignX::Left,
-                AlignY::Center,
-                TEXT,
-                255,
-                false,
+                max - 36.0 * s,
+                if open { TEXT } else { MUTED },
             );
-            if emblem_w > 0.0 {
-                let palette = Palette {
-                    body: mix_rgb(arch.accent, [255, 255, 255], 0.3),
-                    accent: arch.accent,
-                    eye: [250, 252, 255],
-                    glow: arch.accent,
-                    trail: arch.accent,
-                    bullet: arch.accent,
-                    cheek: mix_rgb(arch.accent, [255, 255, 255], 0.5),
+            let px = pt_px(11.5, s, 8.0);
+            let lh = px * 1.25;
+            let mut y = top - 21.0 * s;
+            for (text, col) in [(v.up, SUCCESS), (v.down, DANGER)] {
+                for part in fonts.wrap_lines(FontId::Regular, px, text, max).into_iter().take(2) {
+                    line(&part, FontId::Regular, px, x, y, AlignX::Left, max, col);
+                    y -= lh;
+                }
+                y -= 2.0 * s;
+            }
+            let (state, state_col) = if worn {
+                ("EQUIPPED".to_string(), SUCCESS)
+            } else if open {
+                let how = match self.input_device {
+                    InputDevice::KeyboardMouse => "CLICK TO EQUIP",
+                    InputDevice::Gamepad => "A TO EQUIP",
+                    InputDevice::Touch => "TAP TO EQUIP",
                 };
-                let ex = rect.x + rect.w - pad - emblem_w * 0.5;
-                let ey = top - emblem_w * 0.5 + 4.0 * s;
-                ui_add.glow(ex, ey, 30.0 * s, 1.8, linear_rgba(arch.accent, 80, 1.1));
-                draw_character_preview(ui_alpha, ui_add, ex, ey, 0.95 * s, self.t, is_selected, false, &palette);
-            }
-            // Perk lines wrap (at most two) above the equip badge instead of being cut off.
-            let perk_pt = pt_px(10.5, s, 8.5);
-            let perk_lh = 14.0 * s;
-            let mut perk_lines =
-                fonts.wrap_lines(FontId::Bold, perk_pt, arch.perk_line, inner_w);
-            if perk_lines.len() > 2 {
-                let rest = perk_lines.split_off(1).join(" ");
-                perk_lines.push(fonts.fit_text(FontId::Bold, perk_pt, &rest, inner_w));
-            }
-            let perk_count = perk_lines.len().max(1);
-            let perk_base = rect.y + 34.0 * s;
-            // Description keeps clear of the perk block; lines wrap, not "...".
-            let desc_pt = pt_px(11.0, s, 9.0);
-            let line_h = 13.0 * s;
-            let first_y = top - 50.0 * s;
-            let perk_top = perk_base + perk_lh * (perk_count - 1) as f32 + 12.0 * s;
-            let max_lines = (((first_y - perk_top) / line_h).floor() as usize + 1).clamp(1, 3);
-            let mut lines = fonts.wrap_lines(FontId::Regular, desc_pt, arch.desc, text_w);
-            if lines.len() > max_lines {
-                let rest = lines.split_off(max_lines - 1).join(" ");
-                lines.push(fonts.fit_text(FontId::Regular, desc_pt, &rest, text_w));
-            }
-            for (n, line) in lines.into_iter().enumerate() {
-                ui_text.draw(
-                    line,
-                    FontId::Regular,
-                    desc_pt,
-                    rect.x + pad,
-                    first_y - n as f32 * line_h,
-                    AlignX::Left,
-                    AlignY::Center,
-                    MUTED,
-                    235,
-                    false,
-                );
-            }
-            for (n, line) in perk_lines.into_iter().enumerate() {
-                let from_bottom = (perk_count - 1 - n) as f32;
-                ui_text.draw(
-                    line,
-                    FontId::Bold,
-                    perk_pt,
-                    rect.x + pad,
-                    perk_base + from_bottom * perk_lh,
-                    AlignX::Left,
-                    AlignY::Center,
-                    mix_rgb(arch.accent, TEXT, 0.35),
-                    245,
-                    false,
-                );
-            }
-            let badge = if is_selected {
-                "EQUIPPED"
+                (how.to_string(), ACCENT)
+            } else if owned {
+                (format!("MASTERY {}", VARIANT_LEVEL[i]), GOLD)
             } else {
-                "TAP / ENTER TO EQUIP"
+                ("SHIP LOCKED".to_string(), MUTED)
             };
-            ui_text.draw(
-                badge,
+            line(
+                &state,
                 FontId::Bold,
-                pt_px(9.5, s, 8.0),
-                rect.x + pad,
-                rect.y + 14.0 * s,
+                pt_px(9.0, s, 7.5),
+                x,
+                rect.y + 9.0 * s,
                 AlignX::Left,
-                AlignY::Center,
-                if is_selected { SUCCESS } else { MUTED },
-                240,
-                false,
+                max,
+                state_col,
             );
         }
     }
@@ -982,30 +1167,58 @@ impl HangarScreen {
         fonts: &FontPack,
     ) {
         let s = l.s;
-        let area = l.area;
         let stardust = self.progress.stardust;
+        for (b, head) in l.branch_heads.iter().enumerate() {
+            ui_text.draw(
+                BRANCH_NAMES[b],
+                FontId::Head,
+                pt_px(12.5, s, 10.0),
+                head.x + head.w * 0.5,
+                head.y + head.h * 0.5,
+                AlignX::Center,
+                AlignY::Center,
+                ACCENT,
+                250,
+                true,
+            );
+        }
+        // Balance and respec under the tree.
+        let r = l.respec;
         ui_text.draw(
-            format!("STARDUST  {}", format_score_commas(stardust)),
+            format!("Stardust: {}", format_score_commas(stardust)),
             FontId::Head,
-            pt_px(14.0, s, 10.5),
-            area.x + area.w,
-            area.y + area.h - UPGRADE_BALANCE_H * s * 0.5,
-            AlignX::Right,
+            pt_px(13.5, s, 10.5),
+            l.area.x,
+            r.y + r.h * 0.5,
+            AlignX::Left,
             AlignY::Center,
             GOLD,
             255,
             true,
         );
-        ui_text.draw(
-            "Daily Challenge ignores upgrades.",
-            FontId::Regular,
-            pt_px(11.0, s, 9.0),
-            area.x,
-            l.upgrade_note_y,
-            AlignX::Left,
-            AlignY::Center,
-            MUTED,
+        let focused = self.cursor >= META_COUNT;
+        draw_panel(
+            ui_alpha,
+            r,
+            r.h * 0.5,
+            if focused { 2.4 } else { 1.2 },
+            mix_rgb(PANEL, GOLD, if focused { 0.22 } else { 0.08 }),
             235,
+            GOLD,
+            if focused { 240 } else { 110 },
+            if focused { 4.0 * s } else { 0.0 },
+        );
+        let label = if self.respec_armed { "Confirm respec" } else { "Respec (full refund)" };
+        ui_text.draw(
+            fonts.fit_text(FontId::Bold, pt_px(11.0, s, 9.0), label, r.w - 12.0 * s),
+            FontId::Bold,
+            pt_px(11.0, s, 9.0),
+            r.x + r.w * 0.5,
+            r.y + r.h * 0.5,
+            AlignX::Center,
+            AlignY::Center,
+            TEXT,
+            255,
             true,
         );
 
@@ -1015,408 +1228,113 @@ impl HangarScreen {
         } else {
             0.0
         };
-        let pad = 14.0 * s;
-        for (i, base) in l.upgrade_cards.iter().enumerate() {
-            let Some(def) = META_UPGRADES.get(i) else {
-                continue;
-            };
+        for b in 0..3 {
+            // The trunk each branch hangs from.
+            let mut above = l.branch_heads[b].y;
+            for i in branch_nodes(b) {
+                let base = l.upgrade_nodes[i];
+                let x = base.x + 20.0 * s;
+                let lit = self.progress.meta.level(i) > 0;
+                ui_alpha.rect(
+                    x - 1.5 * s,
+                    base.y + base.h - 1.0,
+                    3.0 * s,
+                    (above - base.y - base.h + 2.0).max(0.0),
+                    linear_rgba(if lit { META_UPGRADES[i].accent } else { [70, 84, 104] }, 235, 1.0),
+                );
+                above = base.y;
+            }
+        }
+        for (i, base) in l.upgrade_nodes.iter().enumerate() {
+            let def = &META_UPGRADES[i];
             let level = self.progress.meta.level(i);
             let cost = self.progress.meta.next_cost(i);
-            let maxed = cost.is_none();
             let affordable = cost.is_some_and(|c| stardust >= c);
+            let ready = affordable || cost.is_none() || level > 0;
             let is_cursor = i == self.cursor;
-            let is_hovered =
-                self.has_pointer && base.contains(self.hovered_pos[0], self.hovered_pos[1]);
+            let hover = self.has_pointer && base.contains(self.hovered_pos[0], self.hovered_pos[1]);
             let rect = if is_cursor {
                 UiRect::new(base.x + shake, base.y, base.w, base.h)
             } else {
                 *base
             };
-            let ready = affordable || maxed;
-
-            if is_cursor {
-                let outline = 3.0 * s;
-                ui_alpha.panel_outline(
-                    rect.x - outline,
-                    rect.y - outline,
-                    rect.w + 2.0 * outline,
-                    rect.h + 2.0 * outline,
-                    10.0 * s,
-                    2.6,
-                    linear_rgba(def.accent, 240, 1.0),
-                );
-            }
-            let fill = if ready {
-                mix_rgb(PANEL, def.accent, if is_hovered { 0.20 } else { 0.14 })
-            } else {
-                mix_rgb(PANEL, [24, 38, 60], 0.35)
-            };
             draw_panel(
                 ui_alpha,
                 rect,
-                8.0 * s,
-                if affordable { 2.0 } else { 1.4 },
-                fill,
-                225,
-                if ready { def.accent } else { [80, 92, 112] },
-                if affordable { 235 } else { 120 },
-                3.0 * s,
+                7.0 * s,
+                if is_cursor { 2.4 } else { 1.2 },
+                mix_rgb(PANEL, def.accent, if is_cursor || hover { 0.20 } else if ready { 0.11 } else { 0.03 }),
+                230,
+                if ready || is_cursor { def.accent } else { [80, 92, 112] },
+                if is_cursor { 240 } else { 140 },
+                if is_cursor { 4.0 * s } else { 0.0 },
             );
-
-            // Medallion icon, name beside it, effect text beneath.
-            let top = rect.y + rect.h - pad;
-            let medal_r = 19.0 * s;
-            let medal_x = rect.x + pad + medal_r;
-            let medal_y = top - medal_r;
-            let medal_fill = if ready { mix_rgb(PANEL, def.accent, 0.30) } else { [20, 30, 46] };
-            ui_alpha.circle(medal_x, medal_y, medal_r, linear_rgba(medal_fill, 255, 1.0));
-            ui_alpha.ring(
-                medal_x,
-                medal_y,
-                medal_r,
-                medal_r,
-                1.6 * s,
-                linear_rgba(if ready { def.accent } else { [80, 92, 112] }, 230, 1.0),
-            );
+            let icon_r = (rect.h * 0.24).min(12.0 * s);
+            let icon_x = rect.x + 20.0 * s;
             let icon_col = if ready {
                 def.accent
             } else {
                 mix_rgb(def.accent, [120, 130, 145], 0.5)
             };
-            draw_upgrade_icon(ui_alpha, ui_add, i, medal_x, medal_y, 13.0 * s, icon_col);
-
-            let name_x = rect.x + pad + medal_r * 2.0 + 8.0 * s;
-            let name_w = (rect.x + rect.w - pad - name_x).max(40.0);
-            let name_pt = pt_px(13.0, s, 10.0);
+            draw_upgrade_icon(ui_alpha, ui_add, i, icon_x, rect.y + rect.h * 0.5, icon_r, icon_col);
+            let x = rect.x + 40.0 * s;
+            let right = rect.x + rect.w - 8.0 * s;
+            let price_w = 52.0 * s;
+            let name_pt = pt_px(11.5, s, 9.0);
+            let desc_pt = pt_px(9.5, s, 7.5);
             ui_text.draw(
-                fonts.fit_text(FontId::Head, name_pt, def.name, name_w),
+                fonts.fit_text(FontId::Head, name_pt, def.name, right - x - price_w),
                 FontId::Head,
                 name_pt,
-                name_x,
-                medal_y,
+                x,
+                rect.y + rect.h * 0.69,
                 AlignX::Left,
                 AlignY::Center,
                 if ready { TEXT } else { MUTED },
                 255,
                 false,
             );
-
-            // Effect, wrapped to at most two lines.
-            let desc_pt = pt_px(10.5, s, 8.5);
-            let desc_w = (rect.w - 2.0 * pad).max(40.0);
-            let mut lines = fonts.wrap_lines(FontId::Regular, desc_pt, def.desc, desc_w);
-            if lines.len() > 2 {
-                let rest = lines.split_off(1).join(" ");
-                lines.push(fonts.fit_text(FontId::Regular, desc_pt, &rest, desc_w));
-            }
-            for (n, line) in lines.into_iter().enumerate() {
-                ui_text.draw(
-                    line,
-                    FontId::Regular,
-                    desc_pt,
-                    rect.x + pad,
-                    top - medal_r * 2.0 - 16.0 * s - n as f32 * 14.0 * s,
-                    AlignX::Left,
-                    AlignY::Center,
-                    MUTED,
-                    235,
-                    false,
-                );
-            }
-
-            // Progress pips (one per level) on the left, price pill on the right.
-            let row_y = rect.y + pad + 12.0 * s;
-            let pip = 10.0 * s;
-            let pip_gap = 5.0 * s;
-            for p in 0..def.max_level as usize {
-                let lit = p < level as usize;
-                let col = if lit {
-                    linear_rgba(def.accent, 255, 1.0)
-                } else {
-                    linear_rgba([60, 72, 94], 220, 1.0)
-                };
-                ui_alpha.rect(rect.x + pad + p as f32 * (pip + pip_gap), row_y - pip * 0.5, pip, pip, col);
-            }
-            let (price, price_col, pill_fill) = match cost {
-                None => ("MAX".to_string(), SUCCESS, mix_rgb(PANEL, SUCCESS, 0.25)),
-                Some(c) if affordable => (
-                    format!("BUY {}", format_score_commas(c)),
-                    BACKGROUND,
-                    GOLD,
-                ),
-                Some(c) => (
-                    format!("COST {}", format_score_commas(c)),
-                    MUTED,
-                    [22, 32, 48],
-                ),
-            };
-            let pill_w = 112.0 * s;
-            let pill_h = 26.0 * s;
-            let pill = UiRect::new(rect.x + rect.w - pad - pill_w, row_y - pill_h * 0.5, pill_w, pill_h);
-            draw_panel(
-                ui_alpha,
-                pill,
-                pill_h * 0.5,
-                if affordable { 1.4 } else { 1.0 },
-                pill_fill,
-                235,
-                if affordable { GOLD } else { [70, 84, 104] },
-                if affordable { 200 } else { 120 },
-                0.0,
+            ui_text.draw(
+                fonts.fit_text(FontId::Regular, desc_pt, def.desc, right - x - price_w),
+                FontId::Regular,
+                desc_pt,
+                x,
+                rect.y + rect.h * 0.29,
+                AlignX::Left,
+                AlignY::Center,
+                MUTED,
+                240,
+                false,
             );
+            let (price, price_col) = match cost {
+                None => ("MAX".to_string(), SUCCESS),
+                Some(c) => (format_score_commas(c), if affordable { GOLD } else { MUTED }),
+            };
             ui_text.draw(
                 price,
                 FontId::Bold,
-                pt_px(11.5, s, 9.5),
-                pill.x + pill.w * 0.5,
-                row_y,
-                AlignX::Center,
+                pt_px(11.0, s, 9.0),
+                right,
+                rect.y + rect.h * 0.69,
+                AlignX::Right,
                 AlignY::Center,
                 price_col,
                 255,
                 false,
             );
-        }
-    }
-
-    fn draw_skins_tab(
-        &self,
-        l: &HangarLayout,
-        ui_alpha: &mut SdfBatch,
-        ui_add: &mut SdfBatch,
-        ui_text: &mut TextBatch,
-        fonts: &FontPack,
-    ) {
-        let s = l.s;
-        let selected_id = self.selected_id();
-        let mut unlocked_n = 0usize;
-
-        for (idx, (rect, sid)) in l.cards.iter().enumerate() {
-            let Some(skin) = get_skin(sid) else {
-                continue;
-            };
-            let unlocked = skin_is_unlocked(&self.progress, sid);
-            if unlocked {
-                unlocked_n += 1;
-            }
-            let is_selected = *sid == selected_id;
-            let is_cursor = idx == self.cursor;
-            let is_hovered =
-                self.has_pointer && rect.contains(self.hovered_pos[0], self.hovered_pos[1]);
-
-            if is_cursor {
-                let pad = 3.0 * s;
-                ui_alpha.panel_outline(
-                    rect.x - pad,
-                    rect.y - pad,
-                    rect.w + 2.0 * pad,
-                    rect.h + 2.0 * pad,
-                    10.0 * s,
-                    2.6,
-                    linear_rgba(ACCENT, 240, 1.0),
-                );
-            }
-
-            let card_bg = if is_selected {
-                mix_rgb(PANEL, skin.palette.accent, 0.22)
-            } else if is_hovered {
-                mix_rgb(PANEL, ACCENT, 0.14)
-            } else {
-                mix_rgb(PANEL, [24, 38, 60], 0.35)
-            };
-            let border = if is_selected {
-                skin.palette.accent
-            } else if unlocked {
-                mix_rgb(ACCENT, [255, 255, 255], 0.15)
-            } else {
-                [80, 92, 112]
-            };
-            draw_panel(
-                ui_alpha,
-                *rect,
-                8.0 * s,
-                if is_selected { 2.0 } else { 1.4 },
-                card_bg,
-                225,
-                border,
-                if is_selected { 230 } else { 105 },
-                3.0 * s,
-            );
-
-            let pad = 12.0 * s;
-            let plate_w = rect.w * 0.27;
-            let plate_x = rect.x + rect.w - pad - plate_w;
-            let left_w = (plate_x - 8.0 * s - (rect.x + pad)).max(40.0);
-            let plate_bottom = rect.y + 44.0 * s;
-            let plate_top = rect.y + rect.h - pad;
-            let plate_h = (plate_top - plate_bottom).max(36.0);
-
-            // Title + fit
-            let name_px = pt_px(15.5, s, 11.0);
-            let fit_name = fonts.fit_text(FontId::Head, name_px, skin.name, left_w);
-            ui_text.draw(
-                fit_name,
-                FontId::Head,
-                name_px,
-                rect.x + pad,
-                rect.y + rect.h - pad - 2.0 * s,
-                AlignX::Left,
-                AlignY::Top,
-                if unlocked { TEXT } else { MUTED },
-                255,
-                true,
-            );
-
-            let (status_icon, chip_txt, chip_col) = if is_selected {
-                (IconId::SkinSelected, "SELECTED", ACCENT)
-            } else if unlocked {
-                (IconId::SkinUnlocked, "UNLOCKED", SUCCESS)
-            } else {
-                (IconId::SkinLocked, "LOCKED", DANGER)
-            };
-            let chip_rect = UiRect::new(
-                rect.x + pad + 18.0 * s,
-                rect.y + rect.h - pad - 44.0 * s,
-                (90.0 * s).min((left_w - 18.0 * s).max(40.0 * s)),
-                19.0 * s,
-            );
-            draw_icon(
-                status_icon,
-                rect.x + pad + 8.0 * s,
-                chip_rect.y + chip_rect.h * 0.5,
-                8.0 * s,
-                chip_col,
-                1.0,
-                self.t,
-                self.t == 0.0,
-                ui_alpha,
-                ui_add,
-            );
-            draw_chip(
-                ui_alpha,
-                ui_text,
-                chip_rect,
-                chip_txt,
-                is_selected,
-                false,
-                chip_col,
-                pt_px(9.5, s, 8.0),
-                s,
-                1.0,
-            );
-
-            // Preview plate
-            let plate = UiRect::new(plate_x, plate_bottom, plate_w, plate_h);
-            draw_panel(
-                ui_alpha,
-                plate,
-                6.0 * s,
-                1.2,
-                BACKGROUND,
-                235,
-                if unlocked {
-                    skin.palette.glow
+            // One pip per rank.
+            let pip = 6.0 * s;
+            let max = def.max_level as usize;
+            for p in 0..max {
+                let col = if p < level as usize {
+                    linear_rgba(def.accent, 255, 1.0)
                 } else {
-                    [70, 82, 100]
-                },
-                if is_selected { 170 } else { 70 },
-                0.0,
-            );
-            let (pcx, pcy) = plate.center();
-            let pscale = (plate_w.min(plate_h) / 46.0).clamp(0.75, 1.35);
-            if unlocked {
-                ui_add.glow(
-                    pcx,
-                    pcy,
-                    18.0 * pscale,
-                    1.6,
-                    linear_rgba(skin.palette.glow, if is_selected { 130 } else { 75 }, 1.2),
-                );
-            }
-            draw_character_preview(
-                ui_alpha,
-                ui_add,
-                pcx,
-                pcy,
-                pscale,
-                self.t,
-                is_selected,
-                !unlocked,
-                &skin.palette,
-            );
-
-            // Unlock rule icon + concise rule badge at bottom of card
-            let (rule_icon, rule_col) = match skin.unlock {
-                UnlockRule::Default => (IconId::SkinUnlocked, SUCCESS),
-                UnlockRule::Score(_) => (IconId::UnlockScore, GOLD),
-                UnlockRule::Wave(_) => (IconId::UnlockWave, ACCENT),
-                UnlockRule::Bosses(_) => (IconId::UnlockBoss, [194, 132, 255]),
-                UnlockRule::Kills(_) => (IconId::UnlockKills, DANGER),
-                UnlockRule::Achievement(_) => (IconId::UnlockAch, SUCCESS),
-            };
-            draw_icon(
-                rule_icon,
-                rect.x + pad + 7.5 * s,
-                rect.y + 15.0 * s,
-                7.2 * s,
-                if unlocked { rule_col } else { MUTED },
-                1.0,
-                self.t,
-                self.t == 0.0,
-                ui_alpha,
-                ui_add,
-            );
-            let hint = unlock_hint(skin);
-            let hint_px = pt_px(10.5, s, 8.5);
-            let hint_x = rect.x + pad + 18.0 * s;
-            let hint_w = (rect.w - 2.0 * pad - 18.0 * s).max(40.0);
-            let lines = fonts.wrap_lines(FontId::Regular, hint_px, &hint, hint_w);
-            // Two lines at most. Anything beyond the second is folded into it with an ellipsis.
-            let shown: Vec<String> = if lines.len() <= 2 {
-                lines
-            } else {
-                let rest = lines[1..].join(" ");
-                vec![
-                    lines[0].clone(),
-                    fonts.fit_text(FontId::Regular, hint_px, &rest, hint_w),
-                ]
-            };
-            let line_step = hint_px * 1.15;
-            for (li, line) in shown.iter().enumerate() {
-                ui_text.draw(
-                    line.as_str(),
-                    FontId::Regular,
-                    hint_px,
-                    hint_x,
-                    rect.y + 8.0 * s + ((shown.len() - 1 - li) as f32) * line_step,
-                    AlignX::Left,
-                    AlignY::Bottom,
-                    if unlocked { [180, 200, 224] } else { MUTED },
-                    230,
-                    false,
-                );
+                    linear_rgba([60, 72, 94], 220, 1.0)
+                };
+                let px = right - (max - p) as f32 * (pip + 2.0 * s);
+                ui_alpha.rect(px, rect.y + rect.h * 0.29 - pip * 0.5, pip, pip, col);
             }
         }
-
-        let sel_name = get_skin(selected_id)
-            .map(|s| s.name)
-            .unwrap_or("Standard Pod");
-        let band = format!(
-            "Selected: {sel_name}   |   {unlocked_n} of {} unlocked",
-            SKINS.len()
-        );
-        ui_text.draw(
-            band,
-            FontId::Regular,
-            pt_px(12.5, s, 10.0),
-            l.panel.x + l.panel.w * 0.5,
-            l.panel.y + 24.0 * s,
-            AlignX::Center,
-            AlignY::Center,
-            MUTED,
-            245,
-            true,
-        );
     }
 
     fn draw_achievements_tab(
@@ -1825,9 +1743,43 @@ fn draw_upgrade_icon(
         // Launch barrier: tall shield outline
         6 => sdf.ring(x, y, r * 0.7, r, r * 0.2, c),
         // Focus lens: ring around a dot
-        _ => {
+        7 => {
             sdf.ring(x, y, r, r, r * 0.2, c);
             sdf.circle(x, y, r * 0.38, c);
+        }
+        // Second wind: a rising chevron over a bar
+        8 => {
+            sdf.line(x - r * 0.6, y - r * 0.1, x, y + r * 0.7, r * 0.22, c);
+            sdf.line(x, y + r * 0.7, x + r * 0.6, y - r * 0.1, r * 0.22, c);
+            sdf.rect(x - r * 0.6, y - r * 0.7, r * 1.2, r * 0.25, c);
+        }
+        // Armoury: crate
+        9 => {
+            sdf.rect(x - r * 0.7, y - r * 0.6, r * 1.4, r * 0.9, c);
+            sdf.rect(x - r * 0.8, y + r * 0.4, r * 1.6, r * 0.25, c);
+        }
+        // Luck: four-leaf diamond
+        10 => {
+            sdf.triangle([x - r * 0.8, y], [x, y + r * 0.8], [x + r * 0.8, y], c);
+            sdf.triangle([x - r * 0.8, y], [x, y - r * 0.8], [x + r * 0.8, y], c);
+        }
+        // Broker: stacked coins
+        11 => {
+            for n in 0..3 {
+                sdf.rect(x - r * 0.65, y - r * 0.7 + n as f32 * r * 0.5, r * 1.3, r * 0.3, c);
+            }
+        }
+        // Restock: two opposed arrows
+        12 => {
+            sdf.triangle([x - r * 0.8, y + r * 0.35], [x, y + r * 0.8], [x, y - r * 0.1], c);
+            sdf.triangle([x + r * 0.8, y - r * 0.35], [x, y - r * 0.8], [x, y + r * 0.1], c);
+        }
+        // Star charts: four-point star
+        _ => {
+            sdf.triangle([x - r * 0.3, y], [x, y + r], [x + r * 0.3, y], c);
+            sdf.triangle([x - r * 0.3, y], [x, y - r], [x + r * 0.3, y], c);
+            sdf.triangle([x, y - r * 0.3], [x - r, y], [x, y + r * 0.3], c);
+            sdf.triangle([x, y - r * 0.3], [x + r, y], [x, y + r * 0.3], c);
         }
     }
 }

@@ -1,6 +1,11 @@
+use crate::sim::bulwark::Bulwark;
+use crate::sim::conductor::Baton;
+use crate::sim::harvester::Haul;
 use crate::sim::config::enemy_radius;
 use crate::sim::math::Vec2;
 use crate::sim::signature::SignatureCast;
+use crate::sim::splitter::Brood;
+use crate::sim::tether::Twin;
 use crate::sim::stagger::BreakGauge;
 use std::f32::consts::TAU;
 
@@ -62,6 +67,13 @@ pub enum EnemyRole {
     Swarm,
     EggSac,
     Boss,
+    Sentinel,
+    Splitter,
+    Shard,
+    Tether,
+    Burrower,
+    Harvester,
+    Conductor,
 }
 
 impl EnemyRole {
@@ -77,6 +89,13 @@ impl EnemyRole {
             "flyer" => Some(Self::Flyer),
             "engineer" => Some(Self::Engineer),
             "swarm" => Some(Self::Swarm),
+            "sentinel" => Some(Self::Sentinel),
+            "splitter" => Some(Self::Splitter),
+            "shard" => Some(Self::Shard),
+            "tether" => Some(Self::Tether),
+            "burrower" => Some(Self::Burrower),
+            "harvester" => Some(Self::Harvester),
+            "conductor" => Some(Self::Conductor),
             "egg_sac" => Some(Self::EggSac),
             s if s == "boss" || s.starts_with("boss_") => Some(Self::Boss),
             _ => None,
@@ -95,6 +114,13 @@ impl EnemyRole {
             Self::Flyer => "flyer",
             Self::Engineer => "engineer",
             Self::Swarm => "swarm",
+            Self::Sentinel => "sentinel",
+            Self::Splitter => "splitter",
+            Self::Shard => "shard",
+            Self::Tether => "tether",
+            Self::Burrower => "burrower",
+            Self::Harvester => "harvester",
+            Self::Conductor => "conductor",
             Self::EggSac => "egg_sac",
             Self::Boss => "boss",
         }
@@ -114,6 +140,13 @@ impl EnemyRole {
             Self::Swarm => 9,
             Self::EggSac => 10,
             Self::Boss => 11,
+            Self::Sentinel => 12,
+            Self::Splitter => 13,
+            Self::Shard => 14,
+            Self::Tether => 15,
+            Self::Burrower => 16,
+            Self::Harvester => 17,
+            Self::Conductor => 18,
         }
     }
 }
@@ -148,6 +181,19 @@ pub enum EnemySubState {
     EngineerWindup,
     BomberWindup,
     TankWindup,
+    SentinelBashWindup,
+    SentinelBashing,
+    SplitterWindup,
+    SplitterSlam,
+    TetherWindup,
+    TetherSweep,
+    TetherShot,
+    BurrowDig,
+    BurrowUnder,
+    BurrowMark,
+    BurrowErupt,
+    HarvesterWindup,
+    ConductorWindup,
     // Boss Thunder
     ThunderStalk,
     ThunderTeleportOut,
@@ -345,6 +391,12 @@ pub struct EnemyAi {
     pub break_gauge: BreakGauge,
     /// Recent damage as a share of max health; high values mean the boss is armouring up.
     pub burst_heat: f32,
+    /// Extra speed of the last enemies of a wave, see `squads::rouse_stragglers`.
+    pub hurry: f32,
+    /// A Mender with nobody else to mend; it fights instead.
+    pub lone_mender: bool,
+    /// Seconds a boss has been fought.
+    pub fight_time: f32,
     pub signature: Option<SignatureCast>,
     /// Enemy-time seconds until a phase III boss repeats its signature. Negative = not scheduled.
     pub signature_cd: f32,
@@ -353,6 +405,8 @@ pub struct EnemyAi {
     pub role_cd: f32,
     pub role_t: f32,
     pub role_n: u8,
+    /// Set while a late-wave second step of an attack is running.
+    pub encore: u8,
 }
 
 impl Default for EnemyAi {
@@ -438,11 +492,15 @@ impl Default for EnemyAi {
             laser_tick: 0.0,
             break_gauge: BreakGauge::default(),
             burst_heat: 0.0,
+            hurry: 0.0,
+            lone_mender: false,
+            fight_time: 0.0,
             signature: None,
             signature_cd: -1.0,
             role_cd: 0.0,
             role_t: 0.0,
             role_n: 0,
+            encore: 0,
         }
     }
 }
@@ -473,6 +531,16 @@ pub struct Enemy {
     pub vortex_acc: f32,
     pub is_dead: bool,
     pub ai: EnemyAi,
+    /// The front shield of a Sentinel; all zero for everyone else.
+    pub bulwark: Bulwark,
+    /// Family of a Splitter or shard.
+    pub brood: Brood,
+    /// Link between Tether Twins.
+    pub twin: Twin,
+    /// What a Harvester carries.
+    pub haul: Haul,
+    /// Who a Conductor leads, and whether this enemy is led.
+    pub baton: Baton,
 }
 
 impl Enemy {
@@ -501,11 +569,24 @@ impl Enemy {
             vortex_acc: 0.0,
             is_dead: false,
             ai: EnemyAi::default(),
+            bulwark: Bulwark::default(),
+            brood: Brood::default(),
+            twin: Twin::default(),
+            haul: Haul::default(),
+            baton: Baton::default(),
         }
     }
 
     pub fn is_boss(&self) -> bool {
         self.role == EnemyRole::Boss || self.behavior.starts_with("boss_")
+    }
+
+    /// Under the floor: nothing can hit it or touch it.
+    pub fn is_buried(&self) -> bool {
+        matches!(
+            self.ai.sub_state,
+            EnemySubState::BurrowUnder | EnemySubState::BurrowMark | EnemySubState::BurrowErupt
+        )
     }
 
     pub fn is_chilled(&self, now: f32) -> bool {
@@ -636,7 +717,44 @@ impl Enemy {
                 EnemySubState::BruteStun | EnemySubState::BruteRecover => AttackPhase::Recover,
                 _ => AttackPhase::Idle,
             },
-            EnemyRole::Swarm | EnemyRole::EggSac => AttackPhase::Idle,
+            EnemyRole::Swarm | EnemyRole::EggSac | EnemyRole::Shard => AttackPhase::Idle,
+            EnemyRole::Tether => match self.ai.sub_state {
+                EnemySubState::TetherWindup | EnemySubState::TetherShot => AttackPhase::Windup {
+                    frac: (1.0 - self.ai.sub_timer / self.ai.windup_span.max(1e-3)).clamp(0.0, 1.0),
+                },
+                EnemySubState::TetherSweep => AttackPhase::Active,
+                _ => AttackPhase::Idle,
+            },
+            EnemyRole::Burrower => match self.ai.sub_state {
+                EnemySubState::BurrowDig | EnemySubState::BurrowMark => AttackPhase::Windup {
+                    frac: (1.0
+                        - self.ai.sub_timer
+                            / if self.ai.sub_state == EnemySubState::BurrowDig { 0.45 } else { 0.8 })
+                    .clamp(0.0, 1.0),
+                },
+                EnemySubState::BurrowUnder | EnemySubState::BurrowErupt => AttackPhase::Active,
+                _ => AttackPhase::Idle,
+            },
+            EnemyRole::Harvester | EnemyRole::Conductor => match self.ai.sub_state {
+                EnemySubState::HarvesterWindup | EnemySubState::ConductorWindup => AttackPhase::Windup {
+                    frac: (1.0 - self.ai.sub_timer / self.ai.windup_span.max(1e-3)).clamp(0.0, 1.0),
+                },
+                _ => AttackPhase::Idle,
+            },
+            EnemyRole::Splitter => match self.ai.sub_state {
+                EnemySubState::SplitterWindup => AttackPhase::Windup {
+                    frac: (1.0 - self.ai.sub_timer / self.ai.windup_span.max(1e-3)).clamp(0.0, 1.0),
+                },
+                EnemySubState::SplitterSlam => AttackPhase::Active,
+                _ => AttackPhase::Idle,
+            },
+            EnemyRole::Sentinel => match self.ai.sub_state {
+                EnemySubState::SentinelBashWindup => AttackPhase::Windup {
+                    frac: (1.0 - self.ai.sub_timer / self.ai.windup_span.max(1e-3)).clamp(0.0, 1.0),
+                },
+                EnemySubState::SentinelBashing => AttackPhase::Active,
+                _ => AttackPhase::Idle,
+            },
         }
     }
 }

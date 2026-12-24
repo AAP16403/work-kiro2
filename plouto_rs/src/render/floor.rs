@@ -41,6 +41,8 @@ fn unit(angle: f32) -> Vec2 {
 pub struct ParallaxStarfield {
     /// Sector whose tint colours the nebula. The world renderer sets it every frame.
     pub sector: i32,
+    /// Nebula colour of the sector's mood, when it has its own.
+    pub mood: Option<[u8; 3]>,
     /// Screen centre and x radius of a circular floor, which hides the sky behind it.
     pub round_floor: Option<([f32; 2], f32)>,
 }
@@ -67,7 +69,10 @@ impl ParallaxStarfield {
             (cam.x - cam.y) * ISO_SCALE_X,
             (cam.x + cam.y) * ISO_SCALE_Y,
         ];
-        let tint = sector_tint(self.sector).unwrap_or([120, 84, 230]);
+        let tint = self
+            .mood
+            .or_else(|| sector_tint(self.sector))
+            .unwrap_or([120, 84, 230]);
         alpha_batch.sky(
             cam_iso,
             motion_t,
@@ -83,6 +88,8 @@ impl ParallaxStarfield {
 /// Rim beacon positions, rebuilt only when the arena changes.
 #[derive(Default)]
 pub struct FloorGeometryCache {
+    /// Light colour of the sector's mood, when it has its own.
+    pub mood: Option<[u8; 3]>,
     key: Option<(String, u32)>,
     beacons: Vec<Vec2>,
 }
@@ -179,7 +186,7 @@ impl FloorGeometryCache {
     ) {
         self.rebuild(map_type, room_radius);
         let (cx, cy) = to_iso_cam(Vec2::ZERO, cam_world, view_w, view_h, shake);
-        let accent = arena_accent(map_type, sector);
+        let accent = self.mood.unwrap_or_else(|| arena_accent(map_type, sector));
         let shape = match map_type {
             MAP_DONUT => 1.0,
             MAP_CROSS => 2.0,

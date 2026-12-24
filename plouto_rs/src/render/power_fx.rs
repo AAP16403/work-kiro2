@@ -271,7 +271,8 @@ pub fn draw_ward(
         add.sigil([sx, sy - 12.0], 46.0, 1.0, true, clock * 1.2, linear_rgba_f(WARD_GOLD, 0.24 * a, 1.0));
     }
     const PLATES: usize = 6;
-    let point = |ang: f32, up: f32| [sx + ang.cos() * 37.0, sy + ang.sin() * 14.0 + up];
+    let wide = crate::render::models3d::ship_anchors(crate::render::models3d::player_look(state).hull).ward;
+    let point = |ang: f32, up: f32| [sx + ang.cos() * 37.0 * wide, sy + ang.sin() * 14.0 * wide + up];
     for i in 0..PLATES {
         let mid = clock * 1.4 + i as f32 * TAU / PLATES as f32;
         if (mid.sin() < 0.0) != front {
@@ -293,7 +294,7 @@ pub fn draw_ward(
             let ang = -clock * 2.3 + i as f32 * TAU / 3.0;
             add.star_flash(point(ang, 25.0), 11.0, 0.2, ang, 0.2, linear_rgba_f(WARD_GOLD, a, 1.2));
         }
-        add.bubble([sx, sy + 1.0], 40.0, 0.2, 0.0, 0.0, clock, linear_rgba_f(col, 0.28 * a, 1.0));
+        add.bubble([sx, sy + 1.0], 40.0 * wide, 0.2, 0.0, 0.0, clock, linear_rgba_f(col, 0.28 * a, 1.0));
     }
 }
 

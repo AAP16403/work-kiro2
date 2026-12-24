@@ -101,6 +101,8 @@ pub fn update_perfect_dodge(
     state.player.dash_charges = (state.player.dash_charges + 1).min(state.player.dash_max_charges);
     state.score.score = state.score.score.saturating_add(PERFECT_DODGE_SCORE);
     let pos = state.player.pos;
+    let scrap = crate::sim::items::SCRAP_DODGE + state.wave / 10;
+    crate::sim::items::pay(state, scrap as f32, pos, events);
     events.push(SimEvent::PerfectDodge { pos });
     events.push(SimEvent::AudioCue("perfect_dodge"));
     events.push(SimEvent::Popup {

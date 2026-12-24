@@ -51,8 +51,9 @@ fn plan(enemies: &mut [Enemy], state: &mut SquadState, seen: &Perception, second
 #[test]
 fn every_enemy_has_a_card_a_known_class_and_usable_distances() {
     let roles = [
-        EnemyRole::Chaser, EnemyRole::Ranged, EnemyRole::Sniper, EnemyRole::Bomber, EnemyRole::Tank,
+        EnemyRole::Chaser, EnemyRole::Ranged, EnemyRole::Sniper, EnemyRole::Bomber, EnemyRole::Tank, EnemyRole::Sentinel,
         EnemyRole::Charger, EnemyRole::Spitter, EnemyRole::Flyer, EnemyRole::Engineer, EnemyRole::Swarm,
+        EnemyRole::Splitter, EnemyRole::Tether, EnemyRole::Burrower, EnemyRole::Harvester, EnemyRole::Conductor,
     ];
     for role in roles {
         assert!(enemy_card(role).is_some(), "{role:?} has no card in ENEMY_CARDS");
@@ -223,4 +224,34 @@ fn enemies_curve_in_smoothly_on_every_arena() {
         let (straight, _) = watch(map, 14);
         assert!(straight < 0.50, "{map}: {:.0}% of travel was straight at the player", straight * 100.0);
     }
+}
+
+/// Two Mender Flyers used to hide behind each other and heal for ever.
+#[test]
+fn the_last_enemies_come_to_you() {
+    use plouto_rs::sim::enemy::Enemy;
+    use plouto_rs::sim::state::{RunSetup, SimInput, SimState};
+    let mut state = SimState::new(RunSetup { seed: 4, map_type: "circle".into(), ..RunSetup::default() });
+    state.wave = 12;
+    state.wave_active = true;
+    for i in 0..2 {
+        let mut e = Enemy::new(9_000 + i, Vec2::new(500.0, 60.0 * i as f32), 5_000, 190.0, "flyer");
+        e.is_elite = true;
+        e.elite_affix = "mender".into();
+        state.enemies.push(e);
+    }
+    state.enemies[0].hp = 3_000;
+    let health = |s: &SimState| s.enemies.iter().map(|e| e.hp).sum::<i32>();
+    let mut hits = 0;
+    for _ in 0..60 * 45 {
+        state.player.hp = state.player.max_hp;
+        let hp = state.player.hp;
+        let before = health(&state);
+        plouto_rs::sim::step::step(&mut state, &SimInput::default(), 1.0 / 60.0);
+        hits += (state.player.hp < hp) as i32;
+        assert!(health(&state) <= before, "nobody left to mend");
+    }
+    assert!(hits > 0, "they must attack");
+    assert_eq!(state.enemies.len(), 2);
+    assert!(state.enemies.iter().all(|e| e.ai.hurry > 0.5));
 }

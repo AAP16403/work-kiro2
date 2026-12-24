@@ -293,3 +293,16 @@ fn the_fight_replays_identically() {
     };
     assert_eq!(play(), play());
 }
+
+#[test]
+fn a_shockwave_stings_less_the_farther_it_has_run() {
+    let mut ring = plouto_rs::sim::hazards::ShockRing::new(1, "boss_brute", Vec2::ZERO, 420.0, 20);
+    ring.radius = 100.0;
+    assert_eq!(ring.front_damage(), 20, "full weight next to the blow");
+    ring.radius = 265.0;
+    let half_way = ring.front_damage();
+    ring.radius = 420.0;
+    let far = ring.front_damage();
+    assert!(far < half_way && half_way < 20, "{half_way} then {far}");
+    assert_eq!(far, 8);
+}

@@ -15,7 +15,7 @@ use crate::sim::step::{
     step,
 };
 
-pub const SIMULATION_RULES_VERSION: u32 = 28;
+pub const SIMULATION_RULES_VERSION: u32 = 30;
 pub const REPLAY_CHECKPOINT_INTERVAL: usize = 300;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,10 +78,24 @@ pub struct RunChange {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RunChangeKind {
+    ShopBuy(u8),
+    ShopReroll,
+    ShopLock(u8),
+    ShopSell(u8),
     Resize { width: u32, height: u32 },
     AutoShoot(bool),
     MutationPicked(String),
     MutationRerolled,
+    /// Display settings in force from here on (a run continued after changing them).
+    Runtime(Box<RuntimeConfig>),
+    /// The player carried on after winning.
+    EnterEndless,
+    /// The player left a stop between waves.
+    StopClosed,
+    /// The next sector was picked from the offers.
+    SectorPicked(u8),
+    /// A choice was made in an event.
+    EventPicked(u8),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,8 +109,12 @@ fn default_true() -> bool {
     true
 }
 
-fn default_archetype_id() -> String {
+fn default_ship_id() -> String {
     DEFAULT_ARCHETYPE_ID.to_string()
+}
+
+fn default_variant_id() -> String {
+    crate::sim::ships::STANDARD.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,9 +131,12 @@ pub struct Recording {
     pub seed: u64,
     pub difficulty: String,
     pub map_type: String,
-    pub skin: String,
-    #[serde(default = "default_archetype_id")]
-    pub archetype: String,
+    #[serde(default = "default_ship_id", alias = "archetype")]
+    pub ship: String,
+    #[serde(default = "default_variant_id")]
+    pub variant: String,
+    #[serde(default)]
+    pub mastery: u8,
     #[serde(default)]
     pub meta: MetaUpgrades,
     pub mutators: Vec<String>,
@@ -204,7 +225,7 @@ pub fn state_hash(state: &SimState) -> String {
                 &state.mutators,
                 state.rules,
                 &state.run_skin,
-                &state.archetype_id,
+                &state.ship_id,
             )
         ),
         format!(
@@ -280,6 +301,7 @@ pub fn state_hash(state: &SimState) -> String {
                 state.last_wave_clear,
                 state.enemy_combo_value,
                 &state.enemy_combo_text,
+                (state.wave_theme, state.wave_lull),
                 state.hitstop,
                 state.buffered_dash,
                 state.buffered_ultra,
@@ -305,7 +327,7 @@ pub fn state_hash(state: &SimState) -> String {
                 state.dash_cd_mult,
                 state.dash_cd_difficulty,
                 state.incoming_damage_mult,
-                &state.pending_boss_reward,
+                (&state.pending_boss_reward, &state.stops, state.pending_stop),
                 state.xp,
                 state.xp_next,
                 state.level,
@@ -340,6 +362,18 @@ pub fn state_hash(state: &SimState) -> String {
                 state.rerolls_left,
             )
         ),
+        format!(
+            "{:?}",
+            (
+                state.won,
+                state.victory_pending,
+                state.endless,
+                state.win_wave,
+                state.win_time,
+            )
+        ),
+        format!("{:?}", state.sector),
+        format!("{:?}", (&state.items, &state.shop)),
     ];
     for section in sections {
         hasher.update((section.len() as u64).to_le_bytes());
@@ -354,23 +388,37 @@ pub fn state_hash(state: &SimState) -> String {
         .collect();
     afterburn_ticks.sort_unstable_by_key(|&(enemy_id, _)| enemy_id);
     hasher.update(format!("afterburn_ticks={afterburn_ticks:?}").as_bytes());
+    hasher.update(
+        format!(
+            "ship={:?}",
+            (
+                &state.variant_id,
+                state.mastery,
+                state.ship_kills,
+                state.ship_carry,
+                state.revived,
+            )
+        )
+        .as_bytes(),
+    );
     format!("{:x}", hasher.finalize())
 }
 
 #[derive(Debug, Clone)]
 pub struct Recorder {
-    daily_date: Option<String>,
-    runtime: RuntimeConfig,
-    changes: Vec<RunChange>,
+    pub(crate) daily_date: Option<String>,
+    pub(crate) runtime: RuntimeConfig,
+    pub(crate) changes: Vec<RunChange>,
     pub seed: u64,
     pub difficulty: String,
     pub map_type: String,
-    pub skin: String,
+    pub ship: String,
+    pub variant: String,
+    pub mastery: u8,
     pub mutators: Vec<String>,
     pub view_w: u32,
     pub view_h: u32,
     pub arena_margin: f32,
-    pub archetype: String,
     pub meta: MetaUpgrades,
     pub enable_obstacles: bool,
     pub enable_destructible_crates: bool,
@@ -389,8 +437,9 @@ impl Recorder {
             seed: state.seed,
             difficulty: state.difficulty.clone(),
             map_type: state.map_type.clone(),
-            skin: state.run_skin.skin_id.clone(),
-            archetype: state.archetype_id.clone(),
+            ship: state.ship_id.clone(),
+            variant: state.variant_id.clone(),
+            mastery: state.mastery,
             meta: state.meta,
             mutators: state.mutators.clone(),
             view_w,
@@ -402,6 +451,32 @@ impl Recorder {
             frames: Vec::with_capacity(4096),
             rewards: Vec::new(),
             checkpoints: Vec::new(),
+        }
+    }
+
+    /// Carries on recording a run that was saved and rebuilt.
+    pub fn resume(rec: Recording) -> Self {
+        Self {
+            daily_date: rec.daily_date,
+            runtime: rec.runtime,
+            changes: rec.changes,
+            seed: rec.seed,
+            difficulty: rec.difficulty,
+            map_type: rec.map_type,
+            ship: rec.ship,
+            variant: rec.variant,
+            mastery: rec.mastery,
+            mutators: rec.mutators,
+            view_w: rec.view_w,
+            view_h: rec.view_h,
+            arena_margin: rec.arena_margin,
+            meta: rec.meta,
+            enable_obstacles: rec.enable_obstacles,
+            enable_destructible_crates: rec.enable_destructible_crates,
+            auto_shoot: rec.auto_shoot,
+            frames: rec.frames,
+            rewards: rec.rewards,
+            checkpoints: rec.checkpoints,
         }
     }
 
@@ -470,8 +545,9 @@ impl Recorder {
             seed: self.seed,
             difficulty: self.difficulty,
             map_type: self.map_type,
-            skin: self.skin,
-            archetype: self.archetype,
+            ship: self.ship,
+            variant: self.variant,
+            mastery: self.mastery,
             meta: self.meta,
             mutators: self.mutators,
             view_w: self.view_w,
@@ -524,8 +600,92 @@ pub struct ReplayVerification {
     pub error: Option<String>,
 }
 
+/// The starting setup of a recorded run.
+pub(crate) fn run_setup(rec: &Recording) -> RunSetup {
+    let mut runtime = rec.runtime.clone();
+    // Replay files may come from older builds that included arena obstacles. Keep every Rust
+    // replay on the current open-arena rules, regardless of the recorded legacy setting.
+    runtime.enable_obstacles = false;
+    // Preserve this serialized bit for deterministic state hashes. With obstacles disabled it
+    // cannot restore crates or other cover into the arena.
+    runtime.enable_destructible_crates = rec.enable_destructible_crates;
+    RunSetup {
+        seed: rec.seed,
+        daily_date: rec.daily_date.clone(),
+        difficulty: rec.difficulty.clone(),
+        map_type: rec.map_type.clone(),
+        ship_id: rec.ship.clone(),
+        variant_id: rec.variant.clone(),
+        mastery: rec.mastery,
+        mutator_ids: rec.mutators.clone(),
+        view_w: rec.view_w,
+        view_h: rec.view_h,
+        arena_margin: rec.arena_margin,
+        runtime,
+        auto_shoot: rec.auto_shoot,
+        meta: rec.meta,
+    }
+}
+
+/// Repeats something that happened between two steps.
+pub(crate) fn apply_change(state: &mut SimState, change: &RunChangeKind, arena_margin: f32) {
+    match change {
+        RunChangeKind::Resize { width, height } => {
+            state.on_view_resized(*width, *height, arena_margin);
+        }
+        RunChangeKind::AutoShoot(enabled) => state.auto_shoot = *enabled,
+        RunChangeKind::MutationPicked(key) => {
+            apply_mutation_choice(state, key);
+        }
+        RunChangeKind::MutationRerolled => {
+            reroll_mutation_offer(state);
+        }
+        RunChangeKind::Runtime(runtime) => state.runtime = (**runtime).clone(),
+        RunChangeKind::StopClosed => crate::sim::intermission::close_stop(state),
+        RunChangeKind::SectorPicked(i) => {
+            crate::sim::sectors::choose_sector(state, usize::from(*i));
+        }
+        RunChangeKind::EventPicked(i) => {
+            crate::sim::sectors::choose_event(state, usize::from(*i));
+        }
+        RunChangeKind::ShopBuy(slot) => {
+            crate::sim::shop::buy(state, *slot as usize);
+        }
+        RunChangeKind::ShopReroll => {
+            crate::sim::shop::reroll(state);
+        }
+        RunChangeKind::ShopLock(slot) => {
+            crate::sim::shop::toggle_lock(state, *slot as usize);
+        }
+        RunChangeKind::ShopSell(item) => {
+            crate::sim::shop::sell(state, *item);
+        }
+        RunChangeKind::EnterEndless => {
+            crate::sim::victory::enter_endless(state);
+        }
+    }
+}
+
+pub(crate) fn apply_reward(state: &mut SimState, rw: &RewardChoiceRecord) {
+    if !rw.temp_key.is_empty() {
+        apply_boss_temp_reward(state, &rw.temp_key, rw.temp_duration);
+    }
+    if !rw.perm_key.is_empty() {
+        apply_boss_perm_reward(state, &rw.perm_key);
+    }
+}
+
 /// Deterministically execute a `Recording` at 60 Hz fixed dt and verify `state_hash`.
 pub fn replay_and_verify(rec: &Recording) -> ReplayVerification {
+    replay_and_verify_prepared(rec, |_| {})
+}
+
+/// `replay_and_verify` for a run that did not begin at wave 1: `prepare` edits the fresh state
+/// before the first frame. Lets tests replay the late game.
+pub fn replay_and_verify_prepared(
+    rec: &Recording,
+    prepare: impl FnOnce(&mut SimState),
+) -> ReplayVerification {
     let invalid = |message: String| ReplayVerification {
         frames_run: 0,
         actual_hash: String::new(),
@@ -564,29 +724,8 @@ pub fn replay_and_verify(rec: &Recording) -> ReplayVerification {
         return invalid("replay events are not in valid frame order".to_string());
     }
 
-    let mut runtime = rec.runtime.clone();
-    // Replay files may come from older builds that included arena obstacles. Keep every Rust
-    // replay on the current open-arena rules, regardless of the recorded legacy setting.
-    runtime.enable_obstacles = false;
-    // Preserve this serialized bit for deterministic state hashes. With obstacles disabled it
-    // cannot restore crates or other cover into the arena.
-    runtime.enable_destructible_crates = rec.enable_destructible_crates;
-    let setup = RunSetup {
-        seed: rec.seed,
-        daily_date: rec.daily_date.clone(),
-        difficulty: rec.difficulty.clone(),
-        map_type: rec.map_type.clone(),
-        skin_id: rec.skin.clone(),
-        archetype_id: rec.archetype.clone(),
-        mutator_ids: rec.mutators.clone(),
-        view_w: rec.view_w,
-        view_h: rec.view_h,
-        arena_margin: rec.arena_margin,
-        runtime,
-        auto_shoot: rec.auto_shoot,
-        meta: rec.meta,
-    };
-    let mut state = SimState::new(setup);
+    let mut state = SimState::new(run_setup(rec));
+    prepare(&mut state);
     let fixed_dt = 1.0_f32 / 60.0_f32;
     let mut changes = rec.changes.iter().peekable();
     let mut rewards = rec.rewards.iter().peekable();
@@ -600,26 +739,10 @@ pub fn replay_and_verify(rec: &Recording) -> ReplayVerification {
             step(&mut state, &input, fixed_dt);
         }
         while let Some(change) = changes.next_if(|c| c.frame == completed) {
-            match &change.change {
-                RunChangeKind::Resize { width, height } => {
-                    state.on_view_resized(*width, *height, rec.arena_margin);
-                }
-                RunChangeKind::AutoShoot(enabled) => state.auto_shoot = *enabled,
-                RunChangeKind::MutationPicked(key) => {
-                    apply_mutation_choice(&mut state, key);
-                }
-                RunChangeKind::MutationRerolled => {
-                    reroll_mutation_offer(&mut state);
-                }
-            }
+            apply_change(&mut state, &change.change, rec.arena_margin);
         }
         while let Some(rw) = rewards.next_if(|rw| rw.frame == completed) {
-            if !rw.temp_key.is_empty() {
-                apply_boss_temp_reward(&mut state, &rw.temp_key, rw.temp_duration);
-            }
-            if !rw.perm_key.is_empty() {
-                apply_boss_perm_reward(&mut state, &rw.perm_key);
-            }
+            apply_reward(&mut state, rw);
         }
         while let Some(cp) = checkpoints.next_if(|cp| rec.version >= 4 && cp.frame == completed) {
             let actual = state_hash(&state);

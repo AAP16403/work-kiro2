@@ -15,6 +15,7 @@ use crate::sim::daily::{challenge_for_date, normalise_date, DailyResult};
 use crate::sim::meta::{stardust_for_run, MetaUpgrades, META_UPGRADES};
 use crate::sim::mutators::normalize_selection;
 use crate::sim::replay::SIMULATION_RULES_VERSION;
+use crate::sim::ships::{self, Goal, ShipDef, STANDARD, VARIANT_LEVEL};
 use crate::sim::skins::{UnlockRule, DEFAULT_SKIN_ID, SKINS};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,8 +47,13 @@ pub struct ProgressData {
     pub runs_played: i32,
     pub unlocked_skins: Vec<String>,
     pub achievements: Vec<String>,
-    pub selected_skin: String,
-    pub selected_archetype: String,
+    /// The chosen ship and variant.
+    pub selected_ship: String,
+    pub selected_variant: String,
+    /// Mastery XP per ship id.
+    pub mastery: BTreeMap<String, i32>,
+    /// Ships ("id") and variants ("id/variant") kept from before mastery existed.
+    pub granted: Vec<String>,
     pub daily: BTreeMap<String, DailyEntry>,
     /// Daily challenge runs settled (lifetime).
     pub daily_runs: i32,
@@ -79,7 +85,8 @@ pub struct EndRunSummary {
     pub saved: bool,
     pub progress: ProgressData,
     pub new_achievements: Vec<&'static str>,
-    pub new_skins: Vec<&'static str>,
+    /// Mastery earned by this run, if it was flown far enough to count.
+    pub mastery: Option<MasteryGain>,
     /// Daily record outcome when the run was a daily challenge run.
     pub daily: Option<DailyResult>,
 }
@@ -100,8 +107,11 @@ const KNOWN_KEYS: &[&str] = &[
     "runs_played",
     "unlocked_skins",
     "achievements",
-    "selected_skin",
     "selected_archetype",
+    "selected_variant",
+    "ship_mastery",
+    "owned_ships",
+    SHIPS_KEY,
     "daily",
     "daily_runs",
     "bosses_seen",
@@ -109,6 +119,128 @@ const KNOWN_KEYS: &[&str] = &[
     "stardust",
     "meta_upgrades",
 ];
+
+/// Present once a file has been moved to ships and variants.
+const SHIPS_KEY: &str = "ships_version";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MasteryGain {
+    pub ship: &'static str,
+    pub from_xp: i32,
+    pub to_xp: i32,
+    /// Perks, variants and ships this run unlocked.
+    pub unlocked: Vec<String>,
+}
+
+pub fn mastery_xp(data: &ProgressData, ship_id: &str) -> i32 {
+    data.mastery.get(ship_id).copied().unwrap_or(0)
+}
+
+pub fn mastery_level(data: &ProgressData, ship_id: &str) -> u8 {
+    ships::level_for_xp(mastery_xp(data, ship_id))
+}
+
+/// How far the player is toward a ship's goal, as (now, needed).
+pub fn goal_progress(data: &ProgressData, goal: Goal) -> (i32, i32) {
+    match goal {
+        Goal::Free => (0, 0),
+        Goal::Wave(v) => (data.best_wave, v),
+        Goal::Kills(v) => (data.total_kills, v),
+        Goal::Bosses(v) => (data.bosses_defeated, v),
+        Goal::Runs(v) => (data.runs_played, v),
+    }
+}
+
+pub fn ship_is_unlocked(data: &ProgressData, ship: &ShipDef) -> bool {
+    let (now, need) = goal_progress(data, ship.goal);
+    now >= need || data.granted.iter().any(|g| g == ship.id)
+}
+
+pub fn variant_is_unlocked(data: &ProgressData, ship: &ShipDef, variant: usize) -> bool {
+    let Some(v) = ship.variants.get(variant) else {
+        return false;
+    };
+    variant == 0
+        || mastery_level(data, ship.id) >= VARIANT_LEVEL[variant]
+        || data.granted.iter().any(|g| g == &format!("{}/{}", ship.id, v.id))
+}
+
+/// The ship and variant a run starts with: the selection, falling back to what is unlocked.
+pub fn loadout(data: &ProgressData) -> (&'static ShipDef, usize) {
+    let ship = ships::ship(&data.selected_ship);
+    if !ship_is_unlocked(data, ship) {
+        return (&ships::SHIPS[0], 0);
+    }
+    let variant = ship.variant_index(&data.selected_variant);
+    let variant = if variant_is_unlocked(data, ship, variant) { variant } else { 0 };
+    (ship, variant)
+}
+
+/// Moves a file from the old pod + skin choice: the pod stays, every earned skin keeps the variants
+/// that wear it, and a player with progress keeps all five pods.
+fn migrate_to_ships(data: &mut ProgressData) {
+    let played = data.runs_played > 0
+        || data.best_wave > 0
+        || data.total_kills > 0
+        || !data.unlocked_skins.is_empty();
+    refresh_skin_unlocks(data);
+    let mut grant = |id: String| {
+        if !data.granted.contains(&id) {
+            data.granted.push(id);
+        }
+    };
+    for ship in &ships::SHIPS {
+        for v in &ship.variants[1..] {
+            if data.unlocked_skins.iter().any(|s| s == v.look) {
+                grant(format!("{}/{}", ship.id, v.id));
+            }
+        }
+    }
+    if played {
+        for ship in &ships::SHIPS[..5] {
+            grant(ship.id.to_string());
+        }
+    }
+    grant(data.selected_ship.clone());
+    let skin = data
+        .extra
+        .get("selected_skin")
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_SKIN_ID)
+        .to_string();
+    let ship = ships::ship(&data.selected_ship);
+    data.selected_variant = ship
+        .variants
+        .iter()
+        .enumerate()
+        .find(|(i, v)| v.look == skin && variant_is_unlocked(data, ship, *i))
+        .map_or(STANDARD, |(_, v)| v.id)
+        .to_string();
+}
+
+fn add_mastery(data: &mut ProgressData, run: &RunStats, owned_before: &[&str]) -> Option<MasteryGain> {
+    let ship = ships::SHIPS.iter().find(|s| s.id == run.ship)?;
+    let gain = ships::xp_for_run(run.wave, run.kills, run.boss_kills, run.won);
+    let mut unlocked: Vec<String> = ships::SHIPS
+        .iter()
+        .filter(|s| ship_is_unlocked(data, s) && !owned_before.contains(&s.id))
+        .map(|s| format!("{} ship", s.name))
+        .collect();
+    let from_xp = mastery_xp(data, ship.id);
+    let to_xp = from_xp.saturating_add(gain);
+    for level in ships::level_for_xp(from_xp) + 1..=ships::level_for_xp(to_xp) {
+        unlocked.push(ships::reward_text(ship, level));
+    }
+    if gain > 0 {
+        data.mastery.insert(ship.id.to_string(), to_xp);
+    }
+    (gain > 0 || !unlocked.is_empty()).then_some(MasteryGain {
+        ship: ship.id,
+        from_xp,
+        to_xp,
+        unlocked,
+    })
+}
 
 pub fn default_progress() -> ProgressData {
     ProgressData {
@@ -120,8 +252,10 @@ pub fn default_progress() -> ProgressData {
         runs_played: 0,
         unlocked_skins: Vec::new(),
         achievements: Vec::new(),
-        selected_skin: DEFAULT_SKIN_ID.to_string(),
-        selected_archetype: DEFAULT_ARCHETYPE_ID.to_string(),
+        selected_ship: DEFAULT_ARCHETYPE_ID.to_string(),
+        selected_variant: STANDARD.to_string(),
+        mastery: BTreeMap::new(),
+        granted: Vec::new(),
         daily: BTreeMap::new(),
         daily_runs: 0,
         bosses_seen: Vec::new(),
@@ -234,14 +368,22 @@ fn from_json_map(map: Map<String, Value>) -> ProgressData {
         .filter(|&v| v >= PROGRESS_VERSION)
         .unwrap_or(PROGRESS_VERSION);
 
-    let selected_skin = match map.get("selected_skin") {
-        Some(Value::String(s)) if !s.is_empty() => s.clone(),
-        _ => def.selected_skin,
-    };
-    let selected_archetype = match map.get("selected_archetype") {
+    let selected_ship = match map.get("selected_archetype") {
         Some(Value::String(s)) if !s.is_empty() => normalize_archetype_id(s),
-        _ => def.selected_archetype,
+        _ => def.selected_ship,
     };
+    let selected_variant = match map.get("selected_variant") {
+        Some(Value::String(s)) if !s.is_empty() => s.clone(),
+        _ => def.selected_variant,
+    };
+    let mut mastery = BTreeMap::new();
+    if let Some(Value::Object(table)) = map.get("ship_mastery") {
+        for (ship, xp) in table {
+            if let Some(xp) = value_to_i64(xp) {
+                mastery.insert(ship.clone(), xp.clamp(0, i32::MAX as i64) as i32);
+            }
+        }
+    }
 
     let daily = parse_daily(&map);
 
@@ -252,7 +394,7 @@ fn from_json_map(map: Map<String, Value>) -> ProgressData {
         }
     }
 
-    ProgressData {
+    let mut data = ProgressData {
         version,
         best_wave: coerce_non_neg_i32(&map, "best_wave", 0),
         best_score: coerce_non_neg_i32(&map, "best_score", 0),
@@ -261,8 +403,10 @@ fn from_json_map(map: Map<String, Value>) -> ProgressData {
         runs_played: coerce_non_neg_i32(&map, "runs_played", 0),
         unlocked_skins: coerce_id_list(&map, "unlocked_skins"),
         achievements: coerce_id_list(&map, "achievements"),
-        selected_skin,
-        selected_archetype,
+        selected_ship,
+        selected_variant,
+        mastery,
+        granted: coerce_id_list(&map, "owned_ships"),
         daily,
         daily_runs: coerce_non_neg_i32(&map, "daily_runs", 0),
         bosses_seen: coerce_known_names(&map, "bosses_seen", BOSS_KINDS),
@@ -270,7 +414,11 @@ fn from_json_map(map: Map<String, Value>) -> ProgressData {
         stardust: coerce_non_neg_i32(&map, "stardust", 0),
         meta: parse_meta(&map),
         extra,
+    };
+    if !map.contains_key(SHIPS_KEY) {
+        migrate_to_ships(&mut data);
     }
+    data
 }
 
 /// Upgrade levels are stored by key, so reordering the table never moves a purchase.
@@ -369,17 +517,27 @@ fn to_json_map(data: &ProgressData) -> Map<String, Value> {
         ),
     );
     map.insert(
-        "selected_skin".to_string(),
-        Value::String(if data.selected_skin.is_empty() {
-            DEFAULT_SKIN_ID.to_string()
-        } else {
-            data.selected_skin.clone()
-        }),
+        "selected_archetype".to_string(),
+        Value::String(normalize_archetype_id(&data.selected_ship)),
     );
     map.insert(
-        "selected_archetype".to_string(),
-        Value::String(normalize_archetype_id(&data.selected_archetype)),
+        "selected_variant".to_string(),
+        Value::String(data.selected_variant.clone()),
     );
+    map.insert(
+        "ship_mastery".to_string(),
+        Value::Object(
+            data.mastery
+                .iter()
+                .map(|(ship, xp)| (ship.clone(), Value::Number((*xp).into())))
+                .collect(),
+        ),
+    );
+    map.insert(
+        "owned_ships".to_string(),
+        Value::Array(data.granted.iter().cloned().map(Value::String).collect()),
+    );
+    map.insert(SHIPS_KEY.to_string(), Value::Number(1.into()));
     if !data.daily.is_empty() {
         let mut dmap = Map::new();
         for (date, entry) in &data.daily {
@@ -546,7 +704,7 @@ pub fn evaluate_live(stats: &RunStats, ctx: &RunContext, data: &ProgressData) ->
         .collect()
 }
 
-/// Check unlock conditions for every skin in `SKINS`; returns newly unlocked skin IDs.
+/// The pre-mastery skin rules, run once when an old file is moved to ships. Returns new ids.
 pub fn refresh_skin_unlocks(data: &mut ProgressData) -> Vec<&'static str> {
     let mut newly = Vec::new();
     for skin in SKINS {
@@ -575,7 +733,7 @@ pub fn skin_is_unlocked(data: &ProgressData, skin_id: &str) -> bool {
 
 /// True when `path` is absent or can be opened for reading. An unreadable file must not be
 /// overwritten, because `load_progress` falls back to defaults in that case.
-fn is_readable_or_absent(path: &Path) -> bool {
+pub(crate) fn is_readable_or_absent(path: &Path) -> bool {
     !path.exists() || fs::File::open(path).is_ok()
 }
 
@@ -590,18 +748,25 @@ pub fn end_run(run: &RunStats, ctx: &RunContext, path: &Path) -> EndRunSummary {
             saved: false,
             progress: load_progress(path),
             new_achievements: Vec::new(),
-            new_skins: Vec::new(),
+            mastery: None,
             daily: None,
         };
     }
     let run = prepared_run(run, ctx);
     let mut data = load_progress(path);
+    let owned: Vec<&str> = ships::SHIPS
+        .iter()
+        .filter(|s| ship_is_unlocked(&data, s))
+        .map(|s| s.id)
+        .collect();
     apply_run(&mut data, &run);
+    crate::save::wins::note_endless(&mut data, &run);
     data.stardust = data
         .stardust
-        .saturating_add(stardust_for_run(run.wave, run.kills, run.boss_kills));
+        .saturating_add(stardust_for_run(run.wave, run.kills, run.boss_kills))
+        .saturating_add(run.bonus_stardust);
     let new_achievements = evaluate_achievements(&run, &mut data);
-    let new_skins = refresh_skin_unlocks(&mut data);
+    let mastery = add_mastery(&mut data, &run, &owned);
     let daily = daily_key(ctx).and_then(|key| {
         record_daily_run_with_metadata(
             &mut data,
@@ -620,7 +785,7 @@ pub fn end_run(run: &RunStats, ctx: &RunContext, path: &Path) -> EndRunSummary {
         saved,
         progress: data,
         new_achievements,
-        new_skins,
+        mastery,
         daily,
     }
 }

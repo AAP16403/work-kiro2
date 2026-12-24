@@ -88,14 +88,14 @@ pub const MUTATIONS: &[MutationDef] = &[
     MutationDef {
         key: "piercing_core",
         title: "Rail Core",
-        desc: "+1 pierce per stack; +20% damage per enemy pierced.",
+        desc: "+1 pierce per stack; +20% damage per enemy pierced, up to 4.",
         tag: MutationTag::Ballistic,
         accent: [255, 168, 118],
     },
     MutationDef {
         key: "shock_nova",
         title: "Pulse Nova",
-        desc: "Every 6/5/4 kills triggers a knockback shockwave.",
+        desc: "Every 6/5/4 kills: a shockwave damages, stuns and reflects shots.",
         tag: MutationTag::Volt,
         accent: [118, 205, 255],
     },
@@ -109,7 +109,7 @@ pub const MUTATIONS: &[MutationDef] = &[
     MutationDef {
         key: "rapid_overclock",
         title: "Hair Trigger",
-        desc: "+15/28/40% faster fire cadence and tighter recoil.",
+        desc: "+15/28/40% faster fire cadence.",
         tag: MutationTag::Kinetic,
         accent: [120, 245, 210],
     },
@@ -250,7 +250,7 @@ impl Rarity {
     }
 
     /// Drops to what still fits when a card is close to its maximum.
-    fn capped(self, room: u8) -> Self {
+    pub(crate) fn capped(self, room: u8) -> Self {
         match room {
             0 | 1 => Rarity::Common,
             2 => self.min(Rarity::Rare),
@@ -612,8 +612,14 @@ pub fn enemy_xp_value(behavior: &str, is_elite: bool, double_elites: bool) -> i3
     let base = match behavior {
         "swarm" => 6,
         "chaser" | "ranged" | "flyer" => 12,
-        "charger" | "spitter" | "engineer" | "bomber" | "sniper" => 16,
+        "charger" | "spitter" | "engineer" | "bomber" | "sniper" | "sentinel" => 16,
         "tank" => 22,
+        "splitter" => 20,
+        "shard" => 4,
+        "tether" => 16,
+        "burrower" => 18,
+        "harvester" => 20,
+        "conductor" => 24,
         "egg_sac" => 14,
         _ => 10,
     };

@@ -2,6 +2,74 @@
 
 All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.1] — 2026-12-24 (Simulation rules 30)
+
+Comfort, clarity and balance. Saved runs and replays from 0.5.0 cannot be loaded; a saved run pays out its Stardust.
+
+### Controls and settings
+
+- The pause menu has Settings and Restart. Settings returns to the run.
+- Every gameplay key can be changed. The HUD, menus and Guide show the new keys.
+- Frame limit: VSync (new default), 60, 120, 144, 240 or Unlimited. The game used to draw as fast as it could, which heats laptops.
+- View zoom from 80% to 150%. Auto enlarges the view on screens taller than 1080 lines.
+- Controller: the right bumper switches tabs and Select toggles auto-fire. Hints follow the device in use.
+- Esc on the main menu asks before quitting. A notice appears if a run cannot be saved.
+
+### Clarity
+
+- The ship wears a white marker drawn above every effect. It grows stronger in a crowd.
+- The idle reach of support and elite enemies is a thin ring, so only real danger looks dangerous. Nearby shots and danger zones are drawn above explosions.
+- Offscreen arrows are larger, flash for attacks that can reach you, and point out the last three enemies.
+- The hull bar shows what was just lost. Low hull and a broken shield are unmistakable.
+- The shop explains item sets, says how much scrap is missing, and asks twice before a sale. The pause screen lists the whole build with effects and scrolls.
+- The Guide covers item sets, ship mastery, saving and events.
+
+### Fixes
+
+- A double click on a boss reward could take the second card unseen.
+- Dry Dock's halved repairs now apply to shop and event repairs.
+- Hair Trigger, Pulse Nova, Rail Core, Bulwark Frost, Redline and Bounty Board described effects they did not have, or left some out.
+- Settings changed during a run are now recorded, so saved runs and replays stay exact.
+
+### Balance
+
+- Enemies hit harder from wave 11 on, up to about a quarter more at wave 40, and ordinary enemies have more health. The second half of a run had gone flat.
+- Juggernaut's shockwaves cost less, and every ground shockwave weakens as it spreads.
+- The wave 35 boss hits about a fifth harder.
+- The last enemies of a wave speed up further if nothing has fallen for 45 seconds.
+
+## [0.5.0] — 2026-12-24 (Simulation rules 29)
+
+Runs now have a route, a shop and an ending. Replays from 0.4.0 cannot be loaded.
+
+### Runs
+
+- **Ending:** beating the wave 40 boss wins the run. Finish there, or enter endless mode, where every five waves is a tougher Depth.
+- **Save and continue:** the run is saved after every wave, on Save & Quit and when the game closes. Continue opens it paused. Saves from other simulation rules pay out their Stardust instead.
+- **Sectors:** after each boss, choose the next of three sectors. Each of the 16 types has an arena shape, a rule and a reward. Short events with a choice can appear between waves.
+- **Shop:** enemies pay scrap. The shop opens after every boss and after waves 3, 8, 13 and so on, with six offers, rerolls, locks and selling. Prices follow the wave.
+- **Items:** 53 items in four tiers. Many trade one stat for another, some are cursed, and sets of a tag give bonuses.
+
+### Ships and progression
+
+- Pods and skins are one choice: 6 ships with 4 variants each. Every variant changes play and has its own look. Each ship has its own hull model.
+- Each ship has mastery levels 1 to 10 that unlock variants and small perks.
+- The Hangar has 14 upgrades in three branches, with a free respec. Hull, damage, shield, speed and crit ranks are smaller than before; owned ranks are kept and refund at the new prices.
+- Unlocked skins unlock the variants that wear them.
+
+### Enemies
+
+- **Sentinel:** carries a wide shield in front that protects its squad. Flank it or break it.
+- **Splitter** breaks into pieces that try to rejoin. **Tether Twins** are joined by a burning beam. **Burrower** erupts from under the floor. **Harvester** steals power-ups. **Conductor** drives another enemy from the back. They arrive one at a time between waves 13 and 24.
+- Chasers, Flyers, Bombers and Swarmers gain a new trick from wave 20.
+- Waves after the tenth have themes, such as Siege, that never repeat twice in a row.
+- The last few enemies of a wave speed up if nobody has fallen for 16 seconds, and Menders with only Menders left join the fight. Two Mender Flyers could hide behind each other and heal for ever.
+
+### Balance
+
+- Late bosses have more health to match what the shop, sectors and ships add: the wave 40 boss has about 131,000 on Normal. Ordinary enemies gain a little too.
+- After 50 seconds a boss's armour cracks and it takes more and more damage, so a weak build gets a long fight, not an endless one.
+
 ## [0.4.0] — 2026-12-23 (Simulation rules 28)
 
 Levelling, power-ups, scaling, bosses and arena reworked after a survey of 36 games and groups of games (`docs/research/GAME_SURVEY.md`). Replays from 0.3.x cannot be loaded.

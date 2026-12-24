@@ -1,6 +1,6 @@
 use crate::sim::achievements::RunStats;
 use crate::sim::archetypes::{
-    apply_archetype_to_player, get_archetype, scaled_archetype_max_hp, DEFAULT_ARCHETYPE_ID,
+    apply_archetype_to_player, scaled_archetype_max_hp, ArchetypeDef, DEFAULT_ARCHETYPE_ID,
 };
 use crate::sim::behaviors::SwarmBrain;
 use crate::sim::config::{
@@ -37,7 +37,8 @@ use crate::sim::rpg::{
     recompute_temp_mods, ActiveTempReward, PermRewardDef, TempMods, TempRewardDef,
 };
 use crate::sim::score::ScoreTracker;
-use crate::sim::skins::{get_skin, RunSkin, DEFAULT_SKIN_ID};
+use crate::sim::ships;
+use crate::sim::skins::RunSkin;
 use crate::sim::specials::{AfterburnSystem, ChainSystem, EchoRing, RepulsorSystem, ShardPool};
 use crate::sim::squads::SquadState;
 use crate::sim::tactics::SquadTacticState;
@@ -133,6 +134,18 @@ pub enum SimEvent {
         color: [u8; 3],
     },
     CritSpark(Vec2),
+    /// A shot stopped or slowed by a Sentinel's shield.
+    ShieldBlock {
+        pos: Vec2,
+        normal: Vec2,
+        color: [u8; 3],
+    },
+    /// A Sentinel's shield shattering.
+    ShieldBreak {
+        pos: Vec2,
+        dir: Vec2,
+        color: [u8; 3],
+    },
     ShieldHit {
         pos: Vec2,
         absorbed: i32,
@@ -223,6 +236,10 @@ pub enum SimEvent {
     ScreenFlashDash(f32),
     WaveCleared(i32),
     BossRewardOpened,
+    /// The final boss is down; the sim waits for `victory::enter_endless`.
+    Victory,
+    /// A stop between waves opened (shop, event or sector choice).
+    StopOpened(crate::sim::intermission::Stop),
     MutationDraftOpened,
     ObjectiveCompleted {
         pos: Vec2,
@@ -261,8 +278,10 @@ pub struct RunSetup {
     pub seed: u64,
     pub difficulty: String,
     pub map_type: String,
-    pub skin_id: String,
-    pub archetype_id: String,
+    pub ship_id: String,
+    pub variant_id: String,
+    /// Mastery level of the ship, 1-10.
+    pub mastery: u8,
     pub mutator_ids: Vec<String>,
     pub daily_date: Option<String>,
     pub view_w: u32,
@@ -280,8 +299,9 @@ impl Default for RunSetup {
             seed: 1,
             difficulty: "normal".to_string(),
             map_type: "circle".to_string(),
-            skin_id: DEFAULT_SKIN_ID.to_string(),
-            archetype_id: DEFAULT_ARCHETYPE_ID.to_string(),
+            ship_id: DEFAULT_ARCHETYPE_ID.to_string(),
+            variant_id: ships::STANDARD.to_string(),
+            mastery: 1,
             mutator_ids: Vec::new(),
             daily_date: None,
             view_w: SCREEN_W,
@@ -307,7 +327,17 @@ pub struct SimState {
     pub mutators: Vec<String>,
     pub rules: RunRules,
     pub run_skin: RunSkin,
-    pub archetype_id: String,
+    pub ship_id: String,
+    pub variant_id: String,
+    pub mastery: u8,
+    /// Hull stats of the ship and variant.
+    pub ship_stats: ArchetypeDef,
+    /// Kills counted by every-Nth ship rules.
+    pub ship_kills: u32,
+    /// Fraction of shield carried between steps by the recharge rule.
+    pub ship_carry: f32,
+    /// The hangar revive has been used.
+    pub revived: bool,
     pub runtime: RuntimeConfig,
     pub auto_shoot: bool,
 
@@ -356,6 +386,11 @@ pub struct SimState {
     pub last_wave_clear: f32,
     pub enemy_combo_value: i32,
     pub enemy_combo_text: String,
+    /// Theme of the last themed wave, so it is not repeated.
+    pub wave_theme: u8,
+    /// Seconds since the last enemy fell, and how many were left then.
+    pub wave_lull: f32,
+    pub wave_lull_count: usize,
 
     pub hitstop: f32,
     // Edge inputs survive hitstop, which pauses simulation time.
@@ -375,6 +410,14 @@ pub struct SimState {
     pub dash_cd_difficulty: f32,
     pub incoming_damage_mult: f32,
     pub pending_boss_reward: Option<BossRewardOffer>,
+    /// Stops still to come before the next wave, and the one that is open.
+    pub stops: Vec<crate::sim::intermission::Stop>,
+    pub pending_stop: Option<crate::sim::intermission::Stop>,
+    /// The route and the current sector's rule. See `sim/sectors.rs`.
+    pub sector: crate::sim::sectors::SectorState,
+    /// Scrap and items, and the shop shelf that sells them.
+    pub items: crate::sim::items::ItemState,
+    pub shop: crate::sim::shop::ShopState,
 
     pub xp: i32,
     pub xp_next: i32,
@@ -400,6 +443,13 @@ pub struct SimState {
     pub(crate) pending_player_damage: Vec<PendingPlayerDamage>,
     pub(crate) chain_hops_this_step: u8,
     pub game_over: bool,
+
+    // See `sim/victory.rs`.
+    pub won: bool,
+    pub victory_pending: bool,
+    pub endless: bool,
+    pub win_wave: i32,
+    pub win_time: f32,
 }
 
 impl SimState {
@@ -413,11 +463,18 @@ impl SimState {
         let rules = apply_mutators(&mutators);
         let mods = difficulty_mods(&difficulty);
 
-        let skin_def =
-            get_skin(&setup.skin_id).unwrap_or_else(|| get_skin(DEFAULT_SKIN_ID).unwrap());
-        let run_skin = RunSkin::from_skin_id(skin_def.id);
-        let arch = get_archetype(&setup.archetype_id);
-        let archetype_id = arch.id.to_string();
+        // Daily Challenge flies the plain hull: no variant, mastery or hangar upgrades.
+        let daily = setup.daily_date.is_some();
+        let ship = ships::ship(&setup.ship_id);
+        let variant = if daily { 0 } else { ship.variant_index(&setup.variant_id) };
+        let mastery = if daily {
+            1
+        } else {
+            setup.mastery.clamp(1, ships::MASTERY_MAX_LEVEL)
+        };
+        let run_skin = RunSkin::from_skin_id(ship.variants[variant].look)
+            .with_gold_trim(mastery >= ships::MASTERY_MAX_LEVEL);
+        let arch = ships::stats(ship, variant);
 
         let room_radius = if setup.view_w > 0 && setup.view_h > 0 {
             compute_room_radius(setup.view_w, setup.view_h, setup.arena_margin)
@@ -428,7 +485,7 @@ impl SimState {
         let layout_seed = rng.range_i32(0, 1_000_000_000) as u64;
         let obstacles = Vec::new();
 
-        let base_hp = scaled_archetype_max_hp(PLAYER_HP, arch);
+        let base_hp = scaled_archetype_max_hp(PLAYER_HP, &arch);
         let max_hp = scaled_max_hp(base_hp, &rules);
         let spawn_pos = if setup.map_type == MAP_DONUT {
             Vec2::new(0.0, -(room_radius * 0.68))
@@ -436,7 +493,7 @@ impl SimState {
             Vec2::ZERO
         };
         let mut player = Player::new(spawn_pos, max_hp);
-        apply_archetype_to_player(&mut player, arch);
+        apply_archetype_to_player(&mut player, &arch);
         let meta = if setup.daily_date.is_some() {
             MetaUpgrades::default()
         } else {
@@ -458,7 +515,10 @@ impl SimState {
 
         let score_mult = combined_score_multiplier(&mutators);
 
-        Self {
+        let mut run_stats = RunStats::default();
+        run_stats.ship = ship.id.to_string();
+
+        let mut state = Self {
             time: 0.0,
             enemy_time: 0.0,
             wave: 1,
@@ -469,7 +529,13 @@ impl SimState {
             mutators,
             rules,
             run_skin,
-            archetype_id,
+            ship_id: ship.id.to_string(),
+            variant_id: ship.variants[variant].id.to_string(),
+            mastery,
+            ship_stats: arch,
+            ship_kills: 0,
+            ship_carry: 0.0,
+            revived: false,
             runtime: setup.runtime,
             auto_shoot: setup.auto_shoot,
             rng,
@@ -513,6 +579,9 @@ impl SimState {
             last_wave_clear: 0.0,
             enemy_combo_value: 0,
             enemy_combo_text: String::new(),
+            wave_theme: 0,
+            wave_lull: 0.0,
+            wave_lull_count: 0,
             hitstop: 0.0,
             buffered_dash: None,
             buffered_ultra: false,
@@ -529,6 +598,11 @@ impl SimState {
             dash_cd_difficulty: mods.dash_cd,
             incoming_damage_mult,
             pending_boss_reward: None,
+            stops: Vec::new(),
+            pending_stop: None,
+            sector: crate::sim::sectors::SectorState::new(setup.seed),
+            items: Default::default(),
+            shop: Default::default(),
             xp: 0,
             xp_next: xp_threshold_for_level(1),
             level: 1,
@@ -546,12 +620,20 @@ impl SimState {
             meta,
             rerolls_left: meta.rerolls(),
             score: ScoreTracker::new(&difficulty, score_mult),
-            run_stats: RunStats::default(),
+            run_stats,
             pending_reflects: Vec::with_capacity(4),
             pending_player_damage: Vec::with_capacity(4),
             chain_hops_this_step: 0,
             game_over: false,
-        }
+            won: false,
+            victory_pending: false,
+            endless: false,
+            win_wave: 0,
+            win_time: 0.0,
+        };
+        ships::apply_start(&mut state);
+        crate::sim::shop::start_run(&mut state);
+        state
     }
 
     pub fn alloc_id(&mut self) -> u64 {
@@ -593,7 +675,8 @@ impl SimState {
             * self.temp_mods.speed
             * self.mutations.move_speed_mult()
             * self.score.overdrive_tier().speed_mult()
-            * arena_spd)
+            * arena_spd
+            * self.items.stats.value(crate::sim::items::Stat::MoveSpeed))
             .min(crate::sim::power::PLAYER_SPEED_CAP)
             * self.rules.overclock_mult
     }
@@ -615,15 +698,20 @@ impl SimState {
             * self.score.overdrive_tier().fire_interval_mult()
             * cross_fire
             / self.cadence_mult()
+            / self.item_fire_rate()
             / self.rules.overclock_mult.max(0.1))
         .max(crate::sim::config::FIRE_RATE_MIN)
     }
 
     pub fn effective_crit_chance(&self) -> f32 {
+        if ships::never_crits(self) {
+            return -1.0;
+        }
         self.player.crit_chance_bonus
             + self.core_crit_chance()
             + self.temp_mods.crit_chance
             + self.score.overdrive_tier().crit_chance_bonus()
+            + self.items.stats.value(crate::sim::items::Stat::CritChance)
     }
 
     pub fn effective_crit_mult(&self) -> f32 {
@@ -631,10 +719,11 @@ impl SimState {
             + self.core_crit_mult()
             + self.temp_mods.crit_mult
             + self.mutations.crit_mult_bonus()
+            + self.items.stats.value(crate::sim::items::Stat::CritDamage)
     }
 
-    pub fn current_archetype(&self) -> &'static crate::sim::archetypes::ArchetypeDef {
-        get_archetype(&self.archetype_id)
+    pub fn current_archetype(&self) -> &ArchetypeDef {
+        &self.ship_stats
     }
 
     pub fn effective_dash_cd_mult(&self) -> f32 {
@@ -642,6 +731,7 @@ impl SimState {
             * self.temp_mods.dash_cd_mult
             * self.mutations.dash_cd_mult()
             * self.core_dash_mult()
+            * self.items.stats.value(crate::sim::items::Stat::DashRecharge)
     }
 
     /// Weapon crit chance + player/reward bonuses (does not include base weapon crit twice).

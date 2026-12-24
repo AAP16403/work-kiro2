@@ -8,8 +8,10 @@ use crate::render::models3d::{
     boss_model_scale, boss_model_visual_scale, enemy_model_scale, ENEMY_MODEL_VISUAL_SCALE,
 };
 use crate::render::particles::ParticleSystem;
+use crate::render::models3d::{player_look, ship_anchors};
 use crate::render::player_art::PlayerVisualState;
 use crate::render::power_fx::{self, PowerFx};
+use crate::render::readability;
 use crate::render::powerup_art::{draw_powerup_emblem, draw_powerup_pickup};
 use crate::render::sdf::{linear_rgba, linear_rgba_f, mix_rgb, SdfBatch};
 use crate::render::text::TextBatch;
@@ -109,6 +111,10 @@ pub struct WorldRenderer {
     slam_cracks: Vec<(Vec2, f32)>,
     /// Burn marks of eruptions: centre, sim time of the blow, world radius and tint.
     ground_scars: Vec<(Vec2, f32, f32, [u8; 3])>,
+    /// Eased crowding round the ship, for its marker.
+    crowd_level: f32,
+    /// Opacity of each enemy's offscreen arrow, so arrows fade in and out.
+    arrow_fade: HashMap<u64, f32>,
 }
 
 impl Default for WorldRenderer {
@@ -144,6 +150,8 @@ impl WorldRenderer {
             recoil_kick: Vec2::ZERO,
             slam_cracks: Vec::new(),
             ground_scars: Vec::new(),
+            crowd_level: 0.0,
+            arrow_fade: HashMap::new(),
         }
     }
 
@@ -167,6 +175,8 @@ impl WorldRenderer {
         self.recoil_kick = Vec2::ZERO;
         self.slam_cracks.clear();
         self.ground_scars.clear();
+        self.crowd_level = 0.0;
+        self.arrow_fade.clear();
         self.last_layout_segment = Some(state.layout_segment);
     }
 
@@ -210,7 +220,14 @@ impl WorldRenderer {
         } else {
             Vec2::ZERO
         };
-        let mut target = state.player.pos * 0.62 + look * 48.0 + movement_look + boost_look;
+        // Zoomed in, the frame follows the ship closer so it keeps its place on screen.
+        let zoom = if cfg!(target_os = "android") {
+            1.0
+        } else {
+            ui_world_scale(view_w, view_h).max(1.0)
+        };
+        let mut target =
+            state.player.pos * (1.0 - 0.38 / zoom) + look * 48.0 + movement_look + boost_look;
         if !state.runtime.reduce_motion {
             let spotlight = state.enemies.iter().find(|e| {
                 !e.is_dead
@@ -221,7 +238,7 @@ impl WorldRenderer {
                 target = target + (boss.pos - target) * BOSS_CAMERA_DRIFT;
             }
         }
-        let max_cam = (state.room_radius * 0.56).max(80.0);
+        let max_cam = (state.room_radius * (1.0 - 0.44 / zoom)).max(80.0);
         let len_sq = target.length_squared();
         if len_sq > max_cam * max_cam {
             target = target * (max_cam / len_sq.sqrt());
@@ -249,6 +266,8 @@ impl WorldRenderer {
     ) {
         let rm = state.runtime.reduce_motion;
         let events = power_fx::absorb(events, state.time, &mut self.power_fx);
+        // Long guns flash at their own tip.
+        self.particles.muzzle_reach = (ship_anchors(player_look(state).hull).muzzle - 29.0).max(0.0);
         self.particles.handle_sim_events(&events, rm);
         if state.focus.is_active(state.time) {
             if self.focus_trail.len() == FOCUS_TRAIL_STEPS {
@@ -556,6 +575,8 @@ impl WorldRenderer {
     ) {
         self.real_time += dt;
         let t = if reduce_motion { 0.0 } else { self.real_time };
+        self.stars.mood = None;
+        self.stars.sector = 0;
         self.stars
             .draw(alpha_batch, add_batch, view_w, view_h, t, None, 0.25, true);
     }
@@ -576,6 +597,15 @@ impl WorldRenderer {
         ui_text: &mut TextBatch,
         ui_scale: f32,
     ) -> WorldPostState {
+        // Desktop view zoom: the scene is laid out for a smaller view, then scaled up to fill
+        // the screen, so culling and backgrounds follow what is really visible.
+        let zoom = if cfg!(target_os = "android") {
+            1.0
+        } else {
+            ui_world_scale(view_w, view_h)
+        };
+        let (screen_w, screen_h) = (view_w, view_h);
+        let (view_w, view_h) = (view_w / zoom, view_h / zoom);
         let rm = state.runtime.reduce_motion;
         let motion_t = if rm { 0.0 } else { state.time };
         let interp = alpha.clamp(0.0, 1.0);
@@ -607,6 +637,11 @@ impl WorldRenderer {
         let cam = self.cam_world;
         // 1. Background & Starfield
         self.stars.sector = state.layout_segment;
+        // Each sector brings its colours; they cross over during the warp.
+        let warp = sector_warp(state);
+        let (floor_mood, sky_mood) = sector_mood(state, warp);
+        self.stars.mood = sky_mood;
+        self.floor.mood = floor_mood;
         self.stars.round_floor = (state.map_type == crate::sim::config::MAP_CIRCLE).then(|| {
             let (x, y) = to_iso_cam(Vec2::ZERO, cam, view_w, view_h, shake);
             ([x, y], state.room_radius * SQRT_2 * ISO_SCALE_X)
@@ -789,7 +824,7 @@ impl WorldRenderer {
         // aiming. The simulation uses the same target resolver on fire.
         if show_reticle && state.player.current_weapon.projectile_type == "mortar" {
             let aim_target = cursor_screen
-                .map(|[mx, my]| iso_to_world_cam(mx, my, cam, view_w, view_h))
+                .map(|[mx, my]| iso_to_world_cam(mx, my, cam, screen_w, screen_h))
                 .unwrap_or_else(|| player_pos + aim_dir.normalized() * 360.0);
             let landing = mortar_landing_target(
                 player_pos,
@@ -820,7 +855,9 @@ impl WorldRenderer {
         self.particles.draw_floor(world_alpha, cam, view_w, view_h, shake);
 
         // 4. Afterburn Fire Trail
-        if state.runtime.enable_afterburn && !state.afterburn.segments.is_empty() {
+        if (state.runtime.enable_afterburn || crate::sim::ships::leaves_fire(state))
+            && !state.afterburn.segments.is_empty()
+        {
             let trail_col = state.run_skin.dash_color().unwrap_or(AFTERBURN_COLOR);
             let flicker = if rm {
                 1.0
@@ -1427,6 +1464,8 @@ impl WorldRenderer {
         let ship_pal = state.run_skin.ship_palette();
         let hp_frac = state.player.hp as f32 / state.player.max_hp.max(1) as f32;
         let player_alive = state.player.hp > 0 && !state.game_over;
+        self.player_art.look = player_look(state);
+        self.player_art.recoil = state.player.recoil;
 
         // Building the meshes is the heaviest CPU work of a frame, so enemies are built in parallel.
         let mut scratch = std::mem::take(&mut self.actor_scratch);
@@ -1888,6 +1927,7 @@ impl WorldRenderer {
         }
 
         // 12. Particles, Motes, Dash Afterimages
+        self.particles.hero = Some(player_pos);
         self.particles
             .draw_world(world_alpha, world_add, state.time, cam, view_w, view_h, shake);
 
@@ -1904,9 +1944,35 @@ impl WorldRenderer {
             ui_text.scale_positions_about_center(center, world_scale);
         }
 
+        world_alpha.scale_about_center([0.0, 0.0], zoom);
+        world_add.scale_about_center([0.0, 0.0], zoom);
+        ui_text.scale_positions_about_center([0.0, 0.0], zoom);
+
+        // 13a. Above every effect: nearby hostile shots and zone rims, then the ship's marker.
+        {
+            let mut over = SdfBatch::default();
+            readability::threats(&mut over, state, interp, player_pos, cam, view_w, view_h, shake);
+            let crowd = readability::crowding(state, player_pos);
+            // Stronger at once when a crowd closes in, easing back as it opens.
+            self.crowd_level = if crowd >= self.crowd_level {
+                crowd
+            } else {
+                (self.crowd_level - model_turn_dt * 2.0).max(crowd)
+            };
+            if player_alive {
+                let (px, py) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
+                readability::player_marker(&mut over, [px, py], self.crowd_level);
+            }
+            #[cfg(target_os = "android")]
+            over.scale_about_center([view_w * 0.5, view_h * 0.5], ui_world_scale(view_w, view_h));
+            over.scale_about_center([0.0, 0.0], zoom);
+            ui_alpha.instances.append(&mut over.instances);
+        }
+
         // 13b. Offscreen Threat & Rare Pickup Chevrons
         draw_offscreen_indicators(
-            state, interp, cam, view_w, view_h, shake, motion_t, ui_alpha, ui_text, ui_scale,
+            state, &mut self.arrow_fade, model_turn_dt, interp, cam, screen_w, screen_h, shake,
+            motion_t, ui_alpha, ui_text, ui_scale,
         );
 
         // 14. Custom Aim Reticle (only during live gameplay!)
@@ -1916,7 +1982,7 @@ impl WorldRenderer {
                 let bloom_pad =
                     state.player.recoil * 0.45 + if state.auto_shoot { 0.0 } else { 2.5 };
                 let density = ui_density();
-                let reticle_scale = ui_world_scale(view_w, view_h).max(density * 0.65);
+                let reticle_scale = ui_world_scale(screen_w, screen_h).max(density * 0.65);
                 let mut reticle_add = SdfBatch::default();
                 let reticle_id = crate::render::icons::IconId::reticle_from_weapon(
                     &state.player.current_weapon.key,
@@ -1957,8 +2023,29 @@ impl WorldRenderer {
             shocks[slot] = if rm {
                 [0.0; 4]
             } else {
-                screen_shock_uniform(s, cam, view_w, view_h, shake)
+                let mut shock = screen_shock_uniform(s, cam, view_w, view_h, shake);
+                shock[2] *= zoom;
+                shock
             };
+        }
+
+        if state.sector.rules.darkness {
+            let (x, y) = to_iso_cam(Vec2::ZERO, cam, view_w, view_h, shake);
+            // Added after the scene was scaled up, so it takes the same scale here.
+            let scale = ui_world_scale(screen_w, screen_h);
+            let (sx, sy) = (x * zoom, y * zoom);
+            let (x, y) = if cfg!(target_os = "android") {
+                let (cx, cy) = (screen_w * 0.5, screen_h * 0.5);
+                (cx + (sx - cx) * scale, cy + (sy - cy) * scale)
+            } else {
+                (sx, sy)
+            };
+            let rx = state.room_radius * SQRT_2 * ISO_SCALE_X * scale;
+            world_alpha.darkness([x, y], [rx, rx * ISO_SCALE_Y / ISO_SCALE_X], 0.9);
+        }
+        if warp < 1.0 {
+            let color = state.sector.def().accent;
+            crate::ui::sector_choice::draw_warp(warp, color, screen_w, screen_h, rm, world_alpha, world_add);
         }
 
         WorldPostState {
@@ -3361,6 +3448,13 @@ fn draw_enemy(
             4.6,
         ),
         "engineer" => (2.8, 1.6, 5.0),
+        "sentinel" => (2.2, 0.9, 4.0),
+        "splitter" => (2.0, 0.8, 2.4),
+        "shard" => (7.5, 2.0, 5.0),
+        "tether" => (3.6, 1.6, 6.0),
+        "burrower" => (2.6, 0.8, 1.0),
+        "harvester" => (4.2, 2.0, 8.0),
+        "conductor" => (1.8, 1.2, 7.0),
         "swarm" => (9.2, 2.4, 5.8),
         "flyer" => (5.4, 3.4, 13.5),
         _ if is_boss => (2.3, 2.8, 8.0),
@@ -3450,7 +3544,7 @@ fn draw_enemy(
         model_r * 0.85
     };
     let shad_ry = shad_rx * (ISO_SCALE_Y / ISO_SCALE_X).clamp(0.32, 0.55);
-    if body_on_screen {
+    if body_on_screen && !e.is_buried() {
         alpha_batch.ellipse(
             sx,
             sy - 6.0,
@@ -3459,6 +3553,31 @@ fn draw_enemy(
             0.0,
             linear_rgba([0, 0, 0], 118, 1.0),
         );
+    }
+
+    if body_on_screen {
+        let to_screen = |p: Vec2| {
+            let (x, y) = to_iso_cam(p, cam_world, view_w, view_h, shake);
+            [x, y]
+        };
+        let mut fx = crate::render::threat_fx::Fx {
+            state,
+            time: et,
+            still: rm,
+            to_screen: &to_screen,
+            alpha: &mut *alpha_batch,
+            add: &mut *add_batch,
+        };
+        crate::render::threat_fx::draw(&mut fx, e);
+    }
+    if e.is_buried() {
+        return;
+    }
+
+    // A shield wall on the far side goes down before the model, a near one after it.
+    let shield_colors = state.runtime.colorblind_palette;
+    if body_on_screen && crate::render::bulwark_fx::behind_carrier(e) {
+        crate::render::bulwark_fx::draw(e, [sx, sy - 6.0], et, shield_colors, alpha_batch, add_batch);
     }
 
     // Facing vectors in screen coordinates
@@ -3542,6 +3661,8 @@ fn draw_enemy(
             safe_dir(e.ai.sniper_aim - e.pos, to_player)
         }
         "ranged" | "spitter" | "sniper" => to_player,
+        // The craft always squares up behind its shield.
+        "sentinel" => crate::sim::bulwark::facing_dir(e),
         _ if e.vel.length_squared() > 9.0 => e.vel.normalized(),
         _ => to_player,
     };
@@ -3582,6 +3703,12 @@ fn draw_enemy(
                 "spitter" => [178, 255, 48],
                 "flyer" => [110, 232, 255],
                 "engineer" => [68, 246, 194],
+                "sentinel" => [60, 232, 255],
+                "splitter" | "shard" => [255, 120, 184],
+                "tether" => [160, 134, 255],
+                "burrower" => [232, 160, 92],
+                "harvester" => [206, 255, 90],
+                "conductor" => [255, 222, 140],
                 "swarm" => [236, 108, 212],
                 "egg_sac" => [255, 108, 138],
                 _ => base,
@@ -3653,7 +3780,9 @@ fn draw_enemy(
                 e.spawn_index,
             );
             let (tx, ty) = to_iso_cam(waypoint, cam_world, view_w, view_h, shake);
-            let warning = mix_rgb(base, [255, 238, 198], 0.65);
+            // A second dive is warned in white-hot.
+            let rebound = brain.rebound[swarm_formation_key(e).0];
+            let warning = mix_rgb(base, if rebound { [255, 255, 255] } else { [255, 238, 198] }, if rebound { 0.92 } else { 0.65 });
             add_batch.line(
                 sx,
                 sy,
@@ -4064,6 +4193,10 @@ fn draw_enemy(
         );
     }
 
+    if body_on_screen && !crate::render::bulwark_fx::behind_carrier(e) {
+        crate::render::bulwark_fx::draw(e, [sx, sy - 6.0], et, shield_colors, alpha_batch, add_batch);
+    }
+
     if body_on_screen {
         draw_enemy_status_overlays(
             e,
@@ -4192,6 +4325,11 @@ fn draw_thruster(
 
 /// State that the ground ring cannot say: affix ranges, timed channels, shields and stuns.
 #[allow(clippy::too_many_arguments)]
+/// The idle reach of a support or elite: a thin plain ring, so it never reads as a danger zone.
+fn idle_radius_ring(alpha: &mut SdfBatch, [x, y]: [f32; 2], rx: f32, color: [u8; 3]) {
+    alpha.ring(x, y, rx, rx * GROUND_SQUASH, 1.1, linear_rgba_f(color, 0.17, 1.0));
+}
+
 fn draw_enemy_status_overlays(
     e: &Enemy,
     now: f32,
@@ -4222,7 +4360,7 @@ fn draw_enemy_status_overlays(
                         alpha_batch.flame([sx + side * r_vis * 0.6, cy - r_vis * 0.3], 6.0, r_vis * 1.3, 0.8, clock, seed + 0.2 * side, linear_rgba_f(affix_col, 0.9, 1.05));
                     }
                 } else {
-                    add_batch.sigil(feet, rx / 0.94, 0.0, false, clock * 0.4, linear_rgba_f(affix_col, 0.2, 1.0));
+                    idle_radius_ring(alpha_batch, feet, rx, affix_col);
                 }
             }
             "swift" => {
@@ -4257,14 +4395,15 @@ fn draw_enemy_status_overlays(
             "mender" => {
                 let pulse = e.ai.mender_pulse.clamp(0.0, 1.0);
                 let rx = ground_px(ELITE_MENDER_RADIUS);
-                add_batch.sigil(feet, rx / 0.94, pulse, false, clock * 0.5, linear_rgba_f(affix_col, 0.2 + 0.5 * pulse, 1.0));
+                idle_radius_ring(alpha_batch, feet, rx, affix_col);
                 if pulse > 0.01 {
+                    add_batch.sigil(feet, rx / 0.94, pulse, false, clock * 0.5, linear_rgba_f(affix_col, 0.5 * pulse, 1.0));
                     add_batch.blast_ring(feet, rx, 1.0 - pulse, 0.035, seed, linear_rgba_f(affix_col, 0.85, 1.1));
                 }
             }
             "warden" => {
                 let rx = ground_px(ELITE_WARD_RADIUS);
-                add_batch.sigil(feet, rx / 0.94, 1.0, false, clock * 0.3, linear_rgba_f(affix_col, 0.2, 1.0));
+                idle_radius_ring(alpha_batch, feet, rx, affix_col);
                 // Expanding Bulwark Pulse ripple right after the pulse fires (cd resets near 4.5s).
                 if e.ai.elite_action_cd > 3.7 {
                     let rp = (1.0 - (e.ai.elite_action_cd - 3.7) / 0.8).clamp(0.0, 1.0);
@@ -6234,8 +6373,34 @@ fn draw_boss(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Whether an enemy is winding up an attack that can reach the player. A drawing heuristic only.
+fn winding_up_at_player(e: &Enemy, state: &SimState) -> bool {
+    if enemy_windup_strength(e) <= 0.0 {
+        return false;
+    }
+    if let Some(lane) = e.ai.telegraph_beam_id.and_then(|id| state.lasers.iter().find(|l| l.id == id)) {
+        let along = lane.end - lane.start;
+        let rel = state.player.pos - lane.start;
+        let t = ((rel.x * along.x + rel.y * along.y) / along.length_squared().max(1e-3)).clamp(0.0, 1.0);
+        return (rel - along * t).length() <= lane.thickness + 60.0;
+    }
+    let reach = match e.behavior.as_str() {
+        "sniper" | "ranged" | "tether" => 1400.0,
+        "spitter" | "charger" | "bomber" => 650.0,
+        _ => 320.0,
+    };
+    (e.pos - state.player.pos).length_squared() <= reach * reach
+}
+
+/// Seconds left under which a rare pickup's arrow counts down.
+const RARE_EXPIRY_WARN: f32 = 5.0;
+/// With this many enemies left or fewer, each one is pointed out.
+const FEW_ENEMIES: usize = 3;
+
 fn draw_offscreen_indicators(
     state: &SimState,
+    fade: &mut HashMap<u64, f32>,
+    dt: f32,
     interp: f32,
     cam_world: Vec2,
     view_w: f32,
@@ -6262,7 +6427,7 @@ fn draw_offscreen_indicators(
     };
 
     let draw_chevron =
-        |ui_alpha: &mut SdfBatch, sx: f32, sy: f32, size: f32, col: [u8; 3], bright: bool| {
+        |ui_alpha: &mut SdfBatch, sx: f32, sy: f32, size: f32, col: [u8; 3], bright: bool, alpha: f32| {
             let dx = sx - cx;
             let dy = sy - cy;
             let dist_len = dx.hypot(dy).max(1.0);
@@ -6288,7 +6453,17 @@ fn draw_offscreen_indicators(
             };
             let t_edge = tx.min(ty);
             let ex = (cx + dir[0] * t_edge).clamp(min_x, max_x);
-            let ey = (cy + dir[1] * t_edge).clamp(min_y, max_y);
+            let mut ey = (cy + dir[1] * t_edge).clamp(min_y, max_y);
+            // Desktop HUD panels sit in three corners; an arrow under one would be hidden.
+            if !cfg!(target_os = "android") {
+                let s = crate::ui::theme::ui_scale(view_w as u32, view_h as u32);
+                if (ex < 275.0 * s || ex > view_w - 240.0 * s) && ey < 140.0 * s {
+                    ey = 140.0 * s;
+                }
+                if ex > view_w - 225.0 * s && ey > view_h - 90.0 * s {
+                    ey = view_h - 90.0 * s;
+                }
+            }
 
             let tip = [ex + dir[0] * size * 0.7, ey + dir[1] * size * 0.7];
             let b1 = [
@@ -6299,7 +6474,7 @@ fn draw_offscreen_indicators(
                 ex - dir[0] * size * 0.6 - perp[0] * size * 0.65,
                 ey - dir[1] * size * 0.6 - perp[1] * size * 0.65,
             ];
-            ui_alpha.triangle(tip, b1, b2, linear_rgba([8, 12, 22], 235, 1.0));
+            ui_alpha.triangle(tip, b1, b2, linear_rgba([8, 12, 22], (235.0 * alpha) as u8, 1.0));
             let in_tip = [ex + dir[0] * size * 0.5, ey + dir[1] * size * 0.5];
             let in_b1 = [
                 ex - dir[0] * size * 0.45 + perp[0] * size * 0.46,
@@ -6313,26 +6488,52 @@ fn draw_offscreen_indicators(
                 in_tip,
                 in_b1,
                 in_b2,
-                linear_rgba(col, if bright { 245 } else { 205 }, 1.25),
+                linear_rgba(col, (if bright { 255.0 } else { 185.0 } * alpha) as u8, 1.25),
             );
             (ex, ey, dir)
         };
 
     // Offscreen enemies (always show bosses + up to 8 closest offscreen threats)
-    let mut normals: Vec<(f32, f32, f32, [u8; 3])> = Vec::new();
+    let mut normals: Vec<(f32, f32, f32, [u8; 3], bool, f32)> = Vec::new();
+    let alive = state.enemies.iter().filter(|e| !e.is_dead && e.hp > 0).count();
+    let few = state.wave_active && alive <= FEW_ENEMIES && state.pending_splits.is_empty();
+    let calm = state.runtime.reduce_motion;
+    fade.retain(|id, _| state.enemies.iter().any(|e| e.id == *id && !e.is_dead && e.hp > 0));
     for e in &state.enemies {
         if e.is_dead || e.hp <= 0 {
             continue;
         }
         let p = lerp_v2(e.prev_pos, e.pos, interp);
         let (sx, sy) = project(p);
-        if sx >= 0.0 && sx <= view_w && sy >= 0.0 && sy <= view_h {
+        let outside = !(sx >= 0.0 && sx <= view_w && sy >= 0.0 && sy <= view_h);
+        let col = enemy_color(&e.behavior, state.runtime.colorblind_palette);
+        // A new arrow starts part-way in; then it eases toward shown or hidden.
+        let shown = fade.entry(e.id).or_insert(if outside { 0.35 } else { 0.0 });
+        *shown = if calm {
+            f32::from(u8::from(outside))
+        } else {
+            (*shown + if outside { dt * 4.0 } else { -dt * 4.0 }).clamp(0.0, 1.0)
+        };
+        let shown = *shown;
+        if !outside {
+            if few && !e.is_boss() {
+                // The last few are pointed out on screen too.
+                let bob = if calm { 0.0 } else { 3.0 * (motion_t * 5.0).sin() };
+                let top = sy + (e.radius * 1.6 + 26.0) * world_scale + bob;
+                let k = 9.0 * ui_scale;
+                ui_alpha.triangle([sx, top - 3.0], [sx - k * 1.35, top + k * 1.3], [sx + k * 1.35, top + k * 1.3], linear_rgba([8, 12, 22], 230, 1.0));
+                ui_alpha.triangle([sx, top], [sx - k, top + k], [sx + k, top + k], linear_rgba(col, 250, 1.25));
+            }
+            if shown <= 0.01 {
+                continue;
+            }
+        }
+        if !outside && e.is_boss() {
             continue;
         }
-        let col = enemy_color(&e.behavior, state.runtime.colorblind_palette);
         if e.is_boss() {
             let pulse = 1.0 + 0.14 * (motion_t * 6.0).sin();
-            let (ex, ey, dir) = draw_chevron(ui_alpha, sx, sy, 14.0 * ui_scale * pulse, col, true);
+            let (ex, ey, dir) = draw_chevron(ui_alpha, sx, sy, 14.0 * ui_scale * pulse, col, true, 1.0);
             let mut off_add = SdfBatch::default();
             crate::render::icons::draw_icon(
                 crate::render::icons::IconId::OffscreenBoss,
@@ -6346,7 +6547,7 @@ fn draw_offscreen_indicators(
                 ui_alpha,
                 &mut off_add,
             );
-        } else if e.behavior == "sniper" && e.ai.sub_state == EnemySubState::SniperWindup {
+        } else if outside && e.behavior == "sniper" && e.ai.sub_state == EnemySubState::SniperWindup {
             let pulse = if state.runtime.reduce_motion {
                 1.0
             } else {
@@ -6359,6 +6560,7 @@ fn draw_offscreen_indicators(
                 12.0 * ui_scale * pulse,
                 [255, 112, 165],
                 true,
+                1.0,
             );
             let mut off_add = SdfBatch::default();
             crate::render::icons::draw_icon(
@@ -6375,12 +6577,21 @@ fn draw_offscreen_indicators(
             );
         } else {
             let d2 = (sx - cx).powi(2) + (sy - cy).powi(2);
-            normals.push((d2, sx, sy, col));
+            normals.push((d2, sx, sy, col, winding_up_at_player(e, state), shown));
         }
     }
     normals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    for (_, sx, sy, col) in normals.into_iter().take(8) {
-        draw_chevron(ui_alpha, sx, sy, 8.5 * ui_scale, col, false);
+    // Attackers that can reach the player are never dropped for being farther than eight others.
+    normals.sort_by_key(|n| !n.4);
+    for (_, sx, sy, col, danger, shown) in normals.into_iter().take(8) {
+        let pulse = if calm || !(danger || few) { 1.0 } else { 1.0 + 0.14 * (motion_t * 9.0).sin() };
+        let size = if few { 15.0 } else if danger { 13.0 } else { 11.0 } * ui_scale * pulse;
+        let tone = if danger { mix_rgb(col, [255, 255, 255], 0.35) } else { col };
+        let (ex, ey, _) = draw_chevron(ui_alpha, sx, sy, size, tone, danger || few, shown);
+        if danger || few {
+            let ring = size * 1.25;
+            ui_alpha.ring(ex, ey, ring, ring, 1.8 * ui_scale, linear_rgba(tone, (230.0 * shown) as u8, 1.2));
+        }
     }
 
     // Offscreen rare pickups
@@ -6393,7 +6604,23 @@ fn draw_offscreen_indicators(
             continue;
         }
         let col = powerup_color(&pu.kind);
-        let (ex, ey, dir) = draw_chevron(ui_alpha, sx, sy, 11.5 * ui_scale, col, true);
+        let expiring = pu.ttl < RARE_EXPIRY_WARN;
+        let dim = if expiring && !calm && (pu.ttl * 3.0).fract() < 0.35 { 0.4 } else { 1.0 };
+        let (ex, ey, dir) = draw_chevron(ui_alpha, sx, sy, 11.5 * ui_scale, col, true, dim);
+        if expiring {
+            ui_text.draw(
+                format!("{}s", pu.ttl.max(0.0).ceil() as i32),
+                crate::render::text::FontId::Bold,
+                (15.0 * ui_scale).max(12.0),
+                ex - dir[0] * 34.0 * ui_scale,
+                ey - dir[1] * 34.0 * ui_scale,
+                crate::render::text::AlignX::Center,
+                crate::render::text::AlignY::Center,
+                col,
+                255,
+                true,
+            );
+        }
         let mut rare_add = SdfBatch::default();
         if matches!(pu.kind.as_str(), "nova" | "aegis" | "datacore" | "apex") {
             draw_powerup_emblem(
@@ -6421,7 +6648,6 @@ fn draw_offscreen_indicators(
             ui_alpha,
             &mut rare_add,
         );
-        let _ = ui_text;
     }
 }
 
@@ -6879,6 +7105,18 @@ fn draw_projectile(
             draw_bomb_shell(alpha_batch, add_batch, at, dir, u, shell_col, motion_t, seed);
             return;
         }
+        if p.projectile_type == crate::sim::conductor::NOTE {
+            // A slow golden note, bobbing as it follows: head, stem and flag, in a soft halo.
+            let gold = [255, 208, 96];
+            let bob = if motion_t > 0.0 { (motion_t * 6.0 + seed * TAU).sin() * 2.5 } else { 0.0 };
+            let at = [head[0], head[1] + bob];
+            let top = [at[0] + 5.0, at[1] + 20.0];
+            add_batch.bubble(at, 14.0, 0.7, 0.0, 0.0, motion_t, linear_rgba(gold, 210, 1.2));
+            draw_enemy_orb(alpha_batch, at, sd, 6.6, 18.0, gold, motion_t, seed);
+            add_batch.energy_beam([at[0] + 5.0, at[1]], top, 1.8, 1.0, motion_t, seed, linear_rgba([255, 240, 190], 235, 1.3));
+            add_batch.energy_beam(top, [top[0] + 8.0, top[1] - 8.0], 1.6, 0.9, motion_t, seed, linear_rgba([255, 240, 190], 220, 1.2));
+            return;
+        }
         match source {
             "spitter" => {
                 // An acid drop shedding smaller drops.
@@ -7159,4 +7397,23 @@ mod enemy_health_bar_tests {
 
         assert!(batch.instances.is_empty());
     }
+}
+
+/// 0 on arrival in a new sector, 1 once the warp is over.
+fn sector_warp(state: &SimState) -> f32 {
+    if state.sector.kind == 0 {
+        return 1.0;
+    }
+    ((state.time - state.sector.entered_at) / crate::sim::sectors::WARP_S).clamp(0.0, 1.0)
+}
+
+/// Floor and sky colours of the sector, blended from the last one during the warp.
+fn sector_mood(state: &SimState, warp: f32) -> (Option<[u8; 3]>, Option<[u8; 3]>) {
+    if state.sector.kind == 0 {
+        return (None, None);
+    }
+    let now = state.sector.def();
+    let before = crate::sim::sectors::def(state.sector.done.last().copied().unwrap_or(0));
+    let mix = |a, b| Some(crate::render::sdf::mix_rgb(a, b, warp));
+    (mix(before.accent, now.accent), mix(before.sky, now.sky))
 }

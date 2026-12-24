@@ -13,6 +13,7 @@ use crate::sim::mutators::RunRules;
 use crate::sim::powerup::PowerUp;
 use crate::sim::rng::SimRng;
 use crate::sim::squads::{muster, wrap_pi, EnemyCard, ENEMY_CARDS};
+use crate::sim::waves;
 use crate::sim::weapons::{
     get_upgrade_key_for_wave, milestone_weapon_key, weapon_drop_key, Weapon,
 };
@@ -112,6 +113,39 @@ fn profile_for(behavior: &str) -> EnemyStatProfile {
             attack_mult: 0.9,
             ..DEFAULT_PROFILE
         },
+        "sentinel" => EnemyStatProfile {
+            hp_mult: 1.1,
+            speed_mult: 0.8,
+            ..DEFAULT_PROFILE
+        },
+        "splitter" => EnemyStatProfile {
+            hp_mult: 1.6,
+            speed_mult: 0.7,
+            ..DEFAULT_PROFILE
+        },
+        "shard" => EnemyStatProfile {
+            hp_mult: 0.3,
+            speed_mult: 1.5,
+            ..DEFAULT_PROFILE
+        },
+        "tether" => EnemyStatProfile {
+            speed_mult: 1.15,
+            ..DEFAULT_PROFILE
+        },
+        "burrower" => EnemyStatProfile {
+            hp_mult: 1.2,
+            speed_mult: 1.0,
+            ..DEFAULT_PROFILE
+        },
+        "harvester" => EnemyStatProfile {
+            speed_mult: 1.3,
+            ..DEFAULT_PROFILE
+        },
+        "conductor" => EnemyStatProfile {
+            hp_mult: 1.1,
+            speed_mult: 0.8,
+            ..DEFAULT_PROFILE
+        },
         "spitter" => EnemyStatProfile {
             hp_offset: -3.0,
             speed_mult: 0.9,
@@ -193,6 +227,10 @@ fn profile_for(behavior: &str) -> EnemyStatProfile {
     }
 }
 
+/// Health added to keep pace with what the shop sells: a share per wave past the first visits.
+pub const SHOP_BOSS_HP_PER_WAVE: f32 = 0.045;
+pub const SHOP_HP_PER_WAVE: f32 = 0.022;
+
 pub fn enemy_stats(behavior: &str, wave: i32, difficulty: &str) -> (i32, f32, f32) {
     let mods = difficulty_mods(difficulty);
     let w = wave.max(1) as f32;
@@ -218,6 +256,13 @@ pub fn enemy_stats(behavior: &str, wave: i32, difficulty: &str) -> (i32, f32, f3
     let speed = base_speed * prof.speed_mult * mods.speed;
     let atk_mult = prof.attack_mult.clamp(0.5, 2.5);
     hp *= if is_boss { mods.boss_hp } else { mods.hp };
+    let shop_rate = if is_boss {
+        SHOP_BOSS_HP_PER_WAVE
+    } else {
+        SHOP_HP_PER_WAVE
+    };
+    let from = if is_boss { 5.0 } else { 10.0 };
+    hp *= 1.0 + (w.min(45.0) - from).max(0.0) * shop_rate;
     ((hp.round() as i32).max(1), speed, atk_mult)
 }
 
@@ -309,13 +354,17 @@ pub const ENEMY_CLASSES: &[EnemyClass] = &[
     class("bruisers", 7, 1.0),
     class("pressure", 9, 1.3),
     class("marksmen", 8, 0.9),
+    class("sentinels", 11, 0.8),
+    class("mitosis", 13, 0.8),
+    class("twins", 16, 0.8),
+    class("burrow", 18, 0.8),
+    class("harvest", 21, 0.6),
+    class("maestro", 24, 0.6),
 ];
 
-// Authored class combinations give the first twenty waves an intentional cadence.
-// Boss waves are resolved before plan_wave, so their slots are deliberately empty.
-// The same unlocked classes are recombined after their introductions; later waves
-// return to weighted composition once the player knows the complete roster.
-const EARLY_WAVE_TEMPLATES: [&[&str]; 20] = [
+// Authored class combinations give the first ten waves an intentional cadence. Boss waves are
+// resolved before plan_wave, so their slots are empty. Later waves are built in `waves`.
+const EARLY_WAVE_TEMPLATES: [&[&str]; 10] = [
     &["frontline"],
     &["frontline", "gunline"],
     &["frontline", "explosive"],
@@ -326,16 +375,6 @@ const EARLY_WAVE_TEMPLATES: [&[&str]; 20] = [
     &["frontline", "marksmen", "explosive"],
     &["frontline", "pressure", "swarmers"],
     &[], // Wave 10 is a boss encounter.
-    &["frontline", "control", "pressure"],
-    &["frontline", "bruisers", "gunline"],
-    &["frontline", "marksmen", "swarmers"],
-    &["frontline", "control", "explosive"],
-    &[], // Wave 15 is a boss encounter.
-    &["frontline", "bruisers", "swarmers"],
-    &["frontline", "marksmen", "pressure"],
-    &["frontline", "control", "explosive"],
-    &["frontline", "gunline", "pressure"],
-    &[], // Wave 20 is a boss encounter.
 ];
 
 pub fn threat_value(behavior: &str) -> i32 {
@@ -361,6 +400,8 @@ pub fn wave_cap(wave: i32, base_cap: usize) -> usize {
 
 #[derive(Debug, Clone)]
 pub struct EnemySpawnPlan {
+    /// Theme of the wave, `0` for none. See `waves`.
+    pub theme: u8,
     pub behavior_counts: BTreeMap<String, usize>,
     pub combo_value: i32,
     pub combo_text: String,
@@ -378,6 +419,12 @@ fn wave_intro_hint(wave: i32, counts: &BTreeMap<String, usize>) -> Option<&'stat
         8 if has("sniper") => Some("SNIPER FIRE"),
         9 if has("tank") && (has("spitter") || has("flyer")) => Some("TANKS + FLANKERS"),
         9 if has("spitter") || has("flyer") => Some("FLANKERS"),
+        11 if has("sentinel") => Some("SENTINEL: GET BEHIND IT"),
+        13 if has("splitter") => Some("SPLITTER: KILL THE PIECES"),
+        16 if has("tether") => Some("TWINS: DASH THE BEAM"),
+        18 if has("burrower") => Some("BURROWER: WATCH BELOW"),
+        21 if has("harvester") => Some("HARVESTER: IT STEALS"),
+        24 if has("conductor") => Some("CONDUCTOR: HIT IT FIRST"),
         _ => None,
     }
 }
@@ -425,21 +472,13 @@ fn spaced_wave_spawn(
     best
 }
 
-pub fn plan_wave(
-    wave: i32,
-    difficulty: &str,
-    cap: usize,
-    size_mult: f32,
+/// Classes and counts of one of the first ten waves.
+fn lesson_wave(
+    w: i32,
+    total: usize,
+    favor: Option<(&str, f32)>,
     rng: &mut SimRng,
-) -> EnemySpawnPlan {
-    let w = wave.max(1);
-    let cap_i = cap.max(1);
-    let base = 4 + ((w as f32) * 1.4) as usize;
-    let spawn_mult = difficulty_mods(difficulty).spawn;
-    let total = (((base as f32) * spawn_mult * size_mult) as usize)
-        .max(1)
-        .min(cap_i);
-
+) -> BTreeMap<String, usize> {
     let active: Vec<EnemyClass> = ENEMY_CLASSES
         .iter()
         .copied()
@@ -459,7 +498,7 @@ pub fn plan_wave(
     // Teach one new pressure role at a time, then keep a close-range threat, a ranged angle,
     // and a rotating wildcard in later waves. This gives new attacks room to read before they
     // are combined into denser encounters.
-    if (1..=20).contains(&w) {
+    if (1..=10).contains(&w) {
         for key in EARLY_WAVE_TEMPLATES[(w - 1) as usize]
             .iter()
             .take(uniq_target)
@@ -547,6 +586,26 @@ pub fn plan_wave(
         counts_by_idx[picked] += 1;
     }
 
+    // A sector may hand most of the wave to one class.
+    if let Some((key, share)) = favor {
+        if let Some(&class) = ENEMY_CLASSES.iter().find(|c| c.key == key && w >= c.unlock_wave) {
+            let slot = selected.iter().position(|c| c.key == key).unwrap_or_else(|| {
+                selected.push(class);
+                counts_by_idx.push(0);
+                selected.len() - 1
+            });
+            let want = ((total as f32 * share).round() as usize).min(total);
+            while counts_by_idx[slot] < want {
+                let from = (0..selected.len())
+                    .filter(|&i| i != slot && counts_by_idx[i] > 0)
+                    .max_by_key(|&i| counts_by_idx[i]);
+                let Some(from) = from else { break };
+                counts_by_idx[from] -= 1;
+                counts_by_idx[slot] += 1;
+            }
+        }
+    }
+
     let mut behavior_counts: BTreeMap<String, usize> = BTreeMap::new();
     for (cls, count) in selected.iter().zip(counts_by_idx) {
         let members: Vec<&EnemyCard> = ENEMY_CARDS.iter().filter(|m| m.class == cls.key).collect();
@@ -557,6 +616,49 @@ pub fn plan_wave(
             *behavior_counts.entry(name).or_insert(0) += 1;
         }
     }
+    behavior_counts
+}
+
+pub fn plan_wave(
+    wave: i32,
+    difficulty: &str,
+    cap: usize,
+    size_mult: f32,
+    favor: Option<(&str, f32)>,
+    rng: &mut SimRng,
+) -> EnemySpawnPlan {
+    plan_wave_after(wave, difficulty, cap, size_mult, favor, 0, rng)
+}
+
+/// Like `plan_wave`, never repeating the theme `last`.
+pub fn plan_wave_after(
+    wave: i32,
+    difficulty: &str,
+    cap: usize,
+    size_mult: f32,
+    favor: Option<(&str, f32)>,
+    last: u8,
+    rng: &mut SimRng,
+) -> EnemySpawnPlan {
+    let w = wave.max(1);
+    let cap_i = cap.max(1);
+    let base = 4 + ((w as f32) * 1.4) as usize;
+    let spawn_mult = difficulty_mods(difficulty).spawn;
+    let total = (((base as f32) * spawn_mult * size_mult) as usize)
+        .max(1)
+        .min(cap_i);
+
+    // Waves 1-10 teach one thing at a time; later ones are built around a theme.
+    let (theme, behavior_counts) = if w > waves::LESSON_WAVES {
+        let (theme, mut counts) = waves::compose(w, total, last, rng);
+        // A sector may hand most of the wave to one class.
+        if let Some((class, share)) = favor {
+            waves::favour(&mut counts, w, class, share);
+        }
+        (theme, counts)
+    } else {
+        (0, lesson_wave(w, total, favor, rng))
+    };
 
     let combo_value: i32 = behavior_counts
         .iter()
@@ -577,9 +679,15 @@ pub fn plan_wave(
                 "spitter" => "SPITTER",
                 "flyer" => "FLYER",
                 "tank" => "TANK",
+                "sentinel" => "SENTINEL",
                 "swarm" => "SWARM",
                 "egg_sac" => "EGG SAC",
                 "sniper" => "SNIPER",
+                "splitter" => "SPLITTER",
+                "tether" => "TWINS",
+                "burrower" => "BURROWER",
+                "harvester" => "HARVESTER",
+                "conductor" => "CONDUCTOR",
                 _ => "ENEMY",
             };
             format!("{}x{}", name, n)
@@ -592,6 +700,7 @@ pub fn plan_wave(
         .join("\n");
 
     EnemySpawnPlan {
+        theme,
         intro_hint: wave_intro_hint(w, &behavior_counts),
         behavior_counts,
         combo_value,
@@ -880,6 +989,8 @@ pub fn drop_phase_reward(state: &mut crate::sim::state::SimState, boss_pos: Vec2
 }
 
 pub struct WaveSpawnResult {
+    /// Name of the wave's theme for the banner.
+    pub theme_name: Option<&'static str>,
     pub enemies: Vec<Enemy>,
     pub combo_value: i32,
     pub combo_text: String,
@@ -896,6 +1007,23 @@ pub fn spawn_wave_enemies(
     rules: &RunRules,
     player_pos: Vec2,
     next_id: &mut u64,
+    rng: &mut SimRng,
+) -> WaveSpawnResult {
+    spawn_wave_after(wave, difficulty, map_type, room_radius, max_enemies, rules, player_pos, next_id, &mut 0, rng)
+}
+
+/// Like `spawn_wave_enemies`, keeping `last_theme` so no theme comes twice in a row.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_wave_after(
+    wave: i32,
+    difficulty: &str,
+    map_type: &str,
+    room_radius: f32,
+    max_enemies: usize,
+    rules: &RunRules,
+    player_pos: Vec2,
+    next_id: &mut u64,
+    last_theme: &mut u8,
     rng: &mut SimRng,
 ) -> WaveSpawnResult {
     let mut enemies = Vec::new();
@@ -922,6 +1050,7 @@ pub fn spawn_wave_enemies(
         enemies.push(e);
         return WaveSpawnResult {
             enemies,
+            theme_name: None,
             combo_value: threat_value(behavior_name),
             combo_text: format!("BOSS {}", boss_title(behavior_name)),
             intro_hint: None,
@@ -929,7 +1058,11 @@ pub fn spawn_wave_enemies(
     }
 
     let w_cap = wave_cap(wave, max_enemies);
-    let plan = plan_wave(wave, difficulty, w_cap, rules.spawn_size_mult, rng);
+    let favor = rules.favor_class.map(|class| (class, rules.favor_share));
+    let plan = plan_wave_after(wave, difficulty, w_cap, rules.spawn_size_mult, favor, *last_theme, rng);
+    if plan.theme != 0 {
+        *last_theme = plan.theme;
+    }
 
     // Squads are settled before anyone spawns, so each one can arrive from its own side.
     let roster: Vec<&String> = plan
@@ -977,6 +1110,10 @@ pub fn spawn_wave_enemies(
                     {
                         affix = if rng.f32() < 0.5 { "swift" } else { "volatile" };
                     }
+                    // Splitters already come apart, and twins come in pairs.
+                    if affix == "splitter" && matches!(behavior_name.as_str(), "splitter" | "tether") {
+                        affix = "shielded";
+                    }
                     hp = ((hp as f32) * ELITE_HP_MULT).round() as i32;
                     if affix == "swift" {
                         speed *= ELITE_SWIFT_SPEED_MULT;
@@ -1008,6 +1145,7 @@ pub fn spawn_wave_enemies(
     }
 
     WaveSpawnResult {
+        theme_name: waves::theme_name(plan.theme),
         enemies,
         combo_value: plan.combo_value,
         combo_text: plan.combo_text,

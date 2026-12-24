@@ -18,6 +18,8 @@ use crate::ui::theme::{draw_panel, ui_density, UiRect, MUTED, TEXT};
 
 const VICTORY_GOLD: [u8; 3] = [255, 203, 125];
 const EVOLUTION_GOLD: [u8; 3] = [255, 214, 120];
+/// Picks just after the cards appear are ignored, so a double click cannot take a second card.
+const ARM_S: f32 = 0.35;
 /// Space under the mutation cards for the reroll button.
 const MUTATION_FOOTER: f32 = 34.0;
 
@@ -289,6 +291,16 @@ impl BossRewardScreen {
         }
     }
 
+    /// For a continued run whose boon was already taken: opens on the upgrade.
+    pub fn skip_boon(&mut self, key: &str) {
+        if self.step != BossRewardStep::TempBoon {
+            return;
+        }
+        self.picked_boon = self.temp_cards.iter().find(|c| c.key == key).map(|c| c.title);
+        self.step = BossRewardStep::PermUpgrade;
+        self.reset_anim();
+    }
+
     pub fn set_victory(&mut self, wave: i32, boss_name: &str, colorblind: bool) {
         self.cleared_wave = Some(wave);
         self.boss_name = boss_name.to_string();
@@ -360,6 +372,9 @@ impl BossRewardScreen {
     }
 
     pub fn on_mouse_press(&mut self, x: f32, y: f32, view_w: u32, view_h: u32) -> BossRewardAction {
+        if self.t < ARM_S {
+            return BossRewardAction::None;
+        }
         let layout = RewardLayout::new(view_w, view_h, self.active_cards().len(), self.footer());
         if self.step == BossRewardStep::MutationDraft && layout.reroll.contains(x, y) {
             return if self.rerolls_left > 0 {
@@ -384,8 +399,9 @@ impl BossRewardScreen {
         if count == 0 {
             return BossRewardAction::None;
         }
+        let armed = self.t >= ARM_S;
         if let Some(idx) = num_1_3 {
-            if idx < count {
+            if armed && idx < count {
                 return self.pick_index(idx);
             }
         }
@@ -395,7 +411,7 @@ impl BossRewardScreen {
             self.selected_idx =
                 ((self.selected_idx as isize) + dir_delta).rem_euclid(count as isize) as usize;
         }
-        if confirm {
+        if confirm && armed {
             return self.pick_index(self.hovered_idx.unwrap_or(self.selected_idx));
         }
         BossRewardAction::None
@@ -700,7 +716,12 @@ impl BossRewardScreen {
             );
         }
         let instruction = if is_mutation {
-            "Pick 1 mutation  ·  Keys 1 / 2 / 3 or tap".to_string()
+            match self.input_device {
+                InputDevice::KeyboardMouse => "Pick 1 mutation  ·  Click a card or press 1 / 2 / 3",
+                InputDevice::Gamepad => "Pick 1 mutation  ·  D-pad to choose, A to take it",
+                InputDevice::Touch => "Pick 1 mutation  ·  Tap a card",
+            }
+            .to_string()
         } else if let Some(boon) = self.picked_boon {
             format!("{boon} equipped  ·  Choose a run reward")
         } else if upgrade {
@@ -1293,6 +1314,7 @@ mod tests {
         for (width, height) in [(1280, 720), (640, 360), (360, 640)] {
             let mut screen = BossRewardScreen::new();
             screen.open(&temps, &perms);
+            screen.update(ARM_S, width, height, true);
             let layout = RewardLayout::new(width, height, 3, 0.0);
             let second = layout.cards[1];
             assert_eq!(
@@ -1332,6 +1354,7 @@ mod tests {
             assert!(lines
                 .iter()
                 .all(|item| item.y - item.size_px > card.y + 21.0 * layout.scale));
+            screen.update(ARM_S, width, height, true);
             assert_eq!(
                 screen.on_mouse_press(card.x + card.w * 0.5, card.y + card.h * 0.5, width, height),
                 BossRewardAction::PermPicked {

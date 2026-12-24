@@ -4,6 +4,7 @@
 mod achievements;
 pub mod canvas;
 mod hud_telemetry;
+pub mod items;
 pub mod mutations;
 mod reticles;
 mod systems;

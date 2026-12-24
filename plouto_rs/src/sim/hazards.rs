@@ -234,6 +234,15 @@ impl ShockRing {
         self
     }
 
+    /// Damage the front deals now: full close to the blow, fading to under half at full reach.
+    pub fn front_damage(&self) -> i32 {
+        const FULL_UNTIL: f32 = 110.0;
+        const AT_REACH: f32 = 0.4;
+        let span = (self.max_radius - FULL_UNTIL).max(1.0);
+        let far = ((self.radius - FULL_UNTIL) / span).clamp(0.0, 1.0);
+        ((self.damage as f32 * (1.0 - far * (1.0 - AT_REACH))).round() as i32).max(1)
+    }
+
     /// True while the front overlaps a circle at `pos`.
     pub fn front_touches(&self, pos: Vec2, radius: f32) -> bool {
         self.delay <= 0.0

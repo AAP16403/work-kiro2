@@ -409,7 +409,8 @@ impl TouchLayout {
         let top_panel_h_dp = 50.0 * hs;
         let auto_h_dp = (30.0 * hs).max(26.0);
         let auto_w_dp = (96.0 * hs).max(80.0);
-        let auto_y = top - dp(top_panel_h_dp + 7.0 * hs + auto_h_dp);
+        // Clear of the level bar that hangs 14 units under the hull panel.
+        let auto_y = top - dp(top_panel_h_dp + 16.0 * hs + auto_h_dp);
         let auto_fire_button = TouchRect::new(safe_left, auto_y, dp(auto_w_dp), dp(auto_h_dp));
         let auto_hit_h = dp(44.0).max(auto_fire_button.h);
         let auto_top_cap = top - dp(top_panel_h_dp + 2.0);

@@ -13,6 +13,7 @@ use crate::sim::power::boss_armor_mult;
 use crate::sim::powerup::{powerup_duration_seconds, timed_active, timed_powerup_states};
 use crate::sim::rpg::{format_perm_hud, has_relic, relic_rewards};
 use crate::sim::score::{combo_window_fraction, COMBO_DECAY_DELAY};
+const SCRAP_GOLD: [u8; 3] = [255, 196, 92];
 use crate::sim::state::SimState;
 use crate::sim::weapons::get_weapon_color;
 use crate::ui::theme::{
@@ -45,12 +46,63 @@ fn wave_countdown(state: &SimState) -> Option<(String, f32, [u8; 3])> {
     ))
 }
 
+/// Whole seconds still running: a timer with any time left never shows zero.
+pub fn seconds_left(time_left: f32) -> i32 {
+    time_left.ceil().max(1.0) as i32
+}
+
+/// Seconds the "SHIELD DOWN" cue stays up.
+pub const SHIELD_DOWN_SECONDS: f32 = 1.4;
+/// Share of the hull under which the HUD says it is low.
+pub const LOW_HULL_FRAC: f32 = 0.30;
+/// Seconds the lost part of the hull bar holds before it drains.
+const HULL_GHOST_HOLD: f32 = 0.35;
+
 pub const TOAST_SECONDS: f32 = 3.2;
 pub const TOAST_FADE_IN_S: f32 = 0.25;
 pub const TOAST_FADE_OUT_S: f32 = 0.45;
 /// Toasts waiting behind the one on screen. Anything past this is folded into a single
 /// "+N more" summary toast, shown after the queue drains, so no unlock goes unannounced.
 pub const TOAST_MAX_PENDING: usize = 6;
+
+/// The shield-break cue, centred under the ship. It flashes as it lands unless motion is reduced.
+fn draw_shield_down(
+    sdf: &mut SdfBatch,
+    text: &mut TextBatch,
+    x: f32,
+    y: f32,
+    s: f32,
+    left: f32,
+    reduce_motion: bool,
+) {
+    let fade = (left / 0.3).min(1.0);
+    let age = SHIELD_DOWN_SECONDS - left;
+    let flash = !reduce_motion && age < 0.45 && (age * 9.0).fract() < 0.5;
+    let (w, h) = (132.0 * s, 24.0 * s);
+    draw_panel(
+        sdf,
+        UiRect::new(x - w * 0.5, y - h * 0.5, w, h),
+        6.0 * s,
+        1.8 * s,
+        if flash { [40, 110, 150] } else { [10, 24, 38] },
+        (225.0 * fade) as u8,
+        [140, 215, 255],
+        (245.0 * fade) as u8,
+        0.0,
+    );
+    text.draw(
+        "SHIELD DOWN",
+        FontId::Bold,
+        pt_px(12.0, s, 9.5),
+        x,
+        y,
+        AlignX::Center,
+        AlignY::Center,
+        [225, 245, 255],
+        (255.0 * fade) as u8,
+        true,
+    );
+}
 
 fn draw_weapon_reload(
     sdf: &mut SdfBatch,
@@ -95,8 +147,8 @@ fn draw_charge_pips(
 ) {
     let count = max.clamp(0, 4);
     for index in 0..count {
-        let px = x + (index as f32 - (count - 1) as f32 * 0.5) * 7.0 * scale;
-        let radius = 2.1 * scale;
+        let px = x + (index as f32 - (count - 1) as f32 * 0.5) * 8.5 * scale;
+        let radius = 2.8 * scale;
         if index < charges {
             sdf.circle(px, y, radius, linear_rgba(color, 245, 1.0));
         } else {
@@ -105,8 +157,8 @@ fn draw_charge_pips(
                 y,
                 radius,
                 radius,
-                0.9 * scale,
-                linear_rgba(color, 145, 1.0),
+                1.1 * scale,
+                linear_rgba(color, 170, 1.0),
             );
         }
     }
@@ -571,6 +623,13 @@ impl AnimatedComms {
 
     pub fn reset(&mut self) {
         *self = Self::new();
+    }
+
+    /// Drops the waiting lines but keeps what has been seen.
+    fn silence(&mut self) {
+        self.current = None;
+        self.pending.clear();
+        self.age = 0.0;
     }
 
     pub fn update(&mut self, state: &SimState, dt: f32) {
@@ -1124,6 +1183,11 @@ pub struct HudState {
     pub comms: AnimatedComms,
     /// Trailing hull band that lags behind damage, like the boss damage ghost.
     hp_ghost: f32,
+    /// Time left before the hull ghost starts to drain.
+    ghost_hold: f32,
+    /// Time left on the "SHIELD DOWN" cue.
+    pub shield_down: f32,
+    last_shield: Option<i32>,
     /// Score shown on the HUD; counts up toward the real score.
     score_shown: f32,
     /// Boss shake strength, set by a large single hit and decaying.
@@ -1161,6 +1225,9 @@ impl HudState {
             toasts: ToastQueue::new(),
             comms: AnimatedComms::new(),
             hp_ghost: 1.0,
+            ghost_hold: 0.0,
+            shield_down: 0.0,
+            last_shield: None,
             score_shown: 0.0,
             boss_shake: 0.0,
             wave_key: None,
@@ -1344,7 +1411,7 @@ impl HudState {
             text.draw(
                 label,
                 FontId::Bold,
-                pt_px(10.0, s, 8.5),
+                pt_px(11.0, s, 9.5),
                 label_x,
                 by + badge_h * 0.5,
                 AlignX::Left,
@@ -1671,6 +1738,9 @@ impl HudState {
     }
 
     pub fn reset(&mut self) {
+        self.ghost_hold = 0.0;
+        self.shield_down = 0.0;
+        self.last_shield = None;
         self.hp_anim = 1.0;
         self.shield_anim = 0.0;
         self.boost_anim = 1.0;
@@ -1691,6 +1761,20 @@ impl HudState {
         self.last_relic_mask = None;
         self.last_player_hp = None;
         self.pulse_t = 0.0;
+    }
+
+    /// Takes over a run already in progress: current values, no popups or radio lines.
+    pub fn prime(&mut self, state: &SimState) {
+        *self = Self::new();
+        self.update(state, 0.0);
+        self.comms.silence();
+        self.hp_anim = (state.player.hp as f32 / state.player.max_hp.max(1) as f32).clamp(0.0, 1.0);
+        self.hp_ghost = self.hp_anim;
+        self.shield_anim = (state.player.shield as f32 / crate::sim::config::SHIELD_MAX as f32)
+            .clamp(0.0, 1.0);
+        self.boost_anim =
+            (state.player.boost_energy / state.player.boost_max_energy.max(1.0)).clamp(0.0, 1.0);
+        self.score_shown = state.score.score as f32;
     }
 
     pub fn update(&mut self, state: &SimState, dt: f32) {
@@ -1727,8 +1811,16 @@ impl HudState {
         if let Some(last_hp) = self.last_player_hp {
             if state.player.hp < last_hp && !rm {
                 self.hp_hit_flash = 1.0;
+                self.ghost_hold = HULL_GHOST_HOLD;
             }
         }
+        self.shield_down = (self.shield_down - dt).max(0.0);
+        if state.player.shield > 0 {
+            self.shield_down = 0.0;
+        } else if self.last_shield.is_some_and(|before| before > 0) {
+            self.shield_down = SHIELD_DOWN_SECONDS;
+        }
+        self.last_shield = Some(state.player.shield);
         self.last_player_hp = Some(state.player.hp);
         if let Some(prev) = self.last_level {
             if state.level > prev && !rm {
@@ -1761,6 +1853,8 @@ impl HudState {
         // The hull ghost holds for a moment and then drains down to the real value.
         if self.hp_anim >= self.hp_ghost || rm {
             self.hp_ghost = self.hp_anim;
+        } else if self.ghost_hold > 0.0 {
+            self.ghost_hold -= dt;
         } else {
             self.hp_ghost = (self.hp_ghost - dt * 0.45).max(self.hp_anim);
         }
@@ -1922,7 +2016,7 @@ impl HudState {
             crate::render::icons::IconId::HudHull,
             format!("{}/{}", state.player.hp.max(0), state.player.max_hp),
             self.hp_anim,
-            if self.hp_anim < 0.3 {
+            if self.hp_anim < LOW_HULL_FRAC {
                 DANGER
             } else if self.hp_anim < 0.55 {
                 [235, 190, 75]
@@ -1940,6 +2034,32 @@ impl HudState {
             self.shield_anim,
             [84, 176, 232],
         );
+        let hull_row = panel.y + 30.5 * hs;
+        if self.hp_ghost > self.hp_anim + 0.005 {
+            sdf.panel(
+                bar_x + bar_w * self.hp_anim,
+                hull_row,
+                bar_w * (self.hp_ghost - self.hp_anim),
+                8.0 * hs,
+                2.0 * hs,
+                linear_rgba([255, 176, 160], 225, 1.0),
+            );
+        }
+        if state.player.hp > 0 && self.hp_anim < LOW_HULL_FRAC {
+            let breathe = if rm { 0.6 } else { 0.5 + 0.5 * (self.pulse_t * 3.0).sin() };
+            sdf.panel_outline(
+                panel.x - 2.0 * hs,
+                panel.y - 2.0 * hs,
+                panel.w + 4.0 * hs,
+                panel.h + 4.0 * hs,
+                8.0 * hs,
+                2.2 * hs,
+                linear_rgba(DANGER, (130.0 + 125.0 * breathe) as u8, 1.0),
+            );
+        }
+        if self.shield_down > 0.0 {
+            draw_shield_down(sdf, text, w * 0.5, h * 0.30, hs, self.shield_down, rm);
+        }
 
         let pause = UiRect::new(
             layout.pause_button.x,
@@ -1976,10 +2096,20 @@ impl HudState {
                     &format!("{:02}  {label}", state.wave),
                     (score_room - 22.0 * hs).max(36.0 * hs),
                 )
+            } else if state.endless {
+                fonts.fit_text(
+                    FontId::Bold,
+                    text_px(12.0),
+                    &format!("ENDLESS · DEPTH {}", crate::sim::victory::depth(state)),
+                    (score_room - 22.0 * hs).max(36.0 * hs),
+                )
+            } else if state.wave <= crate::sim::victory::FINAL_WAVE {
+                format!("{:02} / {}", state.wave, crate::sim::victory::FINAL_WAVE)
             } else {
                 format!("{:02}", state.wave)
             },
-            FontId::Head,
+            // The display font has no middle dot.
+            if state.endless { FontId::Bold } else { FontId::Head },
             text_px(12.0),
             hud_x + 21.0 * hs,
             top - 14.0 * hs,
@@ -2015,6 +2145,32 @@ impl HudState {
             AlignX::Left,
             AlignY::Center,
             TEXT,
+            250,
+            true,
+        );
+
+        // Scrap, right of the score.
+        let score_text = format_score_commas(state.score.score);
+        let score_px = text_px(12.0);
+        let scrap_x = hud_x + 36.0 * hs + fonts.measure(FontId::Head, score_px, &score_text).0;
+        crate::render::icons::items::draw_item_icon(
+            sdf,
+            "scrap",
+            scrap_x,
+            top - 34.0 * hs,
+            7.0 * hs,
+            SCRAP_GOLD,
+            1.0,
+        );
+        text.draw(
+            state.items.scrap.to_string(),
+            FontId::Head,
+            score_px,
+            scrap_x + 11.0 * hs,
+            top - 34.0 * hs,
+            AlignX::Left,
+            AlignY::Center,
+            SCRAP_GOLD,
             250,
             true,
         );
@@ -2067,14 +2223,24 @@ impl HudState {
                 true,
             );
         }
+        crate::ui::sector_choice::draw_sector_line(
+            state,
+            w * 0.5,
+            top - 40.0 * hs,
+            w * 0.34,
+            hs,
+            sdf,
+            text,
+            fonts,
+        );
         if let Some(obj) = &state.objective {
-            let ot = format!("{} {:.0}s", obj.label(), obj.time_left());
+            let ot = format!("{} {}s", obj.label(), seconds_left(obj.time_left()));
             text.draw(
                 ot,
                 FontId::Bold,
                 text_px(8.0),
                 w * 0.5,
-                top - 48.0 * hs,
+                top - 74.0 * hs,
                 AlignX::Center,
                 AlignY::Center,
                 [255, 224, 110],
@@ -2640,7 +2806,7 @@ impl HudState {
 
         // The XP bar sits directly on the hull panel. Owned mutations sit above it, and the
         // buff chips stack above those, so no row covers another.
-        let xp_h = 10.0 * s;
+        let xp_h = 14.0 * s;
         let xp_rect = UiRect::new(panel.x, panel.y + panel.h + 3.0 * s, panel.w, xp_h);
         let mut_y = xp_rect.y + xp_h + 6.0 * s;
         let mut_rows = self.draw_mutation_chips(state, panel.x, mut_y, s, sdf, add_batch, text);
@@ -2704,7 +2870,7 @@ impl HudState {
                     (bar_w * ghost).max(4.0 * s),
                     bar_h,
                     3.0 * s,
-                    linear_rgba([235, 240, 250], 200, 1.0),
+                    linear_rgba([255, 176, 160], 225, 1.0),
                 );
             }
             if frac > 0.005 {
@@ -2795,6 +2961,44 @@ impl HudState {
                 linear_rgba([220, 245, 255], 200, 1.0),
             );
         }
+        let low = state.player.hp > 0 && self.hp_anim < LOW_HULL_FRAC;
+        if low {
+            // A steady frame, breathing slowly: clear without flickering.
+            let breathe = if rm { 0.6 } else { 0.5 + 0.5 * (self.pulse_t * 3.0).sin() };
+            sdf.panel_outline(
+                bar_x - 2.0 * s,
+                hull_y - 2.0 * s,
+                bar_w + 4.0 * s,
+                bar_h + 4.0 * s,
+                4.0 * s,
+                2.0 * s,
+                linear_rgba(DANGER, (130.0 + 125.0 * breathe) as u8, 1.0),
+            );
+        }
+        let cue = if self.shield_down > 0.0 {
+            Some(("SHIELD DOWN", [150, 220, 255]))
+        } else if low {
+            Some(("LOW HULL", [255, 130, 110]))
+        } else {
+            None
+        };
+        if let Some((words, color)) = cue {
+            text.draw(
+                words,
+                FontId::Bold,
+                pt_px(10.0, s, 9.0),
+                bar_x,
+                hull_y + bar_h + 7.5 * s,
+                AlignX::Left,
+                AlignY::Center,
+                color,
+                255,
+                true,
+            );
+        }
+        if self.shield_down > 0.0 {
+            draw_shield_down(sdf, text, w * 0.5, h * 0.30, s, self.shield_down, rm);
+        }
         // Weapon & Skin chips on bottom of health panel
         let wpn_name = weapon_title(state);
         let wpn_col = get_weapon_color(&state.player.current_weapon.projectile_type);
@@ -2845,14 +3049,14 @@ impl HudState {
         );
         let fitted_wpn = fonts.fit_text(
             FontId::Bold,
-            pt_px(9.5, s, 8.0),
+            pt_px(11.0, s, 9.5),
             &wpn_label,
             wpn_chip.w - 28.0 * s,
         );
         text.draw(
             fitted_wpn,
             FontId::Bold,
-            pt_px(9.5, s, 8.0),
+            pt_px(11.0, s, 9.5),
             wpn_chip.x + 24.0 * s,
             chip_y + chip_h * 0.5,
             AlignX::Left,
@@ -2872,9 +3076,9 @@ impl HudState {
             // Room below the rings for the label and its key hint.
             UiRect::new(
                 cluster_left,
-                cluster_y - cluster_radius - 32.0 * s,
+                cluster_y - cluster_radius - 36.0 * s,
                 cluster_right + cluster_radius + 8.0 * s - cluster_left,
-                2.0 * cluster_radius + 40.0 * s,
+                2.0 * cluster_radius + 44.0 * s,
             ),
             7.0 * s,
             1.0,
@@ -2903,12 +3107,22 @@ impl HudState {
             text,
         );
         // ── 3. Top-Center Wave Chip + Status Line ───────────────────────
-        let wave_w = 196.0 * s;
+        // The endless title is longer.
+        let wave_w = if state.endless { 240.0 } else { 196.0 } * s;
         let wave_h = 66.0 * s;
         let wave_rect = UiRect::new(w * 0.5 - wave_w * 0.5, h - margin - wave_h, wave_w, wave_h);
         draw_panel(sdf, wave_rect, 8.0 * s, 1.0, PANEL, 150, ACCENT, 100, 3.0 * s);
 
-        let wave_title = format!("WAVE {}", state.wave);
+        let wave_title = if state.endless {
+            format!("ENDLESS · DEPTH {}", crate::sim::victory::depth(state))
+        } else if state.won {
+            format!("WAVE {0} / {0}", state.win_wave)
+        } else if state.wave <= crate::sim::victory::FINAL_WAVE {
+            format!("WAVE {} / {}", state.wave, crate::sim::victory::FINAL_WAVE)
+        } else {
+            // A mutator can put the final boss a little past wave 40.
+            format!("WAVE {}", state.wave)
+        };
         let alive_enemies = state.enemies.iter().filter(|e| !e.is_dead).count();
         let countdown = wave_countdown(state);
         let meta_txt = if countdown.is_some() {
@@ -2931,12 +3145,14 @@ impl HudState {
             )
         };
         let title_y = wave_rect.y + wave_h - 16.0 * s;
+        // The display font has no middle dot.
+        let title_font = if state.endless { FontId::Bold } else { FontId::Head };
         if contrast {
             draw_contrast_plate(
                 sdf,
                 fonts,
                 &wave_title,
-                FontId::Head,
+                title_font,
                 pt_px(18.0, s, 12.0),
                 w * 0.5,
                 title_y,
@@ -2946,7 +3162,7 @@ impl HudState {
         }
         text.draw(
             wave_title,
-            FontId::Head,
+            title_font,
             pt_px(18.0, s, 12.0),
             w * 0.5,
             title_y,
@@ -2958,20 +3174,20 @@ impl HudState {
         );
         let fitted_meta = fonts.fit_text(
             FontId::Regular,
-            pt_px(10.0, s, 8.0),
+            pt_px(11.0, s, 9.0),
             &meta_txt,
             wave_w - 16.0 * s,
         );
         text.draw(
             fitted_meta,
             FontId::Regular,
-            pt_px(10.0, s, 8.0),
+            pt_px(11.0, s, 9.0),
             w * 0.5,
-            wave_rect.y + 8.0 * s,
+            wave_rect.y + 9.0 * s,
             AlignX::Center,
             AlignY::Center,
-            MUTED,
-            235,
+            [190, 208, 226],
+            245,
             false,
         );
         if let Some((label, remaining, color)) = countdown {
@@ -3021,7 +3237,7 @@ impl HudState {
                 text.draw(
                     count.to_string(),
                     FontId::Bold,
-                    pt_px(9.5, s, 8.0),
+                    pt_px(11.0, s, 9.0),
                     x + 9.0 * s,
                     row_y,
                     AlignX::Left,
@@ -3060,13 +3276,26 @@ impl HudState {
             }
         }
 
+        crate::ui::sector_choice::draw_sector_line(
+            state,
+            w * 0.5,
+            wave_rect.y - 2.0 * s,
+            (w * 0.42).max(230.0),
+            s,
+            sdf,
+            text,
+            fonts,
+        );
+        // Everything under the sector line sits this much lower.
+        let under = wave_rect.y - 27.0 * s;
+
         // Priority status segments directly under Wave Chip
         let max_sw = (w * 0.52).max(240.0);
         let status_slots = ((max_sw / (82.0 * s)).floor() as usize).clamp(2, 5);
         let status_txt = build_status_line(state, status_slots);
         if !status_txt.is_empty() {
             let fitted_st = fonts.fit_text(FontId::Bold, pt_px(11.0, s, 9.0), &status_txt, max_sw);
-            let st_y = wave_rect.y - 16.0 * s;
+            let st_y = under - 16.0 * s;
             if contrast {
                 draw_contrast_plate(
                     sdf,
@@ -3139,6 +3368,28 @@ impl HudState {
             255,
             true,
         );
+        // Scrap, on the lower row of the score panel.
+        crate::render::icons::items::draw_item_icon(
+            sdf,
+            "scrap",
+            score_rect.x + 72.0 * s,
+            score_rect.y + 13.0 * s,
+            7.0 * s,
+            SCRAP_GOLD,
+            1.0,
+        );
+        text.draw(
+            state.items.scrap.to_string(),
+            FontId::Bold,
+            pt_px(11.5, s, 9.5),
+            score_rect.x + 84.0 * s,
+            score_rect.y + 13.0 * s,
+            AlignX::Left,
+            AlignY::Center,
+            SCRAP_GOLD,
+            250,
+            true,
+        );
         if state.score.combo > 1.001 {
             crate::render::icons::draw_icon(
                 crate::render::icons::IconId::HudCombo,
@@ -3156,7 +3407,7 @@ impl HudState {
             text.draw(
                 combo_str,
                 FontId::Bold,
-                pt_px(10.5, s, 8.5),
+                pt_px(12.5, s, 10.0),
                 rx,
                 score_rect.y + 13.0 * s,
                 AlignX::Right,
@@ -3355,7 +3606,7 @@ impl HudState {
             }
         }
         let xp_left = format!("LV {}", state.level);
-        let xp_px = pt_px(8.0, s, 7.0);
+        let xp_px = pt_px(10.0, s, 9.0);
         text.draw(
             fonts.fit_text(FontId::Bold, xp_px, &xp_left, xp_rect.w * 0.6),
             FontId::Bold,
@@ -3384,7 +3635,7 @@ impl HudState {
         // Focus (Perfect Dodge slow-down): a cyan bar that drains while enemy time is slowed.
         if state.focus.is_active(state.time) {
             let fw = 150.0 * s;
-            let fy = wave_rect.y - 30.0 * s;
+            let fy = under - 30.0 * s;
             let strength = state.focus.strength(state.time);
             sdf.panel(
                 w * 0.5 - fw * 0.5,
@@ -3405,7 +3656,7 @@ impl HudState {
             text.draw(
                 "FOCUS",
                 FontId::Bold,
-                pt_px(8.5, s, 7.0),
+                pt_px(10.5, s, 9.0),
                 w * 0.5 + fw * 0.5 + 8.0 * s,
                 fy + 1.5 * s,
                 AlignX::Left,
@@ -3416,13 +3667,14 @@ impl HudState {
             );
         }
 
-        if let Some(obj) = &state.objective {
-            let pill_txt = format!("{}  {:.0}s", obj.label(), obj.time_left());
+        // The wave banner covers this spot for its first seconds.
+        if let Some(obj) = state.objective.as_ref().filter(|_| banner.is_none()) {
+            let pill_txt = format!("{}  {}s", obj.label(), seconds_left(obj.time_left()));
             let pill_w = 190.0 * s;
             // Below the status line so it no longer sits on the wave chip.
             let pill = UiRect::new(
                 w * 0.5 - pill_w * 0.5,
-                wave_rect.y - 60.0 * s,
+                under - 60.0 * s,
                 pill_w,
                 22.0 * s,
             );
@@ -3440,12 +3692,12 @@ impl HudState {
             text.draw(
                 fonts.fit_text(
                     FontId::Bold,
-                    pt_px(10.0, s, 8.5),
+                    pt_px(11.0, s, 9.5),
                     &pill_txt,
                     pill.w - 10.0 * s,
                 ),
                 FontId::Bold,
-                pt_px(10.0, s, 8.5),
+                pt_px(11.0, s, 9.5),
                 pill.x + pill.w * 0.5,
                 pill.y + pill.h * 0.5,
                 AlignX::Center,
@@ -3764,7 +4016,7 @@ impl HudState {
                     linear_rgba(GOLD, 245, 1.2),
                 );
             }
-            let cue_px = pt_px(7.8, s, 6.5);
+            let cue_px = pt_px(9.0, s, 8.0);
             text.draw(
                 fonts.fit_text(FontId::Bold, cue_px, &label, cue_w - 8.0 * s),
                 FontId::Bold,
@@ -3786,7 +4038,7 @@ impl HudState {
         let strip_y = by - 9.0 * s;
         let strip_x = bx + 42.0 * s;
         let strip_w = bw - 42.0 * s;
-        let label_px = pt_px(7.0, s, 6.0);
+        let label_px = pt_px(8.5, s, 7.5);
         text.draw(
             if broken { "BROKEN" } else { "BREAK" },
             FontId::Bold,
@@ -4528,7 +4780,7 @@ fn draw_ability_cluster(
             text.draw(
                 value,
                 FontId::Bold,
-                (6.8 * btn_scale).max(6.2 * scale) * (96.0 / 72.0),
+                (8.0 * btn_scale).max(7.4 * scale) * (96.0 / 72.0),
                 center[0],
                 center[1] - 9.2 * btn_scale,
                 AlignX::Center,
@@ -4539,30 +4791,31 @@ fn draw_ability_cluster(
             );
         }
         // Every label sits below its ring, with the key hint under the name.
-        let label_y = center[1] - radius - (10.5 * btn_scale).max(8.5 * scale);
+        let label_y = center[1] - radius - (11.5 * btn_scale).max(9.5 * scale);
         if show_keys {
-            let key = match kind {
-                0 => "SPACE",
-                1 => "SHIFT",
-                _ => "Q",
-            };
+            use crate::input::bindings::{label, Action};
+            let key = label(match kind {
+                0 => Action::Dash,
+                1 => Action::Boost,
+                _ => Action::Ultra,
+            });
             text.draw(
                 key,
                 FontId::Regular,
-                (5.9 * btn_scale).max(5.4 * scale) * (96.0 / 72.0),
+                (7.6 * btn_scale).max(7.0 * scale) * (96.0 / 72.0),
                 center[0],
-                label_y - (9.0 * btn_scale).max(7.5 * scale),
+                label_y - (11.0 * btn_scale).max(9.5 * scale),
                 AlignX::Center,
                 AlignY::Center,
-                MUTED,
-                210,
+                [184, 200, 218],
+                235,
                 false,
             );
         }
         text.draw(
             label,
             FontId::Bold,
-            (7.6 * btn_scale).max(6.6 * scale) * (96.0 / 72.0),
+            (9.0 * btn_scale).max(8.0 * scale) * (96.0 / 72.0),
             center[0],
             label_y,
             AlignX::Center,
@@ -4700,7 +4953,7 @@ fn draw_contrast_plate(
 
 /// Live non-boss enemies by type, in a fixed order so the wave chip never reshuffles.
 fn enemy_role_counts(state: &SimState) -> Vec<(EnemyRole, usize)> {
-    const ORDER: [EnemyRole; 11] = [
+    const ORDER: [EnemyRole; 18] = [
         EnemyRole::Chaser,
         EnemyRole::Charger,
         EnemyRole::Ranged,
@@ -4708,10 +4961,17 @@ fn enemy_role_counts(state: &SimState) -> Vec<(EnemyRole, usize)> {
         EnemyRole::Spitter,
         EnemyRole::Bomber,
         EnemyRole::Tank,
+        EnemyRole::Sentinel,
         EnemyRole::Flyer,
         EnemyRole::Engineer,
         EnemyRole::Swarm,
         EnemyRole::EggSac,
+        EnemyRole::Splitter,
+        EnemyRole::Shard,
+        EnemyRole::Tether,
+        EnemyRole::Burrower,
+        EnemyRole::Harvester,
+        EnemyRole::Conductor,
     ];
     ORDER
         .iter()
@@ -4741,6 +5001,12 @@ fn role_marker_color(role: EnemyRole) -> [u8; 3] {
         EnemyRole::Swarm => [230, 120, 220],
         EnemyRole::EggSac => [240, 240, 160],
         EnemyRole::Boss => [255, 255, 255],
+        EnemyRole::Sentinel => [90, 235, 255],
+        EnemyRole::Splitter | EnemyRole::Shard => [255, 128, 188],
+        EnemyRole::Tether => [170, 148, 255],
+        EnemyRole::Burrower => [232, 170, 104],
+        EnemyRole::Harvester => [206, 255, 90],
+        EnemyRole::Conductor => [255, 224, 140],
     }
 }
 
@@ -4778,6 +5044,51 @@ fn draw_role_glyph(sdf: &mut SdfBatch, role: EnemyRole, cx: f32, cy: f32, r: f32
         }
         EnemyRole::EggSac => sdf.ring(cx, cy, r, r, r * 0.4, fill),
         EnemyRole::Ranged | EnemyRole::Boss => sdf.circle(cx, cy, r, fill),
+        // Three cells; a shard is one of them.
+        EnemyRole::Splitter => {
+            sdf.circle(cx, cy - r * 0.6, r * 0.6, fill);
+            sdf.circle(cx - r * 0.6, cy + r * 0.45, r * 0.6, fill);
+            sdf.circle(cx + r * 0.6, cy + r * 0.45, r * 0.6, fill);
+        }
+        EnemyRole::Shard => sdf.polygon(
+            &[[cx - r, cy], [cx + r * 0.3, cy - r * 0.6], [cx + r, cy], [cx + r * 0.3, cy + r * 0.6]],
+            fill,
+        ),
+        // Two ends and the line between them.
+        EnemyRole::Tether => {
+            sdf.circle(cx - r * 0.8, cy, r * 0.45, fill);
+            sdf.circle(cx + r * 0.8, cy, r * 0.45, fill);
+            sdf.line(cx - r * 0.8, cy, cx + r * 0.8, cy, r * 0.28, fill);
+        }
+        // A drill coming up through the floor.
+        EnemyRole::Burrower => {
+            sdf.polygon(&[[cx, cy - r * 1.2], [cx + r * 0.75, cy + r * 0.5], [cx - r * 0.75, cy + r * 0.5]], fill);
+            sdf.line(cx - r, cy + r * 0.9, cx + r, cy + r * 0.9, r * 0.3, fill);
+        }
+        // An open claw.
+        EnemyRole::Harvester => {
+            sdf.line(cx, cy + r, cx - r, cy - r * 0.2, r * 0.35, fill);
+            sdf.line(cx - r, cy - r * 0.2, cx - r * 0.35, cy - r, r * 0.35, fill);
+            sdf.line(cx, cy + r, cx + r, cy - r * 0.2, r * 0.35, fill);
+            sdf.line(cx + r, cy - r * 0.2, cx + r * 0.35, cy - r, r * 0.35, fill);
+        }
+        // A music note.
+        EnemyRole::Conductor => {
+            sdf.circle(cx - r * 0.35, cy + r * 0.6, r * 0.55, fill);
+            sdf.line(cx + r * 0.1, cy + r * 0.6, cx + r * 0.1, cy - r, r * 0.3, fill);
+            sdf.line(cx + r * 0.1, cy - r, cx + r * 0.8, cy - r * 0.4, r * 0.3, fill);
+        }
+        // A heraldic shield.
+        EnemyRole::Sentinel => sdf.polygon(
+            &[
+                [cx - r, cy - r],
+                [cx + r, cy - r],
+                [cx + r, cy + r * 0.2],
+                [cx, cy + r * 1.3],
+                [cx - r, cy + r * 0.2],
+            ],
+            fill,
+        ),
     }
 }
 

@@ -137,6 +137,83 @@ pub fn kinematics_for_role(role: EnemyRole) -> Kinematics {
             weave_amp: 0.0,
             weave_freq: 0.0,
         },
+        EnemyRole::Sentinel => Kinematics {
+            max_speed_mult: 1.1,
+            accel: 340.0,
+            decel: 900.0,
+            turn_rate_rad_s: 4.5,
+            arrive_slow_r: 48.0,
+            form_weight: 0.30,
+            mass: 2.0,
+            weave_amp: 0.0,
+            weave_freq: 0.0,
+        },
+        EnemyRole::Splitter => Kinematics {
+            max_speed_mult: 1.1,
+            accel: 320.0,
+            decel: 700.0,
+            turn_rate_rad_s: 4.0,
+            arrive_slow_r: 48.0,
+            form_weight: 0.30,
+            mass: 2.2,
+            weave_amp: 0.0,
+            weave_freq: 0.0,
+        },
+        EnemyRole::Shard => Kinematics {
+            max_speed_mult: 1.3,
+            accel: 900.0,
+            decel: 900.0,
+            turn_rate_rad_s: 10.0,
+            arrive_slow_r: 24.0,
+            form_weight: 0.2,
+            mass: 0.7,
+            weave_amp: 0.12,
+            weave_freq: 3.0,
+        },
+        EnemyRole::Tether => Kinematics {
+            max_speed_mult: 1.2,
+            accel: 700.0,
+            decel: 760.0,
+            turn_rate_rad_s: 7.5,
+            arrive_slow_r: 40.0,
+            form_weight: 0.3,
+            mass: 1.1,
+            weave_amp: 0.06,
+            weave_freq: 1.6,
+        },
+        EnemyRole::Burrower => Kinematics {
+            max_speed_mult: 1.15,
+            accel: 620.0,
+            decel: 900.0,
+            turn_rate_rad_s: 7.0,
+            arrive_slow_r: 46.0,
+            form_weight: 0.3,
+            mass: 1.6,
+            weave_amp: 0.05,
+            weave_freq: 1.4,
+        },
+        EnemyRole::Harvester => Kinematics {
+            max_speed_mult: 1.3,
+            accel: 620.0,
+            decel: 700.0,
+            turn_rate_rad_s: 7.0,
+            arrive_slow_r: 30.0,
+            form_weight: 0.3,
+            mass: 1.2,
+            weave_amp: 0.10,
+            weave_freq: 2.0,
+        },
+        EnemyRole::Conductor => Kinematics {
+            max_speed_mult: 1.1,
+            accel: 420.0,
+            decel: 640.0,
+            turn_rate_rad_s: 5.0,
+            arrive_slow_r: 62.0,
+            form_weight: 0.32,
+            mass: 1.3,
+            weave_amp: 0.06,
+            weave_freq: 1.1,
+        },
         EnemyRole::Charger => Kinematics {
             max_speed_mult: 1.18,
             accel: 520.0,
@@ -487,7 +564,7 @@ pub fn integrate_batch(
             pos: e.pos,
             vel: e.vel,
             heading: safe_dir(e.ai.heading, safe_dir(e.vel, Vec2::new(1.0, 0.0))),
-            speed: e.speed,
+            speed: e.speed * (1.0 + e.ai.hurry),
             radius: e.radius,
             t: e.t,
             seed: e.seed,
@@ -779,6 +856,13 @@ fn enemy_holds_body_anchor(enemy: &Enemy, now: f32) -> bool {
                 | EnemySubState::RangedWindup
                 | EnemySubState::SpitterWindup
                 | EnemySubState::EngineerWindup
+                | EnemySubState::SplitterWindup
+                | EnemySubState::BurrowDig
+                | EnemySubState::BurrowMark
+                | EnemySubState::HarvesterWindup
+                | EnemySubState::ConductorWindup
+                | EnemySubState::TetherWindup
+                | EnemySubState::TetherShot
         )
 }
 

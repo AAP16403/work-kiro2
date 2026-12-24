@@ -13,7 +13,7 @@ use plouto_rs::sim::config::{RuntimeConfig, MAP_CIRCLE, MAP_CROSS, MAP_DIAMOND, 
 use plouto_rs::sim::math::Vec2;
 use plouto_rs::sim::replay::{load_recording, replay_and_verify, Recorder};
 use plouto_rs::sim::rpg::{ActiveTempReward, PERM_REWARD_POOL, TEMP_REWARD_POOL};
-use plouto_rs::sim::skins::{DEFAULT_PALETTE, DEFAULT_SKIN_ID};
+use plouto_rs::sim::skins::DEFAULT_PALETTE;
 use plouto_rs::sim::state::{RunSetup, SimInput, SimState};
 use plouto_rs::sim::step::step;
 use plouto_rs::ui::hangar::{grid_step, page_step, HangarAction, HangarScreen, NavDir};
@@ -371,11 +371,14 @@ fn boss_reward_two_step_and_game_over_key_guard() {
     screen.open(&temps, &perms);
     assert_eq!(screen.step, BossRewardStep::TempBoon);
 
-    screen.update(0.2, 1280, 720, true);
+    screen.update(0.4, 1280, 720, true);
     let act1 = screen.on_key(Some(1), 0, false);
     assert!(matches!(act1, BossRewardAction::TempPicked { .. }));
     assert_eq!(screen.step, BossRewardStep::PermUpgrade);
 
+    // The second cards are deaf for a moment, so a double press takes only one.
+    assert_eq!(screen.on_key(Some(0), 0, false), BossRewardAction::None);
+    screen.update(0.4, 1280, 720, true);
     let act2 = screen.on_key(Some(0), 0, false);
     assert!(matches!(act2, BossRewardAction::PermPicked { .. }));
 
@@ -440,32 +443,31 @@ fn boss_reward_cards_show_active_duration_and_upgrade_stack_count() {
 }
 
 #[test]
-fn hangar_navigation_and_skin_selection_in_tempdir() {
+fn hangar_navigation_and_ship_selection_in_tempdir() {
     let dir = tempdir().expect("tempdir");
     let prog_path = dir.path().join("progress.json");
-    let mut data = ProgressData::default();
-    data.unlocked_skins.push("crimson".to_string());
+    let data = ProgressData::default();
     save_progress(&prog_path, &data);
 
     let mut hangar = HangarScreen::new();
     hangar.open(&prog_path);
-    assert_eq!(hangar.selected_id(), DEFAULT_SKIN_ID);
+    assert_eq!(hangar.progress.selected_ship, "vanguard");
 
     assert_eq!(grid_step(0, NavDir::Right, 12, 4), 1);
     assert_eq!(grid_step(0, NavDir::Down, 12, 4), 4);
     assert_eq!(page_step(0, -1, 4), 3);
 
-    // Unlocked skin equips and persists
+    // A free ship equips and persists
     assert_eq!(
-        hangar.choose("crimson", Some(&prog_path)),
-        HangarAction::SkinEquipped("crimson".to_string())
+        hangar.choose("interceptor", 0, Some(&prog_path)),
+        HangarAction::Equipped("interceptor".to_string(), "standard".to_string())
     );
-    // Locked skin refuses without mutating saved selection
+    // A locked ship refuses without mutating the saved selection
     assert_eq!(
-        hangar.choose("obsidian", Some(&prog_path)),
+        hangar.choose("tactician", 0, Some(&prog_path)),
         HangarAction::LockedRefused
     );
-    assert_eq!(hangar.selected_id(), "crimson");
+    assert_eq!(plouto_rs::save::progress::load_progress(&prog_path).selected_ship, "interceptor");
 }
 
 #[test]
@@ -587,7 +589,7 @@ fn all_21_powerups_catalog_and_emblems_consistent() {
 }
 
 #[test]
-fn all_11_enemies_and_8_bosses_render_in_all_headings() {
+fn all_12_enemies_and_8_bosses_render_in_all_headings() {
     use plouto_rs::render::models3d::{draw_boss_model, draw_enemy_model};
     use plouto_rs::render::sdf::SdfBatch;
     use plouto_rs::render::text::TextBatch;
@@ -609,6 +611,13 @@ fn all_11_enemies_and_8_bosses_render_in_all_headings() {
         "engineer",
         "swarm",
         "egg_sac",
+        "sentinel",
+        "splitter",
+        "shard",
+        "tether",
+        "burrower",
+        "harvester",
+        "conductor",
         "boss_thunder",
         "boss_laser",
         "boss_trapmaster",
@@ -618,7 +627,7 @@ fn all_11_enemies_and_8_bosses_render_in_all_headings() {
         "boss_womb_core",
         "boss_eclipse_archon",
     ];
-    assert_eq!(all_behaviors.len(), 19);
+    assert_eq!(all_behaviors.len(), 26);
 
     let headings = [
         Vec2::new(1.0, 0.0),

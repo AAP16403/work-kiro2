@@ -10,16 +10,23 @@ pub enum InputDevice {
 }
 
 /// One-line controls summary for menus.
-pub fn controls_hint(d: InputDevice) -> &'static str {
-    match d {
+pub fn controls_hint(d: InputDevice) -> String {
+    use crate::input::bindings::{label, move_label, Action};
+    String::from(match d {
         InputDevice::KeyboardMouse => {
-            "WASD Move  |  Click Shoot  |  Space Dash  |  Shift Boost  |  Q / RMB Ultra  |  Arrows + Enter Menu"
+            return format!(
+                "{} Move  |  Click Shoot  |  {} Dash  |  {} Boost  |  {} / RMB Ultra",
+                move_label(),
+                label(Action::Dash),
+                label(Action::Boost),
+                label(Action::Ultra),
+            )
         }
         InputDevice::Gamepad => {
             "L-Stick Move  |  R-Stick Aim  |  RT Fire  |  A Dash  |  LT Boost  |  Y Ultra  |  Start Pause"
         }
         InputDevice::Touch => "Left Stick Move  |  Right Stick Aim / Fire  |  Dash  |  Boost  |  Ultra  |  Pause",
-    }
+    })
 }
 
 /// Label for the confirm action.

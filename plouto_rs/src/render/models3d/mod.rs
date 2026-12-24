@@ -10,6 +10,7 @@ mod geom;
 mod icons;
 mod player;
 mod project;
+mod ships;
 
 use std::sync::Mutex;
 use std::f32::consts::FRAC_PI_2;
@@ -26,7 +27,8 @@ use self::player::{player_yaw, project_player_point, PodMesh};
 use self::project::*;
 
 pub use self::icons::{draw_3d_icon, draw_title_crest_3d};
-pub use self::player::draw_player_pod;
+pub use self::player::{draw_player_pod, draw_player_ship};
+pub use self::ships::{anchors as ship_anchors, player_look, Anchors, Hull, Look};
 pub(crate) use self::player::draw_pod_ghost;
 
 /// Presentation scale above the simulation radius for regular 3D enemy models.
@@ -57,6 +59,13 @@ pub fn enemy_model_reference_radius(behavior: &str) -> f32 {
         "spitter" => 32.0,
         "flyer" => 21.3,
         "engineer" => 22.0,
+        "sentinel" => 20.0,
+        "splitter" => 20.0,
+        "shard" => 12.0,
+        "tether" => 20.0,
+        "burrower" => 20.0,
+        "harvester" => 19.0,
+        "conductor" => 18.0,
         "swarm" => 15.3,
         "egg_sac" => 14.0,
         _ => 20.0,
@@ -131,8 +140,15 @@ static SNIPER_MESH: OnceLock<Mesh> = OnceLock::new();
 static TANK_MESH: OnceLock<Mesh> = OnceLock::new();
 static CHARGER_MESH: OnceLock<Mesh> = OnceLock::new();
 static SPITTER_MESH: OnceLock<Mesh> = OnceLock::new();
+static SPLITTER_MESH: OnceLock<Mesh> = OnceLock::new();
+static SHARD_MESH: OnceLock<Mesh> = OnceLock::new();
+static BURROWER_MESH: OnceLock<Mesh> = OnceLock::new();
+static HARVESTER_MESH: OnceLock<Mesh> = OnceLock::new();
+static CONDUCTOR_MESH: OnceLock<Mesh> = OnceLock::new();
+static TETHER_MESH: OnceLock<Mesh> = OnceLock::new();
 static FLYER_MESH: OnceLock<Mesh> = OnceLock::new();
 static ENGINEER_MESH: OnceLock<Mesh> = OnceLock::new();
+static SENTINEL_MESH: OnceLock<Mesh> = OnceLock::new();
 static SWARM_MESH: OnceLock<Mesh> = OnceLock::new();
 static EGG_SAC_MESH: OnceLock<Mesh> = OnceLock::new();
 static BOSS_BRUTE_MESH: OnceLock<Mesh> = OnceLock::new();
@@ -175,6 +191,27 @@ fn flyer_mesh() -> &'static Mesh {
 fn engineer_mesh() -> &'static Mesh {
     ENGINEER_MESH.get_or_init(enemies::engineer::build_mesh)
 }
+fn splitter_mesh() -> &'static Mesh {
+    SPLITTER_MESH.get_or_init(enemies::splitter::build_mesh)
+}
+fn shard_mesh() -> &'static Mesh {
+    SHARD_MESH.get_or_init(enemies::splitter::build_shard_mesh)
+}
+fn tether_mesh() -> &'static Mesh {
+    TETHER_MESH.get_or_init(enemies::tether::build_mesh)
+}
+fn burrower_mesh() -> &'static Mesh {
+    BURROWER_MESH.get_or_init(enemies::burrower::build_mesh)
+}
+fn harvester_mesh() -> &'static Mesh {
+    HARVESTER_MESH.get_or_init(enemies::harvester::build_mesh)
+}
+fn conductor_mesh() -> &'static Mesh {
+    CONDUCTOR_MESH.get_or_init(enemies::conductor::build_mesh)
+}
+fn sentinel_mesh() -> &'static Mesh {
+    SENTINEL_MESH.get_or_init(enemies::sentinel::build_mesh)
+}
 fn swarm_mesh() -> &'static Mesh {
     SWARM_MESH.get_or_init(enemies::swarm::build_mesh)
 }
@@ -208,6 +245,13 @@ fn animated_enemy_parts(a: &EnemyAnim<'_>) -> Mesh {
         "flyer" => enemies::flyer::animated_parts(a),
         "engineer" => enemies::engineer::animated_parts(a),
         "swarm" => enemies::swarm::animated_parts(a),
+        "sentinel" => enemies::sentinel::animated_parts(a),
+        "splitter" => enemies::splitter::animated_parts(a),
+        "shard" => enemies::splitter::shard_parts(a),
+        "tether" => enemies::tether::animated_parts(a),
+        "burrower" => enemies::burrower::animated_parts(a),
+        "harvester" => enemies::harvester::animated_parts(a),
+        "conductor" => enemies::conductor::animated_parts(a),
         "egg_sac" => enemies::egg_sac::animated_parts(a),
         _ => Mesh::default(),
     }
@@ -234,7 +278,8 @@ fn build_model_preview_extents() -> Vec<(&'static str, f32)> {
 
     for behavior in [
         "chaser", "bomber", "ranged", "sniper", "tank", "charger", "spitter", "flyer", "engineer",
-        "swarm", "egg_sac",
+        "swarm", "egg_sac", "sentinel", "splitter", "shard",
+        "tether", "burrower", "harvester", "conductor",
     ] {
         let Some(source) = enemy_mesh_for_preview(behavior) else {
             continue;
@@ -304,6 +349,13 @@ fn enemy_mesh_for_preview(behavior: &str) -> Option<&'static Mesh> {
         "engineer" => engineer_mesh(),
         "swarm" => swarm_mesh(),
         "egg_sac" => egg_sac_mesh(),
+        "sentinel" => sentinel_mesh(),
+        "splitter" => splitter_mesh(),
+        "shard" => shard_mesh(),
+        "tether" => tether_mesh(),
+        "burrower" => burrower_mesh(),
+        "harvester" => harvester_mesh(),
+        "conductor" => conductor_mesh(),
         _ => return None,
     })
 }
@@ -1171,6 +1223,13 @@ pub fn draw_enemy_model_posed(
         "engineer" => engineer_mesh(),
         "swarm" => swarm_mesh(),
         "egg_sac" => egg_sac_mesh(),
+        "sentinel" => sentinel_mesh(),
+        "splitter" => splitter_mesh(),
+        "shard" => shard_mesh(),
+        "tether" => tether_mesh(),
+        "burrower" => burrower_mesh(),
+        "harvester" => harvester_mesh(),
+        "conductor" => conductor_mesh(),
         _ => return false,
     };
     let signature = match behavior {
@@ -1185,6 +1244,12 @@ pub fn draw_enemy_model_posed(
         "bomber" => [255, 192, 48],
         "charger" => [255, 132, 42],
         "ranged" => [76, 206, 255],
+        "sentinel" => [60, 232, 255],
+        "splitter" | "shard" => [255, 120, 184],
+        "tether" => [160, 134, 255],
+        "burrower" => [232, 160, 92],
+        "harvester" => [206, 255, 90],
+        "conductor" => [255, 222, 140],
         _ => [90, 225, 255],
     };
     let mut colors = if behavior == "tank" {
@@ -1295,6 +1360,18 @@ pub fn draw_enemy_model_posed(
             [255, 184, 58],
             [255, 216, 132],
         ]
+    } else if behavior == "sentinel" {
+        // Deep sapphire escort with ivory plate and electric cyan projector
+        [
+            [34, 46, 108],
+            [176, 188, 222],
+            [9, 12, 30],
+            [255, 196, 84],
+            [40, 225, 255],
+            [224, 252, 255],
+            [120, 240, 255],
+            [255, 226, 160],
+        ]
     } else if behavior == "swarm" {
         // Plum-magenta dart fighter
         [
@@ -1306,6 +1383,66 @@ pub fn draw_enemy_model_posed(
             [255, 224, 182],
             [255, 98, 56],
             [255, 180, 142],
+        ]
+    } else if behavior == "splitter" || behavior == "shard" {
+        // Raspberry cells on a near-black clamp
+        [
+            [116, 34, 82],
+            [226, 122, 172],
+            [24, 8, 22],
+            [255, 190, 90],
+            [255, 108, 184],
+            [255, 224, 240],
+            [255, 146, 200],
+            [255, 210, 170],
+        ]
+    } else if behavior == "tether" {
+        // Indigo interceptor with white-gold edges
+        [
+            [52, 40, 122],
+            [156, 148, 232],
+            [12, 8, 30],
+            [255, 214, 120],
+            [152, 124, 255],
+            [232, 228, 255],
+            [184, 164, 255],
+            [255, 220, 150],
+        ]
+    } else if behavior == "burrower" {
+        // Rust and sandstone plate with a hot drill
+        [
+            [112, 68, 40],
+            [206, 162, 112],
+            [26, 14, 10],
+            [255, 190, 90],
+            [255, 150, 70],
+            [255, 236, 206],
+            [255, 176, 96],
+            [232, 196, 150],
+        ]
+    } else if behavior == "harvester" {
+        // Olive salvage frame with acid-lime claws
+        [
+            [66, 84, 34],
+            [168, 190, 104],
+            [14, 20, 8],
+            [214, 255, 92],
+            [190, 255, 80],
+            [240, 255, 208],
+            [120, 240, 255],
+            [220, 240, 160],
+        ]
+    } else if behavior == "conductor" {
+        // Black lacquer and ivory with gold light
+        [
+            [44, 36, 58],
+            [232, 222, 194],
+            [12, 9, 18],
+            [255, 206, 96],
+            [255, 224, 132],
+            [255, 250, 226],
+            [255, 238, 180],
+            [236, 208, 150],
         ]
     } else if behavior == "egg_sac" {
         // Bio-plum chitin
@@ -1418,7 +1555,11 @@ pub fn draw_enemy_model_posed(
         seed: e.seed,
         windup: pose_windup,
         reduce_motion,
-        tank_push: e.ai.push_t,
+        tank_push: if behavior == "sentinel" {
+            (e.bulwark.plant * 3.0).min(1.0)
+        } else {
+            e.ai.push_t
+        },
         move_speed: e.vel.length(),
         tank_attack,
         charger_dashing: e.ai.charger_dashing,
@@ -1428,7 +1569,17 @@ pub fn draw_enemy_model_posed(
         dodge_side,
         is_stunned,
         engineer_bolt_mode: e.ai.engineer_bolt_mode,
-        support_pulse: e.ai.support_pulse,
+        support_pulse: if behavior == "harvester" {
+            e.haul.cargo.len() as f32 / crate::sim::harvester::HOLD as f32
+        } else if behavior == "sentinel" {
+            if crate::sim::bulwark::is_up(e) {
+                e.bulwark.hp as f32 / e.bulwark.max.max(1) as f32
+            } else {
+                0.0
+            }
+        } else {
+            e.ai.support_pulse
+        },
         spitter_wide: e.ai.volley_mode != 0,
         tank_burst_active: e.ai.burst_shots_left > 0,
         swarm_surging,
@@ -1446,6 +1597,13 @@ pub fn draw_enemy_model_posed(
             | "sniper"
             | "charger"
             | "spitter"
+            | "sentinel"
+            | "splitter"
+            | "shard"
+            | "tether"
+            | "burrower"
+            | "harvester"
+            | "conductor"
     ) {
         draw_meshes_combined(
             &[mesh, &articulated],
@@ -1500,6 +1658,62 @@ pub fn draw_enemy_model_posed(
         "flyer" => [94, 214, 255],
         _ => signature,
     };
+    if behavior == "sentinel" {
+        let at = |x: f32, y: f32| {
+            project_player_point(V3::new(x, y, 0.0), center, scale, pitch, roll, yaw)
+        };
+        for side in [-1.0_f32, 1.0] {
+            jet(
+                alpha,
+                mesh_start,
+                at(-20.0, side * 7.5),
+                at(-20.0 - 8.0 * pulse, side * 7.5),
+                1.9 * scale,
+                linear_rgba_f(exhaust_color, opacity * 0.85, 1.1),
+                time,
+                0.5 + side * 0.2,
+            );
+        }
+    }
+    // Rear drive light (model x of the nozzles) and a lit core for the newer craft.
+    let drive = match behavior {
+        "shard" => Some((-9.0, 0.0)),
+        "tether" => Some((-15.0, 0.0)),
+        "burrower" => Some((-17.0, 0.0)),
+        "harvester" => Some((-21.0, 8.5)),
+        "conductor" => Some((-11.0, 0.0)),
+        _ => None,
+    };
+    if let Some((x, gap)) = drive {
+        let at = |x: f32, y: f32| {
+            project_player_point(V3::new(x, y, 0.0), center, scale, pitch, roll, yaw)
+        };
+        for side in [-1.0_f32, 1.0] {
+            jet(
+                alpha,
+                mesh_start,
+                at(x, side * gap),
+                at(x - 8.0 * pulse, side * gap),
+                1.7 * scale,
+                linear_rgba_f(signature, opacity * 0.85, 1.1),
+                time,
+                0.4 + side * 0.2,
+            );
+            if gap == 0.0 {
+                break;
+            }
+        }
+    }
+    let core = match behavior {
+        "splitter" => Some(6.0),
+        "shard" => Some(2.0),
+        "conductor" => Some(13.5),
+        _ => None,
+    };
+    if let Some(z) = core {
+        let at = project_player_point(V3::new(0.0, 0.0, z), center, scale, pitch, roll, yaw);
+        add.star_flash(at, 6.0 * scale * pulse, 0.3, 0.8, 0.0, linear_rgba_f(signature, opacity * 0.7, 1.2));
+    }
     if matches!(behavior, "chaser" | "bomber" | "charger" | "flyer") {
         let rear_x = match behavior {
             "flyer" => -14.5,

@@ -1,4 +1,5 @@
 use crate::sim::config::MAP_CROSS;
+use crate::sim::director::ROLE_SLOTS;
 use crate::sim::enemy::{Enemy, EnemyRole, EnemySubState};
 use crate::sim::math::{arena_edge_normal, clamp_entity_to_map, perp, Vec2};
 use crate::sim::perception::Perception;
@@ -177,7 +178,7 @@ impl SquadContext {
     }
 }
 
-fn permutation_score(perm: SquadPermutation, counts: &[usize; 12]) -> f32 {
+fn permutation_score(perm: SquadPermutation, counts: &[usize; ROLE_SLOTS]) -> f32 {
     let chaser = counts[EnemyRole::Chaser.index()];
     let charger = counts[EnemyRole::Charger.index()];
     let ranged = counts[EnemyRole::Ranged.index()];
@@ -291,7 +292,7 @@ pub fn evaluate_squad_tactics(
     tactic_state.flush_trigger_timer = (tactic_state.flush_trigger_timer - dt).max(0.0);
     tactic_state.active_charge_timer = (tactic_state.active_charge_timer - dt).max(0.0);
 
-    let mut counts = [0usize; 12];
+    let mut counts = [0usize; ROLE_SLOTS];
     let mut pressure_from_squad = Vec2::ZERO;
     let mut pressure_weight = 0.0_f32;
     let mut shooter_winding = false;

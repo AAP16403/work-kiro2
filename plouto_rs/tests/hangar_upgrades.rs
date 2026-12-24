@@ -28,17 +28,17 @@ fn purchase_persists_and_cannot_go_negative() {
     save_progress(&path, &progress);
 
     let mut screen = screen_with(progress);
-    // Cursor 0 is Hull Plating, costing 40 at level 0.
+    // Cursor 0 is Hull Plating, costing 50 at level 0.
     let act = screen.on_nav(None, true, false, false, W, H, Some(&path));
-    assert_eq!(act, HangarAction::SkinEquipped("hull".to_string()));
-    assert_eq!(screen.progress.stardust, 60);
+    assert_eq!(act, HangarAction::Bought("hull".to_string()));
+    assert_eq!(screen.progress.stardust, 50);
     assert_eq!(screen.progress.meta.level(0), 1);
 
     let saved = load_progress(&path);
-    assert_eq!(saved.stardust, 60, "balance must be written to disk");
+    assert_eq!(saved.stardust, 50, "balance must be written to disk");
     assert_eq!(saved.meta.level(0), 1, "level must be written to disk");
 
-    // Thrusters cost 60 and the balance is 60, so the second buy works once and then fails.
+    // Thrusters cost 50 and the balance is 50, so the second buy works once and then fails.
     screen.cursor = 2;
     screen.on_nav(None, true, false, false, W, H, Some(&path));
     assert_eq!(screen.progress.stardust, 0);
@@ -54,7 +54,7 @@ fn failed_purchase_leaves_balance_and_levels_alone() {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("progress.json");
     let progress = ProgressData {
-        stardust: 39,
+        stardust: 49,
         ..ProgressData::default()
     };
     save_progress(&path, &progress);
@@ -62,9 +62,9 @@ fn failed_purchase_leaves_balance_and_levels_alone() {
     let mut screen = screen_with(progress);
     let act = screen.on_nav(None, true, false, false, W, H, Some(&path));
     assert_eq!(act, HangarAction::LockedRefused);
-    assert_eq!(screen.progress.stardust, 39);
+    assert_eq!(screen.progress.stardust, 49);
     assert_eq!(screen.progress.meta, MetaUpgrades::default());
-    assert_eq!(load_progress(&path).stardust, 39);
+    assert_eq!(load_progress(&path).stardust, 49);
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn maxed_upgrade_cannot_be_bought() {
     let path = dir.path().join("progress.json");
     let progress = ProgressData {
         stardust: 10_000,
-        meta: MetaUpgrades([5, 0, 0, 0, 0, 0, 0, 0]),
+        meta: MetaUpgrades([5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
         ..ProgressData::default()
     };
     save_progress(&path, &progress);
@@ -93,7 +93,7 @@ fn purchase_reloads_file_so_outside_changes_are_kept() {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("progress.json");
     let opened = ProgressData {
-        stardust: 40,
+        stardust: 50,
         ..ProgressData::default()
     };
     save_progress(&path, &opened);
@@ -107,8 +107,8 @@ fn purchase_reloads_file_so_outside_changes_are_kept() {
     save_progress(&path, &on_disk);
 
     screen.on_nav(None, true, false, false, W, H, Some(&path));
-    assert_eq!(load_progress(&path).stardust, 460);
-    assert_eq!(screen.progress.stardust, 460);
+    assert_eq!(load_progress(&path).stardust, 450);
+    assert_eq!(screen.progress.stardust, 450);
 }
 
 #[test]
@@ -127,7 +127,8 @@ fn grid_navigation_reaches_all_upgrades() {
                 }
             }
         }
-        assert_eq!(seen.len(), META_COUNT, "all upgrades reachable at {w}x{h}");
+        // Every upgrade and the Respec button.
+        assert_eq!(seen.len(), META_COUNT + 1, "all upgrades reachable at {w}x{h}");
     }
 }
 
@@ -138,7 +139,7 @@ fn tab_cycle_includes_upgrades() {
     screen.on_nav(None, false, true, false, W, H, None);
     assert_eq!(screen.tab, HangarTab::Upgrades);
     screen.on_nav(None, false, true, false, W, H, None);
-    assert_eq!(screen.tab, HangarTab::Skins);
+    assert_eq!(screen.tab, HangarTab::Achievements);
 }
 
 #[test]

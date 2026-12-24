@@ -2777,7 +2777,8 @@ fn update_boss_brute(
                 brute_start_leaps(enemy, ctx, perception.player_pos);
                 return;
             }
-            let dmg = brute_damage(difficulty, ctx.wave, 11.0);
+            // A combo sends out many rings, so each one costs less than the fist that raised it.
+            let dmg = (brute_damage(difficulty, ctx.wave, 11.0) * 3 / 4).max(1);
             let ring = ShockRing::new(enemy.id, &enemy.behavior, enemy.pos, 420.0, dmg);
             let last = enemy.ai.burst_left == 1;
             push_shock_ring(ctx.shock_rings, ring.clone());
@@ -3309,7 +3310,7 @@ fn spawn_nexus_phalanx_arc(
         _ => 0.13,
     };
     let speed = 435.0 + (phase as f32) * 28.0 + (ctx.wave as f32) * 1.4;
-    let dmg = boss_damage(difficulty, ctx.wave, 9.5, 0.16, 22);
+    let dmg = boss_damage(difficulty, ctx.wave, 11.4, 0.16, 26);
     let to_p = safe_dir(perception.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
     let base_ang = to_p.y.atan2(to_p.x);
     let arc_r = enemy.radius + 46.0;
@@ -3370,7 +3371,7 @@ fn burst_arteries(
 ) {
     let lead = perception.player_pos + perception.smoothed_vel * warn;
     let aim = safe_dir(lead - enemy.pos, Vec2::new(1.0, 0.0));
-    let dmg = boss_damage(difficulty, ctx.wave, 9.0, 0.2, 22);
+    let dmg = boss_damage(difficulty, ctx.wave, 10.8, 0.2, 26);
     let step = 360.0 / ARTERY_SPOKES as f32;
     let echo = phase_value(ARTERY_ECHO, enemy.ai.phase);
     for set in 0..if echo > 0.0 { 2 } else { 1 } {
@@ -3415,7 +3416,7 @@ fn push_nexus_meteor(
 }
 
 fn contract_systole(enemy: &Enemy, ctx: &mut BehaviorContext<'_>, difficulty: &str, warn: f32) {
-    let dmg = boss_damage(difficulty, ctx.wave, 11.0, 0.2, 24);
+    let dmg = boss_damage(difficulty, ctx.wave, 13.2, 0.2, 28);
     for ring in SYSTOLE_RINGS {
         let count = (TAU * ring / SYSTOLE_SPACING).ceil() as i32;
         for i in 0..count {
@@ -3505,7 +3506,7 @@ fn update_boss_womb_core(
             } else {
                 98.0
             };
-            let pulse_dmg = boss_damage(difficulty, ctx.wave, 12.0, 0.2, 26);
+            let pulse_dmg = boss_damage(difficulty, ctx.wave, 14.4, 0.2, 30);
             let pred = boss_predict_target(enemy, 230.0, 0.45, 0.15, perception, skill, ctx);
             let pulse_pos = match persona {
                 BossPersona::Aggressive => perception.player_pos,
@@ -3593,7 +3594,7 @@ fn update_boss_womb_core(
                 let aim = safe_dir(enemy.ai.charge_dir, dir_to);
                 let lat = perp(aim);
                 let base_target = enemy.ai.move_target;
-                let dmg = boss_damage(difficulty, ctx.wave, 11.5, 0.18, 25);
+                let dmg = boss_damage(difficulty, ctx.wave, 13.8, 0.18, 29);
                 for i in 0..count {
                     let centered = i as f32 - (count - 1) as f32 * 0.5;
                     let stake_pt = clamp_entity_to_map(
@@ -3630,7 +3631,7 @@ fn update_boss_womb_core(
         EnemySubState::WombPulseTelegraph => {
             if enemy.ai.sub_timer <= 0.0 {
                 let proj_speed = 216.0 + (ctx.wave as f32) * 1.8;
-                let dmg = boss_damage(difficulty, ctx.wave, 6.5, 0.15, 19);
+                let dmg = boss_damage(difficulty, ctx.wave, 7.8, 0.15, 23);
                 let aim = safe_dir(enemy.ai.charge_dir, dir_to);
                 let ring_start_deg = enemy
                     .ai
@@ -3671,7 +3672,7 @@ fn update_boss_womb_core(
             if enemy.ai.sub_timer <= 0.0 {
                 if phase >= 2 {
                     // Phase III chains a heartbeat ring behind the spokes.
-                    let dmg = boss_damage(difficulty, ctx.wave, 8.0, 0.2, 22);
+                    let dmg = boss_damage(difficulty, ctx.wave, 9.6, 0.2, 26);
                     let ring = ShockRing::new(enemy.id, &enemy.behavior, enemy.pos, 560.0, dmg)
                         .with_color([255, 90, 140]);
                     push_shock_ring(ctx.shock_rings, ring);
@@ -3685,7 +3686,7 @@ fn update_boss_womb_core(
                 let punish = rage_cooldown(enemy, phase_value(PACE_PUNISH, phase));
                 if phase >= 1 {
                     let warn = phase_value(DIASTOLE_WARN, phase);
-                    let dmg = boss_damage(difficulty, ctx.wave, 11.0, 0.2, 24);
+                    let dmg = boss_damage(difficulty, ctx.wave, 13.2, 0.2, 28);
                     push_nexus_meteor(enemy, ctx, enemy.pos, DIASTOLE_RADIUS, dmg, warn);
                     enemy.ai.sub_state = EnemySubState::NexusDiastole;
                     enemy.ai.sub_timer = warn;

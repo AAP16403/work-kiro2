@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
-use crate::render::models3d::{draw_player_pod, draw_pod_ghost};
+use crate::render::models3d::{
+    draw_player_ship, draw_pod_ghost, ship_anchors, Look,
+};
 use crate::render::sdf::{linear_rgba, linear_rgba_f, mix_rgb, SdfBatch, SdfInstance};
 use crate::render::vfx::CometStyle;
 use crate::sim::config::SHIELD_MAX;
@@ -27,12 +29,13 @@ const WORRY_HP_FRAC: f32 = 0.30;
 const GHOST_N: usize = 5;
 const GHOST_STEP_S: f32 = 0.035;
 const GHOST_LIFE_S: f32 = 0.30;
-const SHIELD_RADIUS: f32 = 27.0 * PLAYER_ART_SCALE;
 const SHIELD_CYAN: [u8; 3] = [90, 205, 255];
 const HULL_HIT_RED: [u8; 3] = [255, 100, 72];
 const HIT_RIPPLE_S: f32 = 0.38;
 const SHIELD_BREAK_S: f32 = 0.45;
 const GHOST_ALPHA: f32 = 0.42;
+/// Screen pixels of kickback per point of weapon recoil, before the hull's own factor.
+const KICK_PX: f32 = 0.55;
 
 #[derive(Debug, Clone, Default)]
 struct Spring2D {
@@ -73,6 +76,9 @@ struct GhostSnapshot {
 }
 
 pub struct PlayerVisualState {
+    /// Which ship to draw, and the weapon recoil that kicks it; set by the world renderer.
+    pub look: Look,
+    pub recoil: f32,
     bank: Spring2D,
     gaze: Spring2D,
     stagger: Spring2D,
@@ -103,6 +109,8 @@ impl Default for PlayerVisualState {
 impl PlayerVisualState {
     pub fn new() -> Self {
         Self {
+            look: Look::default(),
+            recoil: 0.0,
             bank: Spring2D::default(),
             gaze: Spring2D::default(),
             stagger: Spring2D::default(),
@@ -167,6 +175,7 @@ impl PlayerVisualState {
         opacity: f32,
         reduce_motion: bool,
     ) {
+        let radius = ship_anchors(self.look.hull).shield * PLAYER_ART_SCALE;
         let time = if reduce_motion { 0.0 } else { time };
         let ripple = if reduce_motion { 0.0 } else { self.hit };
         let facing = crate::sim::math::to_iso_vec(aim);
@@ -176,7 +185,7 @@ impl PlayerVisualState {
             let charge = (shield as f32 / SHIELD_MAX as f32).clamp(0.0, 1.0);
             add.bubble(
                 at,
-                SHIELD_RADIUS,
+                radius,
                 charge,
                 ripple,
                 angle,
@@ -185,7 +194,7 @@ impl PlayerVisualState {
             );
             if ripple > 0.0 && !self.hit_on_hull {
                 add.star_flash(
-                    [at[0] + angle.cos() * SHIELD_RADIUS, at[1] + angle.sin() * SHIELD_RADIUS],
+                    [at[0] + angle.cos() * radius, at[1] + angle.sin() * radius],
                     30.0,
                     1.0 - ripple,
                     angle,
@@ -196,7 +205,7 @@ impl PlayerVisualState {
         } else if self.hit_on_hull && self.hit > 0.0 {
             add.bubble(
                 at,
-                SHIELD_RADIUS * 0.85,
+                radius * 0.85,
                 0.0,
                 ripple,
                 angle,
@@ -219,7 +228,7 @@ impl PlayerVisualState {
             let gone = 1.0 - self.shatter;
             add.bubble(
                 at,
-                SHIELD_RADIUS * (1.0 + 0.45 * gone),
+                radius * (1.0 + 0.45 * gone),
                 1.0,
                 if reduce_motion { 0.0 } else { self.shatter },
                 angle + std::f32::consts::PI,
@@ -229,7 +238,7 @@ impl PlayerVisualState {
             if !reduce_motion {
                 for k in 0..10 {
                     let a = k as f32 * TAU / 10.0 + 0.3;
-                    let reach = SHIELD_RADIUS * (1.0 + gone * (0.7 + 0.3 * (k % 3) as f32));
+                    let reach = radius * (1.0 + gone * (0.7 + 0.3 * (k % 3) as f32));
                     let head = [at[0] + a.cos() * reach, at[1] + a.sin() * reach];
                     let tail = [head[0] - a.cos() * 14.0, head[1] - a.sin() * 14.0];
                     alpha.comet(
@@ -344,7 +353,8 @@ impl PlayerVisualState {
         };
 
         // Ground drop shadow
-        let body_a = BODY_A * PLAYER_ART_SCALE;
+        let hull = ship_anchors(self.look.hull);
+        let body_a = BODY_A * PLAYER_ART_SCALE * hull.shadow;
         alpha_batch.ellipse(
             sx,
             sy - 17.5,
@@ -372,7 +382,7 @@ impl PlayerVisualState {
         let bank_off = if reduce_motion {
             Vec2::ZERO
         } else {
-            self.bank.step(bank_target, BANK_STIFF, dt)
+            self.bank.step(bank_target, BANK_STIFF, dt) * hull.bank
         };
 
         let gaze_target = if reduce_motion {
@@ -455,6 +465,7 @@ impl PlayerVisualState {
         for g in &self.ghosts {
             let frac = (1.0 - (real_t - g.born) / GHOST_LIFE_S).clamp(0.0, 1.0);
             draw_pod_ghost(
+                self.look.hull,
                 alpha_batch,
                 [g.sx, g.sy],
                 Vec2::new(g.yaw.cos(), g.yaw.sin()),
@@ -469,7 +480,7 @@ impl PlayerVisualState {
         let bob = if reduce_motion {
             0.0
         } else {
-            (motion_t * 3.8).sin() * BOB_AMP
+            (motion_t * 3.8).sin() * BOB_AMP * hull.bob
         };
         let breath = if reduce_motion {
             0.0
@@ -477,8 +488,13 @@ impl PlayerVisualState {
             (motion_t * BREATH_RATE).sin() * BREATH_AMP
         };
 
-        let px = sx + bank_off.x + stagger_off.x;
-        let py = sy + bob + bank_off.y + stagger_off.y;
+        let kick = if reduce_motion {
+            Vec2::ZERO
+        } else {
+            crate::sim::math::to_iso_vec(aim) * -(self.recoil.min(8.0) * KICK_PX * hull.recoil)
+        };
+        let px = sx + bank_off.x + stagger_off.x + kick.x;
+        let py = sy + bob + bank_off.y + stagger_off.y + kick.y;
 
         // Render the pod artwork as a real faceted 3D mesh. Its heading follows aim through
         // a damped angular spring, while banking and pitch respond to movement and boost.
@@ -490,7 +506,7 @@ impl PlayerVisualState {
             0.0
         } else {
             // Lean with sideways drift and into a turn still being caught up.
-            (-lateral_speed / move_vel.length().max(1.0) * 0.24 - turn * 0.55).clamp(-0.34, 0.34)
+            ((-lateral_speed / move_vel.length().max(1.0) * 0.24 - turn * 0.55) * hull.bank).clamp(-0.4, 0.4)
         };
         // Keep the face aligned to the model's +X front. Only movement adds pitch,
         // so aim direction controls when the real 3D face turns out of view.
@@ -514,7 +530,8 @@ impl PlayerVisualState {
         let blink_phase = motion_t.rem_euclid(BLINK_PERIOD);
         let model_scale = PLAYER_ART_SCALE * if is_dashing { 1.0 } else { 1.0 + breath };
         let first_face = alpha_batch.instances.len();
-        draw_player_pod(
+        draw_player_ship(
+            self.look,
             alpha_batch,
             add_batch,
             [px, py],
@@ -539,7 +556,15 @@ impl PlayerVisualState {
             stretch(&mut alpha_batch.instances[first_face..], [px, py], along, 1.24, 0.84);
         }
         if hp_frac < WORRY_HP_FRAC {
-            draw_damage(alpha_batch, add_batch, px, py, motion_t, reduce_motion);
+            // Burn where this hull's damage point sits at the current heading.
+            let [dx, dy, dz] = hull.damage;
+            let (s, c) = self.model_yaw.sin_cos();
+            let (wx, wy) = (dx * c - dy * s, dx * s + dy * c);
+            let at = [
+                px + (wx - wy) * crate::sim::config::ISO_SCALE_X * PLAYER_ART_SCALE,
+                py + ((wx + wy) * crate::sim::config::ISO_SCALE_Y + dz * 0.82) * PLAYER_ART_SCALE,
+            ];
+            draw_damage(alpha_batch, add_batch, at[0] + 13.0, at[1] - 9.0, motion_t, reduce_motion);
         }
         self.draw_shield(
             alpha_batch,
@@ -836,8 +861,9 @@ fn draw_legacy_ship(
     }
 }
 
-/// Live animated pod-robot preview rendered directly inside Hangar skin cards & menus.
-pub fn draw_character_preview(
+/// Live animated ship preview used by the hangar cards and menus.
+pub fn draw_ship_preview(
+    look: Look,
     alpha_batch: &mut SdfBatch,
     add_batch: &mut SdfBatch,
     cx: f32,
@@ -848,7 +874,9 @@ pub fn draw_character_preview(
     locked: bool,
     pal: &Palette,
 ) {
-    let bob = (t * 2.8).sin() * 2.2 * scale;
+    let hull = ship_anchors(look.hull);
+    let scale = scale * hull.preview;
+    let bob = (t * 2.8).sin() * 2.2 * hull.bob * scale;
     let py = cy + bob;
     let tint = |c: [u8; 3]| -> [u8; 3] {
         if locked {
@@ -869,7 +897,8 @@ pub fn draw_character_preview(
 
     // A turning pad under the ship, with a shaft of light on the chosen one.
     let floor = [cx, cy - 17.5 * scale];
-    add_batch.sigil(
+    // Painted on the floor, under the hull rather than added over it.
+    alpha_batch.sigil(
         floor,
         27.0 * scale,
         if selected { 1.0 } else { 0.0 },
@@ -899,9 +928,11 @@ pub fn draw_character_preview(
         preview_palette.cheek = tint(pal.cheek);
     }
     let spin = if locked { 0.0 } else { (t * 0.42).sin() * 0.14 };
-    let heading = -std::f32::consts::FRAC_PI_4 + spin;
+    // Nose down and to the right, so the face and the outline both read.
+    let heading = -std::f32::consts::PI * 0.56 + spin;
     let blink = !locked && (t + cx * 0.01).rem_euclid(BLINK_PERIOD) > BLINK_PERIOD - BLINK_CLOSED_S;
-    draw_player_pod(
+    draw_player_ship(
+        look,
         alpha_batch,
         add_batch,
         [cx, py],
@@ -920,6 +951,22 @@ pub fn draw_character_preview(
         locked,
         &preview_palette,
     );
+}
+
+/// The vanguard preview, for callers with no ship to show.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_character_preview(
+    alpha_batch: &mut SdfBatch,
+    add_batch: &mut SdfBatch,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    t: f32,
+    selected: bool,
+    locked: bool,
+    pal: &Palette,
+) {
+    draw_ship_preview(Look::default(), alpha_batch, add_batch, cx, cy, scale, t, selected, locked, pal);
 }
 
 #[cfg(test)]

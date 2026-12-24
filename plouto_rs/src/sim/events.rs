@@ -136,6 +136,17 @@ pub fn begin_wave_event(
         return None;
     }
     let choice = rng.index(3);
+    build_wave_event(choice, wave, room_radius, map_type, rng)
+}
+
+/// Builds event `choice`: 0 meteors, 1 solar flare, anything else a nebula.
+pub fn build_wave_event(
+    choice: usize,
+    wave: i32,
+    room_radius: f32,
+    map_type: &str,
+    rng: &mut SimRng,
+) -> Option<ArenaEvent> {
     match choice {
         0 => {
             let mut zones = Vec::with_capacity(EVENT_METEOR_IMPACTS);

@@ -1,6 +1,8 @@
 use crate::sim::enemy::{AttackDenialReason, AttackPhase, Enemy, EnemyRole, EnemySubState};
 
 const MAX_ATTACK_WAIT_SECONDS: f32 = 1.6;
+/// One slot for each `EnemyRole`.
+pub const ROLE_SLOTS: usize = 19;
 const FORCED_ATTACK_STAGGER_SECONDS: f32 = 0.35;
 const REGULAR_SAME_ROLE_STAGGER: f32 = 0.20;
 const BOSS_SAME_ROLE_STAGGER: f32 = 0.28;
@@ -24,29 +26,45 @@ pub enum AttackCategory {
 
 pub fn attack_category_for_role(role: EnemyRole) -> AttackCategory {
     match role {
-        EnemyRole::Chaser | EnemyRole::Charger | EnemyRole::Flyer | EnemyRole::Swarm => {
+        EnemyRole::Chaser
+        | EnemyRole::Charger
+        | EnemyRole::Flyer
+        | EnemyRole::Swarm
+        | EnemyRole::Sentinel
+        | EnemyRole::Splitter
+        | EnemyRole::Shard => {
             AttackCategory::Melee
         }
-        EnemyRole::Ranged | EnemyRole::Sniper | EnemyRole::Spitter | EnemyRole::Tank => {
+        EnemyRole::Ranged
+        | EnemyRole::Sniper
+        | EnemyRole::Spitter
+        | EnemyRole::Tank
+        | EnemyRole::Tether
+        | EnemyRole::Harvester
+        | EnemyRole::Conductor => {
             AttackCategory::Ranged
         }
-        EnemyRole::Bomber | EnemyRole::Engineer | EnemyRole::EggSac | EnemyRole::Boss => {
+        EnemyRole::Bomber
+        | EnemyRole::Engineer
+        | EnemyRole::EggSac
+        | EnemyRole::Boss
+        | EnemyRole::Burrower => {
             AttackCategory::Special
         }
     }
 }
 
-/// Persisted attack director timing state (zero `HashMap`, fixed `[f32; 12]` by `EnemyRole::index`).
+/// Persisted attack director timing state (zero `HashMap`, one slot per `EnemyRole::index` by `EnemyRole::index`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AttackDirectorState {
-    pub last_start_by_role: [f32; 12],
+    pub last_start_by_role: [f32; ROLE_SLOTS],
     pub last_forced_start: f32,
 }
 
 impl Default for AttackDirectorState {
     fn default() -> Self {
         Self {
-            last_start_by_role: [-1_000.0; 12],
+            last_start_by_role: [-1_000.0; ROLE_SLOTS],
             last_forced_start: -1_000.0,
         }
     }
@@ -265,6 +283,21 @@ pub fn active_attack_weight(enemy: &Enemy) -> u8 {
         EnemyRole::Ranged => enemy.ai.sub_state == EnemySubState::RangedWindup,
         EnemyRole::Spitter => enemy.ai.sub_state == EnemySubState::SpitterWindup,
         EnemyRole::Engineer => enemy.ai.sub_state == EnemySubState::EngineerWindup,
+        EnemyRole::Sentinel => matches!(
+            enemy.ai.sub_state,
+            EnemySubState::SentinelBashWindup | EnemySubState::SentinelBashing
+        ),
+        EnemyRole::Splitter => matches!(
+            enemy.ai.sub_state,
+            EnemySubState::SplitterWindup | EnemySubState::SplitterSlam
+        ),
+        EnemyRole::Tether => matches!(
+            enemy.ai.sub_state,
+            EnemySubState::TetherWindup | EnemySubState::TetherSweep | EnemySubState::TetherShot
+        ),
+        EnemyRole::Burrower => enemy.ai.sub_state != EnemySubState::None,
+        EnemyRole::Harvester => enemy.ai.sub_state == EnemySubState::HarvesterWindup,
+        EnemyRole::Conductor => enemy.ai.sub_state == EnemySubState::ConductorWindup,
         _ => false,
     };
     if !committed {

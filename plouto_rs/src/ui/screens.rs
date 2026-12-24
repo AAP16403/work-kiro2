@@ -1,5 +1,5 @@
 
-use crate::input::glyphs::InputDevice;
+use crate::input::glyphs::{back_label, confirm_label, InputDevice};
 use crate::input::touch::{
     TouchHandedness, TouchStickMode, TOUCH_DEADZONE_MAX, TOUCH_DEADZONE_MIN, TOUCH_DEADZONE_STEP,
     TOUCH_OPACITY_MAX, TOUCH_OPACITY_MIN, TOUCH_OPACITY_STEP, TOUCH_SCALE_MAX, TOUCH_SCALE_MIN,
@@ -21,7 +21,7 @@ use crate::sim::config::{
 };
 use crate::sim::daily::{daily_seed, DailyResult, DAILY_DIFFICULTY, DAILY_MAP_TYPE};
 use crate::sim::mutations::{
-    level_effect, max_stacks, mutation_def, Rarity, CORES, EVOLUTIONS, MUTATIONS,
+    mutation_def, Rarity,
 };
 use crate::sim::mutators::{
     combined_score_multiplier, format_score_mult, mutator_by_id, mutator_names, toggle_selection,
@@ -31,17 +31,26 @@ use crate::sim::power::{
     StatSheet, AEGIS_SECONDS, BOSS_HIT_CAP, CORE_MAX_RANK, DATACORE_LEVEL_FRAC, LEVEL_DAMAGE,
     LEVEL_HULL, MASTERY_DAMAGE, SURGE_DAMAGE, SURGE_FIRE, SURGE_SECONDS, SURGE_SPEED,
 };
-use crate::sim::skins::{get_skin, SkinDef, SKINS};
+use crate::save::progress::{loadout, MasteryGain, ProgressData};
+use crate::sim::ships::{level_for_xp, ship, ShipDef, SHIPS};
+use crate::save::progress::mastery_xp;
+use crate::ui::hangar::{draw_bar, level_fraction};
+use crate::sim::skins::{palette_for, Palette};
 use crate::sim::state::SimState;
 pub use crate::ui::boss_reward::{
     BossRewardAction, BossRewardScreen, BossRewardStep, RewardCardEntry,
 };
 use crate::ui::hud::format_score_commas;
+use crate::sim::items::{Tag, TAGS};
+use crate::ui::build_list::{self, BuildRow, ListView};
 use crate::ui::theme::{
     draw_button, draw_chip, draw_panel, draw_slider, is_compact_phone, pt_px, ui_density,
     ui_logical_dimensions, ui_safe_rect, ui_scale, ui_scale_cap, ui_scale_height_cap, ButtonStyle,
     UiRect, ACCENT, BACKGROUND, GOLD, MUTED, PANEL, SUCCESS, TEXT,
 };
+
+#[path = "settings_screen.rs"]
+mod settings_screen;
 
 // ---------------------------------------------------------------------------
 // Screen Fade Transition
@@ -57,6 +66,10 @@ pub enum AppScreen {
     Paused,
     BossReward,
     GameOver,
+    Victory,
+    /// The stop between sectors, or an event inside one.
+    SectorChoice,
+    Shop,
 }
 
 #[derive(Debug, Clone)]
@@ -155,13 +168,17 @@ pub enum MenuAction {
     OpenGuide,
     Quit,
     MutatorsChanged(Vec<String>),
+    Continue,
 }
 
 pub struct MenuScreen {
     pub input_device: InputDevice,
     buttons: Vec<ButtonStyle>,
     spotlight_entries: Vec<GuideEntry>,
-    skin: &'static SkinDef,
+    ship: &'static ShipDef,
+    look: crate::render::models3d::Look,
+    variant: usize,
+    palette: Palette,
     arena: &'static str,
     auto_fire: bool,
     focus_idx: usize,
@@ -174,6 +191,10 @@ pub struct MenuScreen {
     intro_t: f32,
     /// Lifetime Stardust shown in the top-right corner; set by the caller before drawing.
     stardust: i32,
+    /// Summary of the saved run; while set, Continue is the first button.
+    continue_line: Option<String>,
+    /// Won-run record, empty before the first win.
+    record: String,
 }
 
 impl Default for MenuScreen {
@@ -186,7 +207,10 @@ impl MenuScreen {
     pub fn new() -> Self {
         Self {
             input_device: InputDevice::default(),
-            skin: &SKINS[0],
+            ship: &SHIPS[0],
+            look: Default::default(),
+            variant: 0,
+            palette: palette_for("classic"),
             arena: "Circle",
             auto_fire: true,
             spotlight_entries: GuideScreen::enemy_entries(false)
@@ -210,7 +234,36 @@ impl MenuScreen {
             t: 0.0,
             intro_t: 0.0,
             stardust: 0,
+            continue_line: None,
+            record: String::new(),
         }
+    }
+
+    pub fn set_record(&mut self, line: Option<String>) {
+        self.record = line.unwrap_or_default();
+    }
+
+    /// Shows the Continue button above Play (with focus), or removes it.
+    pub fn set_continue(&mut self, line: Option<String>) {
+        if self.continue_line.is_some() != line.is_some() {
+            if line.is_some() {
+                let style = ButtonStyle::new("Continue", [55, 130, 195], [95, 185, 255]);
+                self.buttons.insert(0, style);
+            } else {
+                self.buttons.remove(0);
+            }
+            self.focus_idx = 0;
+            self.focused_mutator = None;
+        }
+        self.continue_line = line;
+    }
+
+    pub fn has_continue(&self) -> bool {
+        self.continue_line.is_some()
+    }
+
+    fn extra_buttons(&self) -> usize {
+        usize::from(self.continue_line.is_some())
     }
 
     /// Stardust balance to show on the main menu.
@@ -218,13 +271,31 @@ impl MenuScreen {
         self.stardust = stardust.max(0);
     }
 
-    pub fn set_loadout(&mut self, skin: &str, settings: &UserSettings) {
-        self.skin = get_skin(skin).unwrap_or(&SKINS[0]);
+    pub fn set_loadout(&mut self, progress: &ProgressData, settings: &UserSettings) {
+        (self.ship, self.variant) = loadout(progress);
+        self.palette = palette_for(self.ship.variants[self.variant].look);
+        let level = level_for_xp(mastery_xp(progress, self.ship.id));
+        self.look = crate::render::models3d::Look {
+            hull: crate::render::models3d::Hull::from_id(self.ship.id),
+            variant: self.variant as u8,
+            gold: level >= crate::sim::ships::MASTERY_MAX_LEVEL,
+        };
+        if self.look.gold {
+            self.palette.accent = crate::sim::skins::TRIM_GOLD;
+        }
         self.arena = MAP_TYPES
             .iter()
             .find(|(key, _)| *key == settings.map_type)
             .map_or("Circle", |(_, name)| *name);
         self.auto_fire = settings.auto_shoot;
+    }
+
+    /// "Ship" or "Ship · Variant" for the chosen loadout.
+    fn loadout_name(&self) -> String {
+        match self.variant {
+            0 => self.ship.name.to_string(),
+            v => format!("{} · {}", self.ship.name, self.ship.variants[v].name),
+        }
     }
 
     pub fn replay_intro(&mut self, reduce_motion: bool) {
@@ -280,7 +351,7 @@ impl MenuScreen {
         let layout = self.layout(view_w, view_h);
         let compact = is_compact_phone(view_w, view_h);
         for (i, rect) in layout.btn_rects.iter().enumerate() {
-            if compact && i == 5 {
+            if compact && i == 5 + self.extra_buttons() {
                 continue;
             }
             let hit_rect = if compact {
@@ -291,7 +362,7 @@ impl MenuScreen {
             if hit_rect.contains(x, y) {
                 self.focused_mutator = None;
                 self.focus_idx = i;
-                return Self::action_for_btn(i);
+                return self.action_for_btn(i);
             }
         }
         for (i, rect) in layout.mut_rects.iter().enumerate() {
@@ -351,13 +422,16 @@ impl MenuScreen {
             }
         }
         if activate && self.focused_mutator.is_none() {
-            return Self::action_for_btn(self.focus_idx);
+            return self.action_for_btn(self.focus_idx);
         }
         MenuAction::None
     }
 
-    fn action_for_btn(idx: usize) -> MenuAction {
-        match idx {
+    fn action_for_btn(&self, idx: usize) -> MenuAction {
+        if idx < self.extra_buttons() {
+            return MenuAction::Continue;
+        }
+        match idx - self.extra_buttons() {
             0 => MenuAction::Play,
             1 => MenuAction::PlayDaily,
             2 => MenuAction::OpenHangar,
@@ -389,7 +463,21 @@ impl MenuScreen {
             (250.0, 40.0),
             (190.0, 32.0),
         ];
-        let gaps = [12.0, 9.0, 9.0, 9.0, 9.0];
+        let mut specs = specs.to_vec();
+        let mut gaps = vec![12.0, 9.0, 9.0, 9.0, 9.0];
+        if self.continue_line.is_some() {
+            // One more button in the same column height.
+            specs = vec![
+                (300.0, 50.0),
+                (250.0, 34.0),
+                (250.0, 34.0),
+                (250.0, 34.0),
+                (250.0, 34.0),
+                (250.0, 34.0),
+                (190.0, 30.0),
+            ];
+            gaps = vec![7.0; 6];
+        }
         let mut y = title_y - 100.0 * s;
         let mut btn_rects = Vec::with_capacity(self.buttons.len());
         for (i, (bw, bh)) in specs.iter().enumerate().take(self.buttons.len()) {
@@ -486,14 +574,18 @@ impl MenuScreen {
         let actions_top = safe.y + safe.h - pad - 4.0 * hs;
         let actions_bottom = top_mut_y + chip_h + 24.0 * hs;
         let avail_h = (actions_top - actions_bottom).max(132.0 * d);
-        let btn_h = ((avail_h - gap * 2.0) / 3.0).clamp(38.0 * d, 54.0 * d);
-        let stack_h = btn_h * 3.0 + gap * 2.0;
+        let extra = self.extra_buttons() as f32;
+        let rows_n = 3.0 + extra;
+        let btn_h = ((avail_h - gap * (rows_n - 1.0)) / rows_n)
+            .clamp((38.0 - 6.0 * extra) * d, 54.0 * d);
+        let stack_h = btn_h * rows_n + gap * (rows_n - 1.0);
+        // Play's row; Continue takes the one above it.
         let row0_y = actions_bottom + (avail_h - stack_h) * 0.5 + (btn_h + gap) * 2.0;
         let row1_y = row0_y - (btn_h + gap);
         let row2_y = row1_y - (btn_h + gap);
         let half_w = (right_w - gap) * 0.5;
 
-        let btn_rects = vec![
+        let mut btn_rects = vec![
             UiRect::new(right_x, row0_y, right_w, btn_h),
             UiRect::new(right_x, row1_y, half_w, btn_h),
             UiRect::new(right_x + half_w + gap, row1_y, half_w, btn_h),
@@ -502,6 +594,9 @@ impl MenuScreen {
             // Quit is omitted on Android; the OS manages exiting the app.
             UiRect::new(-2000.0, -2000.0, 0.0, 0.0),
         ];
+        if self.continue_line.is_some() {
+            btn_rects.insert(0, UiRect::new(right_x, row0_y + btn_h + gap, right_w, btn_h));
+        }
 
         MenuLayout {
             s: hs,
@@ -513,6 +608,41 @@ impl MenuScreen {
             mut_y: top_mut_y,
             spotlight_rect: None,
             ship_rect: None,
+        }
+    }
+
+    /// "Continue" with the saved run's summary under it.
+    fn draw_continue_label(
+        &self,
+        ui_text: &mut TextBatch,
+        fonts: &FontPack,
+        rect: UiRect,
+        name_px: f32,
+        line_px: f32,
+        alpha: f32,
+    ) {
+        let Some(line) = &self.continue_line else {
+            return;
+        };
+        let cx = rect.x + rect.w * 0.5;
+        // Room for the icon on the left, mirrored so the text stays centred.
+        let width = rect.w - rect.h.min(rect.w * 0.2) * 1.4;
+        for (text, font, px, y, color) in [
+            ("Continue", FontId::Bold, name_px, 0.66, TEXT),
+            (line.as_str(), FontId::Regular, line_px, 0.27, [225, 238, 255]),
+        ] {
+            ui_text.draw(
+                fonts.fit_text(font, px, text, width),
+                font,
+                px,
+                cx,
+                rect.y + rect.h * y,
+                AlignX::Center,
+                AlignY::Center,
+                color,
+                (250.0 * alpha) as u8,
+                true,
+            );
         }
     }
 
@@ -566,7 +696,7 @@ impl MenuScreen {
             20.0 * s,
             self.t,
             reduce_motion,
-            self.skin.palette,
+            self.palette,
             ui_alpha,
             ui_add,
         );
@@ -626,13 +756,14 @@ impl MenuScreen {
             1.2 * d,
             [11, 23, 39],
             210,
-            self.skin.palette.glow,
+            self.palette.glow,
             95,
             0.0,
         );
         let ship_x = loadout_card.x + 28.0 * s;
         let ship_y = loadout_card.y + loadout_card.h * 0.5;
-        crate::render::player_art::draw_character_preview(
+        crate::render::player_art::draw_ship_preview(
+            self.look,
             ui_alpha,
             ui_add,
             ship_x,
@@ -641,12 +772,12 @@ impl MenuScreen {
             self.t,
             true,
             false,
-            &self.skin.palette,
+            &self.palette,
         );
         let info_x = loadout_card.x + 56.0 * s;
         let info_w = (loadout_card.x + loadout_card.w - info_x - 8.0 * s).max(40.0 * d);
         ui_text.draw(
-            fonts.fit_text(FontId::Bold, 11.5 * d, self.skin.name, info_w),
+            fonts.fit_text(FontId::Bold, 11.5 * d, &self.loadout_name(), info_w),
             FontId::Bold,
             11.5 * d,
             info_x,
@@ -693,6 +824,21 @@ impl MenuScreen {
             true,
         );
 
+        if !self.record.is_empty() {
+            ui_text.draw(
+                fonts.fit_text(FontId::Regular, 9.0 * d, &self.record, safe.w - 24.0 * s),
+                FontId::Regular,
+                9.0 * d,
+                l.cx,
+                safe.y + 8.0 * s,
+                AlignX::Center,
+                AlignY::Center,
+                mix_rgb(GOLD, TEXT, 0.35),
+                225,
+                true,
+            );
+        }
+
         // Right pane: Action grid (Play full-width, 2x2 secondary) + Daily badge + Mutators
         let nav_icons = [
             (IconId::NavPlay, [95, 185, 255]),
@@ -701,16 +847,24 @@ impl MenuScreen {
             (IconId::NavSettings, [115, 165, 220]),
             (IconId::NavGuide, [110, 170, 210]),
         ];
-        for (i, b) in self.buttons.iter().take(5).enumerate() {
+        let extra = self.extra_buttons();
+        for (i, b) in self.buttons.iter().take(5 + extra).enumerate() {
             let rect = l.btn_rects[i];
             let btn_px = if i == 0 { 14.5 * d } else { 12.0 * d };
-            draw_button(ui_alpha, ui_text, rect, b, btn_px, s);
-            if let Some(&(icon_id, tint)) = nav_icons.get(i) {
+            if i < extra {
+                let mut plain = b.clone();
+                plain.label.clear();
+                draw_button(ui_alpha, ui_text, rect, &plain, btn_px, s);
+                self.draw_continue_label(ui_text, fonts, rect, 14.0 * d, 9.5 * d, 1.0);
+            } else {
+                draw_button(ui_alpha, ui_text, rect, b, btn_px, s);
+            }
+            if let Some(&(icon_id, tint)) = nav_icons.get(i.saturating_sub(extra)) {
                 draw_icon(
                     icon_id,
                     rect.x + 19.0 * d,
                     rect.y + rect.h * 0.5,
-                    if i == 0 { 9.0 * d } else { 7.8 * d },
+                    if i <= extra { 9.0 * d } else { 7.8 * d },
                     tint,
                     1.0,
                     self.t,
@@ -912,6 +1066,7 @@ impl MenuScreen {
             (IconId::NavGuide, [110, 170, 210]),
             (IconId::NavQuit, [200, 70, 90]),
         ];
+        let extra = self.extra_buttons();
         for (i, b) in self.buttons.iter().enumerate() {
             let eased = menu_button_progress(self.intro_t, i, reduce_motion);
             let mut entry_style = b.clone();
@@ -926,8 +1081,15 @@ impl MenuScreen {
             } else {
                 pt_px(13.5, s, 10.5)
             };
+            if i < extra {
+                entry_style.label.clear();
+            }
             draw_menu_button(ui_alpha, ui_add, ui_text, rect, &entry_style, hero, quit, pulse, s, font_px, reduce_motion);
-            if let Some(&(icon_id, tint)) = nav_icons.get(i) {
+            if i < extra {
+                let (name_px, line_px) = (pt_px(15.0, s, 12.0), pt_px(10.0, s, 8.5));
+                self.draw_continue_label(ui_text, fonts, rect, name_px, line_px, eased);
+            }
+            if let Some(&(icon_id, tint)) = nav_icons.get(i.saturating_sub(extra)) {
                 let icon_r = if hero { 9.0 * s } else if quit { 6.5 * s } else { 7.8 * s };
                 draw_icon(
                     icon_id,
@@ -946,7 +1108,7 @@ impl MenuScreen {
 
         // Ship and enemy cards along the bottom right, both translucent.
         if let Some(ship) = l.ship_rect {
-            let glow = self.skin.palette.glow;
+            let glow = self.palette.glow;
             draw_panel(ui_alpha, ship, 12.0 * s, 1.1 * s, [8, 18, 30], 170, glow, 90, 5.0 * s);
             ui_text.draw(
                 "YOUR SHIP",
@@ -964,7 +1126,8 @@ impl MenuScreen {
             let py = ship.y + ship.h * 0.5 - 6.0 * s;
             ui_alpha.circle(px, py, 27.0 * s, linear_rgba([9, 20, 34], 235, 1.0));
             ui_add.ring(px, py, 26.0 * s, 26.0 * s, 1.4 * s, linear_rgba(glow, 150, 1.25));
-            crate::render::player_art::draw_character_preview(
+            crate::render::player_art::draw_ship_preview(
+                self.look,
                 ui_alpha,
                 ui_add,
                 px,
@@ -973,12 +1136,12 @@ impl MenuScreen {
                 self.t,
                 true,
                 false,
-                &self.skin.palette,
+                &self.palette,
             );
             let text_x = ship.x + 80.0 * s;
             let text_w = ship.w - 92.0 * s;
             ui_text.draw(
-                fonts.fit_text(FontId::Bold, pt_px(13.0, s, 10.0), self.skin.name, text_w),
+                fonts.fit_text(FontId::Bold, pt_px(13.0, s, 10.0), &self.loadout_name(), text_w),
                 FontId::Bold,
                 pt_px(13.0, s, 10.0),
                 text_x,
@@ -1010,7 +1173,10 @@ impl MenuScreen {
                 );
             }
             let hint = match self.input_device {
-                InputDevice::KeyboardMouse => "F in a run toggles auto-fire",
+                InputDevice::KeyboardMouse => &format!(
+                    "{} in a run toggles auto-fire",
+                    crate::input::bindings::label(crate::input::bindings::Action::AutoFire)
+                ),
                 InputDevice::Touch => "Tap AUTO or MANUAL to switch fire mode",
                 InputDevice::Gamepad => "Right stick aims and fires",
             };
@@ -1259,6 +1425,20 @@ impl MenuScreen {
             235,
             true,
         );
+        if !self.record.is_empty() {
+            ui_text.draw(
+                self.record.clone(),
+                FontId::Regular,
+                pt_px(10.5, s, 9.0),
+                right,
+                h - 62.0 * s,
+                AlignX::Right,
+                AlignY::Center,
+                mix_rgb(GOLD, TEXT, 0.35),
+                225,
+                true,
+            );
+        }
     }
 }
 
@@ -1461,57 +1641,7 @@ const MAP_TYPES: &[(&str, &str)] = &[
     ("diamond", "Diamond"),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SettingsFocus {
-    Difficulty,
-    ArenaShape,
-    DisplayMode,
-    AutoFire,
-    PlayerVisual,
-    GamepadEnabled,
-    GamepadVibration,
-    GamepadDeadzone,
-    ArenaScale,
-    MusicVolume,
-    SfxVolume,
-    Shake,
-    AdvancedFx,
-    ReducedMotion,
-    Colorblind,
-    HudPlate,
-    Back,
-}
-
-const SETTINGS_FOCUS_ORDER: [SettingsFocus; 17] = [
-    SettingsFocus::Difficulty,
-    SettingsFocus::ArenaShape,
-    SettingsFocus::DisplayMode,
-    SettingsFocus::AutoFire,
-    SettingsFocus::PlayerVisual,
-    SettingsFocus::GamepadEnabled,
-    SettingsFocus::GamepadVibration,
-    SettingsFocus::GamepadDeadzone,
-    SettingsFocus::ArenaScale,
-    SettingsFocus::MusicVolume,
-    SettingsFocus::SfxVolume,
-    SettingsFocus::Shake,
-    SettingsFocus::AdvancedFx,
-    SettingsFocus::ReducedMotion,
-    SettingsFocus::Colorblind,
-    SettingsFocus::HudPlate,
-    SettingsFocus::Back,
-];
-
 const SHAKE_LEVELS: &[(&str, &str)] = &[("full", "Full"), ("reduced", "Reduced"), ("off", "Off")];
-
-fn cycle_setting_option(current: &str, options: &[(&str, &str)], step: isize) -> String {
-    let index = options
-        .iter()
-        .position(|(value, _)| *value == current)
-        .unwrap_or(0) as isize;
-    let next = (index + step).rem_euclid(options.len() as isize) as usize;
-    options[next].0.to_string()
-}
 
 const GAMEPAD_DEADZONE_STEP: f32 = 0.02;
 
@@ -1590,7 +1720,14 @@ pub struct SettingsScreen {
     active_slider: Option<SliderId>,
     hovered_pos: [f32; 2],
     has_pointer: bool,
-    focus_idx: Option<SettingsFocus>,
+    focus: settings_screen::Focus,
+    /// The action waiting for a new key.
+    capturing: Option<crate::input::bindings::Action>,
+    /// Opened from the pause menu, so a run is waiting.
+    pub in_run: bool,
+    pub input_device: InputDevice,
+    /// True while the compact phone page is shown.
+    compact: bool,
     back_btn: ButtonStyle,
     t: f32,
 }
@@ -1611,7 +1748,11 @@ impl SettingsScreen {
             active_slider: None,
             hovered_pos: [0.0, 0.0],
             has_pointer: false,
-            focus_idx: Some(SettingsFocus::Difficulty),
+            focus: settings_screen::Focus::At(0, 0),
+            capturing: None,
+            in_run: false,
+            input_device: InputDevice::default(),
+            compact: false,
             back_btn: ButtonStyle::new("Back to Menu", [85, 110, 150], ACCENT),
             t: 0.0,
         }
@@ -1621,10 +1762,11 @@ impl SettingsScreen {
         if !self.settings.reduced_motion {
             self.t += dt;
         }
-        let back_rect = if is_compact_phone(view_w, view_h) {
+        self.compact = is_compact_phone(view_w, view_h);
+        let back_rect = if self.compact {
             self.phone_layout(view_w, view_h).back_btn
         } else {
-            self.layout(view_w, view_h).back_btn
+            self.page_back(view_w, view_h)
         };
         let hov = self.has_pointer && back_rect.contains(self.hovered_pos[0], self.hovered_pos[1]);
         self.back_btn
@@ -1687,321 +1829,7 @@ impl SettingsScreen {
         if is_compact_phone(view_w, view_h) {
             return self.on_phone_press(x, y, view_w, view_h);
         }
-        let l = self.layout(view_w, view_h);
-
-        if l.back_btn.contains(x, y) {
-            self.active_slider = None;
-            return SettingsAction::Back;
-        }
-
-        for (i, (id, _)) in DIFFICULTIES.iter().enumerate() {
-            if l.diff_btns[i].contains(x, y) {
-                self.focus_idx = Some(SettingsFocus::Difficulty);
-                self.settings.difficulty = (*id).to_string();
-                return SettingsAction::Changed {
-                    resize_window: None,
-                    toggle_fullscreen: None,
-                    arena_resized: false,
-                };
-            }
-        }
-        for (i, (id, _)) in MAP_TYPES.iter().enumerate() {
-            if l.map_btns[i].contains(x, y) {
-                self.focus_idx = Some(SettingsFocus::ArenaShape);
-                self.settings.map_type = (*id).to_string();
-                return SettingsAction::Changed {
-                    resize_window: None,
-                    toggle_fullscreen: None,
-                    arena_resized: false,
-                };
-            }
-        }
-        if !cfg!(target_os = "android") {
-            for (i, _preset) in DISPLAY_PRESETS.iter().enumerate() {
-                if l.disp_btns[i].contains(x, y) {
-                    self.focus_idx = Some(SettingsFocus::DisplayMode);
-                    return self.select_display_preset(i);
-                }
-            }
-        }
-        for (sid, rect) in [
-            (SliderId::ArenaMargin, l.arena_slider),
-            (SliderId::MusicVolume, l.music_slider),
-            (SliderId::SfxVolume, l.sfx_slider),
-        ] {
-            let hit = UiRect::new(rect.x - 10.0, rect.y - 12.0, rect.w + 20.0, rect.h + 24.0);
-            if hit.contains(x, y) {
-                self.active_slider = Some(sid);
-                self.focus_idx = Some(match sid {
-                    SliderId::ArenaMargin => SettingsFocus::ArenaScale,
-                    SliderId::MusicVolume => SettingsFocus::MusicVolume,
-                    SliderId::SfxVolume => SettingsFocus::SfxVolume,
-                });
-                return self.set_slider_from_x(sid, x, view_w, view_h);
-            }
-        }
-
-        if l.btn_shake.contains(x, y) {
-            self.focus_idx = Some(SettingsFocus::Shake);
-            self.settings.shake_level = match self.settings.shake_level.as_str() {
-                "full" => "reduced",
-                "reduced" => "off",
-                _ => "full",
-            }
-            .to_string();
-            return SettingsAction::Changed {
-                resize_window: None,
-                toggle_fullscreen: None,
-                arena_resized: false,
-            };
-        }
-        if l.btn_fx.contains(x, y) {
-            self.focus_idx = Some(SettingsFocus::AdvancedFx);
-            self.enable_advanced_fx = !self.enable_advanced_fx;
-            return SettingsAction::Changed {
-                resize_window: None,
-                toggle_fullscreen: None,
-                arena_resized: false,
-            };
-        }
-        if l.btn_auto.contains(x, y) {
-            self.focus_idx = Some(SettingsFocus::AutoFire);
-            self.settings.auto_shoot = !self.settings.auto_shoot;
-            return SettingsAction::Changed {
-                resize_window: None,
-                toggle_fullscreen: None,
-                arena_resized: false,
-            };
-        }
-        if l.btn_pod.contains(x, y) {
-            self.focus_idx = Some(SettingsFocus::PlayerVisual);
-            self.use_player_art = !self.use_player_art;
-            return SettingsAction::Changed {
-                resize_window: None,
-                toggle_fullscreen: None,
-                arena_resized: false,
-            };
-        }
-        if cfg!(target_os = "android") {
-            if l.btn_gamepad.contains(x, y) {
-                self.settings.touch_stick_mode =
-                    TouchStickMode::from_setting(&self.settings.touch_stick_mode)
-                        .toggled()
-                        .as_str()
-                        .to_string();
-                return Self::settings_changed(false);
-            }
-            if l.btn_vibration.contains(x, y) {
-                self.settings.touch_deadzone = cycle_touch_deadzone(self.settings.touch_deadzone);
-                return Self::settings_changed(false);
-            }
-            if l.btn_deadzone.contains(x, y) {
-                self.settings.touch_scale = cycle_touch_scale(self.settings.touch_scale);
-                return Self::settings_changed(false);
-            }
-            if l.btn_touch_hand.contains(x, y) {
-                self.settings.touch_handedness =
-                    TouchHandedness::from_setting(&self.settings.touch_handedness)
-                        .toggled()
-                        .as_str()
-                        .to_string();
-                return Self::settings_changed(false);
-            }
-            if l.btn_touch_opacity.contains(x, y) {
-                self.settings.touch_opacity = cycle_touch_opacity(self.settings.touch_opacity);
-                return Self::settings_changed(false);
-            }
-            if l.btn_touch_haptics.contains(x, y) {
-                self.settings.touch_haptics = !self.settings.touch_haptics;
-                return Self::settings_changed(false);
-            }
-        } else {
-            if l.btn_gamepad.contains(x, y) {
-                self.focus_idx = Some(SettingsFocus::GamepadEnabled);
-                self.settings.gamepad_enabled = !self.settings.gamepad_enabled;
-                return SettingsAction::Changed {
-                    resize_window: None,
-                    toggle_fullscreen: None,
-                    arena_resized: false,
-                };
-            }
-            if l.btn_vibration.contains(x, y) {
-                self.focus_idx = Some(SettingsFocus::GamepadVibration);
-                self.settings.gamepad_vibration = !self.settings.gamepad_vibration;
-                return SettingsAction::Changed {
-                    resize_window: None,
-                    toggle_fullscreen: None,
-                    arena_resized: false,
-                };
-            }
-            if l.btn_deadzone.contains(x, y) {
-                self.focus_idx = Some(SettingsFocus::GamepadDeadzone);
-                self.settings.gamepad_deadzone =
-                    cycle_gamepad_deadzone(self.settings.gamepad_deadzone);
-                return SettingsAction::Changed {
-                    resize_window: None,
-                    toggle_fullscreen: None,
-                    arena_resized: false,
-                };
-            }
-        }
-        if l.btn_motion.contains(x, y) {
-            self.focus_idx = Some(SettingsFocus::ReducedMotion);
-            self.settings.reduced_motion = !self.settings.reduced_motion;
-            return SettingsAction::Changed {
-                resize_window: None,
-                toggle_fullscreen: None,
-                arena_resized: false,
-            };
-        }
-        if l.btn_colorblind.contains(x, y) {
-            self.focus_idx = Some(SettingsFocus::Colorblind);
-            self.settings.colorblind_palette = !self.settings.colorblind_palette;
-            return SettingsAction::Changed {
-                resize_window: None,
-                toggle_fullscreen: None,
-                arena_resized: false,
-            };
-        }
-        if l.btn_contrast.contains(x, y) {
-            self.focus_idx = Some(SettingsFocus::HudPlate);
-            self.settings.high_contrast_hud = !self.settings.high_contrast_hud;
-            return SettingsAction::Changed {
-                resize_window: None,
-                toggle_fullscreen: None,
-                arena_resized: false,
-            };
-        }
-        SettingsAction::None
-    }
-
-    pub fn on_key_nav(
-        &mut self,
-        dx: isize,
-        dy: isize,
-        activate: bool,
-        back: bool,
-    ) -> SettingsAction {
-        if back {
-            if self.active_slider.is_some() {
-                self.active_slider = None;
-                return SettingsAction::None;
-            }
-            return SettingsAction::Back;
-        }
-        if let Some(sid) = self.active_slider {
-            if dx != 0 {
-                return self.adjust_slider_value(sid, dx);
-            }
-            if activate {
-                self.active_slider = None;
-                return SettingsAction::None;
-            }
-            if dy != 0 {
-                self.active_slider = None;
-            }
-        }
-        if dy != 0 {
-            let cur = self
-                .focus_idx
-                .and_then(|focus| SETTINGS_FOCUS_ORDER.iter().position(|item| *item == focus))
-                .unwrap_or(0) as isize;
-            let next = (cur - dy).clamp(0, SETTINGS_FOCUS_ORDER.len() as isize - 1) as usize;
-            self.focus_idx = Some(SETTINGS_FOCUS_ORDER[next]);
-            return SettingsAction::None;
-        }
-        if dx == 0 && !activate {
-            return SettingsAction::None;
-        }
-        let focus = self.focus_idx.unwrap_or(SettingsFocus::Difficulty);
-        self.focus_idx = Some(focus);
-        let step = if dx == 0 { 1 } else { dx.signum() };
-        match focus {
-            SettingsFocus::Difficulty => {
-                self.settings.difficulty =
-                    cycle_setting_option(&self.settings.difficulty, DIFFICULTIES, step);
-                Self::settings_changed(false)
-            }
-            SettingsFocus::ArenaShape => {
-                self.settings.map_type =
-                    cycle_setting_option(&self.settings.map_type, MAP_TYPES, step);
-                Self::settings_changed(false)
-            }
-            SettingsFocus::DisplayMode => {
-                let index = (self.display_preset_index() as isize + step)
-                    .rem_euclid(DISPLAY_PRESETS.len() as isize)
-                    as usize;
-                self.select_display_preset(index)
-            }
-            SettingsFocus::AutoFire => {
-                self.settings.auto_shoot = !self.settings.auto_shoot;
-                Self::settings_changed(false)
-            }
-            SettingsFocus::PlayerVisual => {
-                self.use_player_art = !self.use_player_art;
-                Self::settings_changed(false)
-            }
-            SettingsFocus::GamepadEnabled => {
-                self.settings.gamepad_enabled = !self.settings.gamepad_enabled;
-                Self::settings_changed(false)
-            }
-            SettingsFocus::GamepadVibration => {
-                self.settings.gamepad_vibration = !self.settings.gamepad_vibration;
-                Self::settings_changed(false)
-            }
-            SettingsFocus::GamepadDeadzone => {
-                self.settings.gamepad_deadzone =
-                    step_gamepad_deadzone(self.settings.gamepad_deadzone, step);
-                Self::settings_changed(false)
-            }
-            SettingsFocus::ArenaScale => {
-                if dx != 0 {
-                    self.adjust_slider_value(SliderId::ArenaMargin, dx)
-                } else {
-                    self.active_slider = Some(SliderId::ArenaMargin);
-                    SettingsAction::None
-                }
-            }
-            SettingsFocus::MusicVolume => {
-                if dx != 0 {
-                    self.adjust_slider_value(SliderId::MusicVolume, dx)
-                } else {
-                    self.active_slider = Some(SliderId::MusicVolume);
-                    SettingsAction::None
-                }
-            }
-            SettingsFocus::SfxVolume => {
-                if dx != 0 {
-                    self.adjust_slider_value(SliderId::SfxVolume, dx)
-                } else {
-                    self.active_slider = Some(SliderId::SfxVolume);
-                    SettingsAction::None
-                }
-            }
-            SettingsFocus::Shake => {
-                self.settings.shake_level =
-                    cycle_setting_option(&self.settings.shake_level, SHAKE_LEVELS, step);
-                Self::settings_changed(false)
-            }
-            SettingsFocus::AdvancedFx => {
-                self.enable_advanced_fx = !self.enable_advanced_fx;
-                Self::settings_changed(false)
-            }
-            SettingsFocus::ReducedMotion => {
-                self.settings.reduced_motion = !self.settings.reduced_motion;
-                Self::settings_changed(false)
-            }
-            SettingsFocus::Colorblind => {
-                self.settings.colorblind_palette = !self.settings.colorblind_palette;
-                Self::settings_changed(false)
-            }
-            SettingsFocus::HudPlate => {
-                self.settings.high_contrast_hud = !self.settings.high_contrast_hud;
-                Self::settings_changed(false)
-            }
-            SettingsFocus::Back if activate => SettingsAction::Back,
-            SettingsFocus::Back => SettingsAction::None,
-        }
+        self.on_page_press(x, y, view_w, view_h)
     }
 
     fn settings_changed(arena_resized: bool) -> SettingsAction {
@@ -2029,36 +1857,6 @@ impl SettingsScreen {
         Self::settings_changed(sid == SliderId::ArenaMargin)
     }
 
-    fn focused_rect(&self, layout: &SettingsLayout) -> Option<UiRect> {
-        let focus = self.focus_idx?;
-        let selected = |options: &[(&str, &str)], value: &str| {
-            options.iter().position(|(id, _)| *id == value).unwrap_or(0)
-        };
-        Some(match focus {
-            SettingsFocus::Difficulty => {
-                layout.diff_btns[selected(DIFFICULTIES, &self.settings.difficulty)]
-            }
-            SettingsFocus::ArenaShape => {
-                layout.map_btns[selected(MAP_TYPES, &self.settings.map_type)]
-            }
-            SettingsFocus::DisplayMode => layout.disp_btns[self.display_preset_index()],
-            SettingsFocus::AutoFire => layout.btn_auto,
-            SettingsFocus::PlayerVisual => layout.btn_pod,
-            SettingsFocus::GamepadEnabled => layout.btn_gamepad,
-            SettingsFocus::GamepadVibration => layout.btn_vibration,
-            SettingsFocus::GamepadDeadzone => layout.btn_deadzone,
-            SettingsFocus::ArenaScale => layout.arena_slider,
-            SettingsFocus::MusicVolume => layout.music_slider,
-            SettingsFocus::SfxVolume => layout.sfx_slider,
-            SettingsFocus::Shake => layout.btn_shake,
-            SettingsFocus::AdvancedFx => layout.btn_fx,
-            SettingsFocus::ReducedMotion => layout.btn_motion,
-            SettingsFocus::Colorblind => layout.btn_colorblind,
-            SettingsFocus::HudPlate => layout.btn_contrast,
-            SettingsFocus::Back => layout.back_btn,
-        })
-    }
-
     fn set_slider_from_x(
         &mut self,
         sid: SliderId,
@@ -2074,12 +1872,10 @@ impl SettingsScreen {
                 SliderId::SfxVolume => p.sfx_slider,
             }
         } else {
-            let l = self.layout(view_w, view_h);
-            match sid {
-                SliderId::ArenaMargin => l.arena_slider,
-                SliderId::MusicVolume => l.music_slider,
-                SliderId::SfxVolume => l.sfx_slider,
-            }
+            let Some(track) = self.slider_track(sid, view_w, view_h) else {
+                return SettingsAction::None;
+            };
+            track
         };
         let t = ((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
         match sid {
@@ -2098,177 +1894,6 @@ impl SettingsScreen {
             resize_window: None,
             toggle_fullscreen: None,
             arena_resized: sid == SliderId::ArenaMargin,
-        }
-    }
-
-    fn layout(&self, view_w: u32, view_h: u32) -> SettingsLayout {
-        let safe = ui_safe_rect(view_w, view_h);
-        let w = safe.w;
-        let h = safe.h;
-        let s = ui_scale_cap(ui_scale(view_w, view_h), 1.30)
-            .min(h / 600.0)
-            .min(w / 780.0);
-        let cx = safe.x + w * 0.5;
-        let panel_w = (w * 0.94).min(1040.0 * s);
-        let panel_h = (h - 32.0 * s).min(640.0 * s);
-        let panel_x = cx - panel_w * 0.5;
-        let panel_y = safe.y + (h - panel_h) * 0.5;
-        let panel = UiRect::new(panel_x, panel_y, panel_w, panel_h);
-
-        let pad = 24.0 * s;
-        let col_gap = 28.0 * s;
-        let col_w = (panel_w - 2.0 * pad - col_gap) * 0.5;
-        let left_x = panel_x + pad;
-        let right_x = left_x + col_w + col_gap;
-        let top_y = panel_y + panel_h - 115.0 * s;
-
-        let chip_h = 34.0 * s;
-        let chip_gap = 8.0 * s;
-
-        // Keep the section headings above the controls, clear of the focus outline.
-        let chip_offset = 53.0 * s;
-        // Left col rows: Difficulty (y0), Arena Shape (y1), Display Mode (y2), Gameplay (y3)
-        let row_step = if ui_logical_dimensions(view_w, view_h).1 < 620.0 {
-            76.0 * s
-        } else {
-            84.0 * s
-        };
-        let diff_w = (col_w - 2.0 * chip_gap) / 3.0;
-        let diff_btns: Vec<UiRect> = (0..3)
-            .map(|i| {
-                UiRect::new(
-                    left_x + (i as f32) * (diff_w + chip_gap),
-                    top_y - chip_offset,
-                    diff_w,
-                    chip_h,
-                )
-            })
-            .collect();
-
-        let y1 = top_y - row_step;
-        let map_w = (col_w - 3.0 * chip_gap) / 4.0;
-        let map_btns: Vec<UiRect> = (0..4)
-            .map(|i| {
-                UiRect::new(
-                    left_x + (i as f32) * (map_w + chip_gap),
-                    y1 - chip_offset,
-                    map_w,
-                    chip_h,
-                )
-            })
-            .collect();
-
-        let y2 = y1 - row_step;
-        let disp_w = (col_w - 3.0 * chip_gap) / 4.0;
-        let disp_btns: Vec<UiRect> = (0..4)
-            .map(|i| {
-                UiRect::new(
-                    left_x + (i as f32) * (disp_w + chip_gap),
-                    y2 - chip_offset,
-                    disp_w,
-                    chip_h,
-                )
-            })
-            .collect();
-
-        let y3 = if cfg!(target_os = "android") {
-            y2
-        } else {
-            y2 - row_step
-        };
-        let half_w = (col_w - chip_gap) * 0.5;
-        let btn_auto = UiRect::new(left_x, y3 - chip_offset, half_w, chip_h);
-        let btn_pod = UiRect::new(left_x + half_w + chip_gap, y3 - chip_offset, half_w, chip_h);
-
-        // Left col, row 4 (+ row 5 on Android tablets): controller / touch options
-        let y4 = y3 - row_step;
-        let pad_w = (col_w - 2.0 * chip_gap) / 3.0;
-        let btn_gamepad = UiRect::new(left_x, y4 - chip_offset, pad_w, chip_h);
-        let btn_vibration = UiRect::new(left_x + pad_w + chip_gap, y4 - chip_offset, pad_w, chip_h);
-        let btn_deadzone = UiRect::new(
-            left_x + 2.0 * (pad_w + chip_gap),
-            y4 - chip_offset,
-            pad_w,
-            chip_h,
-        );
-        let y5 = y4 - chip_h - 10.0 * s;
-        let btn_touch_hand = UiRect::new(left_x, y5 - chip_offset, pad_w, chip_h);
-        let btn_touch_opacity =
-            UiRect::new(left_x + pad_w + chip_gap, y5 - chip_offset, pad_w, chip_h);
-        let btn_touch_haptics = UiRect::new(
-            left_x + 2.0 * (pad_w + chip_gap),
-            y5 - chip_offset,
-            pad_w,
-            chip_h,
-        );
-
-        // Right col: Arena Slider, Music Slider, SFX Slider, Visual/FX row, Accessibility row
-        let slider_h = 10.0 * s;
-        let arena_slider = UiRect::new(right_x, top_y - 28.0 * s, col_w, slider_h);
-        let music_slider = UiRect::new(right_x, top_y - 98.0 * s, col_w, slider_h);
-        let sfx_slider = UiRect::new(right_x, top_y - 168.0 * s, col_w, slider_h);
-
-        let r_fx_y = top_y - 246.0 * s;
-        let btn_shake = UiRect::new(right_x, r_fx_y - chip_offset, half_w, chip_h);
-        let btn_fx = UiRect::new(
-            right_x + half_w + chip_gap,
-            r_fx_y - chip_offset,
-            half_w,
-            chip_h,
-        );
-
-        let r_acc_y = r_fx_y - 84.0 * s;
-        let acc_w = (col_w - 2.0 * chip_gap) / 3.0;
-        let btn_motion = UiRect::new(right_x, r_acc_y - chip_offset, acc_w, chip_h);
-        let btn_colorblind = UiRect::new(
-            right_x + acc_w + chip_gap,
-            r_acc_y - chip_offset,
-            acc_w,
-            chip_h,
-        );
-        let btn_contrast = UiRect::new(
-            right_x + 2.0 * (acc_w + chip_gap),
-            r_acc_y - chip_offset,
-            acc_w,
-            chip_h,
-        );
-
-        let bw = 180.0 * s;
-        let bh = 42.0 * s;
-        let back_btn = UiRect::new(cx - bw * 0.5, panel_y + 16.0 * s, bw, bh);
-
-        SettingsLayout {
-            s,
-            panel,
-            left_x,
-            right_x,
-            top_y,
-            y1,
-            y2,
-            y3,
-            y4,
-            r_fx_y,
-            r_acc_y,
-            diff_btns,
-            map_btns,
-            disp_btns,
-            btn_auto,
-            btn_pod,
-            btn_gamepad,
-            btn_vibration,
-            btn_deadzone,
-            btn_touch_hand,
-            btn_touch_opacity,
-            btn_touch_haptics,
-            arena_slider,
-            music_slider,
-            sfx_slider,
-            btn_shake,
-            btn_fx,
-            btn_motion,
-            btn_colorblind,
-            btn_contrast,
-            back_btn,
         }
     }
 
@@ -2427,7 +2052,7 @@ impl SettingsScreen {
                     p.arena_slider.w + 20.0 * p.d,
                     p.arena_slider.h + 32.0 * p.d,
                 );
-                if hit.contains(x, y) {
+                if !self.in_run && hit.contains(x, y) {
                     self.active_slider = Some(SliderId::ArenaMargin);
                     return self.set_slider_from_x(SliderId::ArenaMargin, x, view_w, view_h);
                 }
@@ -2645,7 +2270,7 @@ impl SettingsScreen {
 
         match self.tab {
             SettingsTab::Gameplay => {
-                draw_sec(ui_text, 0, "Difficulty");
+                draw_sec(ui_text, 0, "Difficulty (next run)");
                 for (i, (id, label)) in DIFFICULTIES.iter().enumerate() {
                     let active = self.settings.difficulty == *id;
                     let col = if *id == "hard" {
@@ -2668,7 +2293,7 @@ impl SettingsScreen {
                         1.0,
                     );
                 }
-                draw_sec(ui_text, 1, "Arena Shape");
+                draw_sec(ui_text, 1, "Arena Shape (next run)");
                 for (i, (id, label)) in MAP_TYPES.iter().enumerate() {
                     draw_chip(
                         ui_alpha,
@@ -2717,7 +2342,8 @@ impl SettingsScreen {
                     1.0,
                 );
                 let arena_pct = (self.settings.arena_margin * 100.0).round() as i32;
-                draw_sec(ui_text, 3, &format!("Arena Size: {arena_pct}%"));
+                let tag = if self.in_run { " (next run)" } else { "" };
+                draw_sec(ui_text, 3, &format!("Arena Size: {arena_pct}%{tag}"));
                 let arena_frac = ((self.settings.arena_margin - ARENA_MARGIN_MIN)
                     / (ARENA_MARGIN_MAX - ARENA_MARGIN_MIN))
                     .clamp(0.0, 1.0);
@@ -2971,604 +2597,10 @@ impl SettingsScreen {
     ) {
         if is_compact_phone(view_w, view_h) {
             self.draw_phone(ui_alpha, ui_add, ui_text, view_w, view_h);
+            self.draw_phone_focus(&self.phone_layout(view_w, view_h), ui_alpha);
             return;
         }
-        let l = self.layout(view_w, view_h);
-        let s = l.s;
-        let w = view_w as f32;
-        let h = view_h as f32;
-        let [mx, my] = self.hovered_pos;
-
-        ui_alpha.panel(0.0, 0.0, w, h, 0.0, linear_rgba(BACKGROUND, 195, 1.0));
-        draw_panel(
-            ui_alpha,
-            l.panel,
-            16.0 * s,
-            1.5 * s,
-            PANEL,
-            238,
-            ACCENT,
-            95,
-            6.0 * s,
-        );
-        let panel_top = l.panel.y + l.panel.h;
-        let header_x = l.left_x;
-        let right_edge = l.panel.x + l.panel.w - (l.left_x - l.panel.x);
-        ui_text.draw_hdr(
-            "SETTINGS",
-            FontId::Head,
-            31.0 * s,
-            header_x,
-            panel_top - 33.0 * s,
-            AlignX::Left,
-            AlignY::Center,
-            TEXT,
-            1.0,
-            true,
-        );
-        ui_text.draw(
-            format!(
-                "v{}  ·  Rules {}",
-                env!("CARGO_PKG_VERSION"),
-                crate::sim::replay::SIMULATION_RULES_VERSION
-            ),
-            FontId::Regular,
-            13.0 * s,
-            right_edge,
-            panel_top - 33.0 * s,
-            AlignX::Right,
-            AlignY::Center,
-            MUTED,
-            230,
-            false,
-        );
-        ui_text.draw(
-            if cfg!(target_os = "android") {
-                "Tap a setting or drag the arena scale."
-            } else {
-                "Arrow keys to navigate  ·  Enter to select  ·  Esc to go back"
-            },
-            FontId::Regular,
-            15.0 * s,
-            header_x,
-            panel_top - 62.0 * s,
-            AlignX::Left,
-            AlignY::Center,
-            MUTED,
-            230,
-            true,
-        );
-
-        let footer_y = l.back_btn.y + l.back_btn.h + 10.0 * s;
-        let divider_y = panel_top - 83.0 * s;
-        let rule = linear_rgba(ACCENT, 55, 1.0);
-        ui_alpha.line(header_x, divider_y, right_edge, divider_y, s, rule);
-        ui_alpha.line(header_x, footer_y, right_edge, footer_y, s, rule);
-        ui_alpha.line(
-            l.right_x - 14.0 * s,
-            footer_y + 8.0 * s,
-            l.right_x - 14.0 * s,
-            divider_y - 8.0 * s,
-            s,
-            rule,
-        );
-
-        let sec_px = 18.0 * s;
-        let chip_px = 14.5 * s;
-        let draw_sec = |txt_batch: &mut TextBatch, x: f32, y: f32, title: &str, note: &str| {
-            txt_batch.draw(
-                title,
-                FontId::Bold,
-                sec_px,
-                x,
-                y,
-                AlignX::Left,
-                AlignY::Center,
-                TEXT,
-                255,
-                true,
-            );
-            if !note.is_empty() {
-                txt_batch.draw(
-                    note,
-                    FontId::Regular,
-                    pt_px(10.0, s, 8.5),
-                    x + 125.0 * s,
-                    y,
-                    AlignX::Left,
-                    AlignY::Center,
-                    MUTED,
-                    210,
-                    false,
-                );
-            }
-        };
-
-        // Left column: Difficulty Chevrons & 3D Spinning Arena Shapes!
-        draw_sec(
-            ui_text,
-            l.left_x,
-            l.top_y - 6.0 * s,
-            "Difficulty",
-            "(next run)",
-        );
-        for (i, (id, label)) in DIFFICULTIES.iter().enumerate() {
-            let active = self.settings.difficulty == *id;
-            let hov = self.has_pointer && l.diff_btns[i].contains(mx, my);
-            draw_chip(
-                ui_alpha,
-                ui_text,
-                l.diff_btns[i],
-                label,
-                active,
-                hov,
-                ACCENT,
-                chip_px,
-                s,
-                1.0,
-            );
-            let dcol = match *id {
-                "easy" => SUCCESS,
-                "hard" => [200, 70, 90],
-                _ => ACCENT,
-            };
-            draw_icon(
-                IconId::from_difficulty(id),
-                l.diff_btns[i].x + 15.0 * s,
-                l.diff_btns[i].y + l.diff_btns[i].h * 0.5,
-                7.5 * s,
-                dcol,
-                1.0,
-                self.t,
-                self.settings.reduced_motion,
-                ui_alpha,
-                ui_add,
-            );
-        }
-
-        draw_sec(
-            ui_text,
-            l.left_x,
-            l.y1 - 6.0 * s,
-            "Arena Shape",
-            "(next run)",
-        );
-        for (i, (id, label)) in MAP_TYPES.iter().enumerate() {
-            let active = self.settings.map_type == *id;
-            let hov = self.has_pointer && l.map_btns[i].contains(mx, my);
-            draw_chip(
-                ui_alpha,
-                ui_text,
-                l.map_btns[i],
-                label,
-                active,
-                hov,
-                ACCENT,
-                chip_px,
-                s,
-                1.0,
-            );
-            draw_icon(
-                IconId::from_arena(id),
-                l.map_btns[i].x + 16.0 * s,
-                l.map_btns[i].y + l.map_btns[i].h * 0.5,
-                10.5 * s,
-                if active { [100, 220, 255] } else { ACCENT },
-                1.0,
-                self.t,
-                self.settings.reduced_motion || (!active && !hov),
-                ui_alpha,
-                ui_add,
-            );
-        }
-
-        if !cfg!(target_os = "android") {
-            draw_sec(ui_text, l.left_x, l.y2 - 6.0 * s, "Display Mode", "");
-            let disp_labels = ["980x620", "1280x720", "1600x900", "Fullscreen"];
-            for (i, preset) in DISPLAY_PRESETS.iter().enumerate() {
-                let active = match preset {
-                    None => self.settings.fullscreen,
-                    Some((pw, ph)) => !self.settings.fullscreen && view_w == *pw && view_h == *ph,
-                };
-                let hov = self.has_pointer && l.disp_btns[i].contains(mx, my);
-                draw_chip(
-                    ui_alpha,
-                    ui_text,
-                    l.disp_btns[i],
-                    disp_labels[i],
-                    active,
-                    hov,
-                    ACCENT,
-                    chip_px,
-                    s,
-                    1.0,
-                );
-            }
-        }
-
-        draw_sec(ui_text, l.left_x, l.y3 - 6.0 * s, "Gameplay & Style", "");
-        draw_chip(
-            ui_alpha,
-            ui_text,
-            l.btn_auto,
-            if self.settings.auto_shoot {
-                "Auto-Fire: ON"
-            } else {
-                "Auto-Fire: OFF"
-            },
-            self.settings.auto_shoot,
-            self.has_pointer && l.btn_auto.contains(mx, my),
-            SUCCESS,
-            chip_px,
-            s,
-            1.0,
-        );
-        draw_chip(
-            ui_alpha,
-            ui_text,
-            l.btn_pod,
-            if self.use_player_art {
-                "Visual: Pod Rig"
-            } else {
-                "Visual: Classic"
-            },
-            self.use_player_art,
-            self.has_pointer && l.btn_pod.contains(mx, my),
-            ACCENT,
-            chip_px,
-            s,
-            1.0,
-        );
-
-        // Controller / touch options
-        if cfg!(target_os = "android") {
-            draw_sec(ui_text, l.left_x, l.y4 - 6.0 * s, "Touch Controls", "");
-            let mode = TouchStickMode::from_setting(&self.settings.touch_stick_mode);
-            let mode_lbl = format!("Stick: {}", mode.label());
-            let dz_pct = (self.settings.touch_deadzone * 100.0).round() as i32;
-            let dz_lbl = format!("Deadzone: {dz_pct}%");
-            let size_pct = (self.settings.touch_scale * 100.0).round() as i32;
-            let size_lbl = format!("Size: {size_pct}%");
-            draw_chip(
-                ui_alpha,
-                ui_text,
-                l.btn_gamepad,
-                &mode_lbl,
-                mode == TouchStickMode::Dynamic,
-                self.has_pointer && l.btn_gamepad.contains(mx, my),
-                ACCENT,
-                chip_px,
-                s,
-                1.0,
-            );
-            draw_chip(
-                ui_alpha,
-                ui_text,
-                l.btn_vibration,
-                &dz_lbl,
-                false,
-                self.has_pointer && l.btn_vibration.contains(mx, my),
-                GOLD,
-                chip_px,
-                s,
-                1.0,
-            );
-            draw_chip(
-                ui_alpha,
-                ui_text,
-                l.btn_deadzone,
-                &size_lbl,
-                false,
-                self.has_pointer && l.btn_deadzone.contains(mx, my),
-                SUCCESS,
-                chip_px,
-                s,
-                1.0,
-            );
-            let hand = TouchHandedness::from_setting(&self.settings.touch_handedness);
-            let op_pct = (self.settings.touch_opacity * 100.0).round() as i32;
-            draw_chip(
-                ui_alpha,
-                ui_text,
-                l.btn_touch_hand,
-                hand.label(),
-                hand == TouchHandedness::Left,
-                self.has_pointer && l.btn_touch_hand.contains(mx, my),
-                ACCENT,
-                chip_px,
-                s,
-                1.0,
-            );
-            draw_chip(
-                ui_alpha,
-                ui_text,
-                l.btn_touch_opacity,
-                &format!("Opacity: {op_pct}%"),
-                false,
-                self.has_pointer && l.btn_touch_opacity.contains(mx, my),
-                GOLD,
-                chip_px,
-                s,
-                1.0,
-            );
-            draw_chip(
-                ui_alpha,
-                ui_text,
-                l.btn_touch_haptics,
-                if self.settings.touch_haptics {
-                    "Haptics: ON"
-                } else {
-                    "Haptics: OFF"
-                },
-                self.settings.touch_haptics,
-                self.has_pointer && l.btn_touch_haptics.contains(mx, my),
-                SUCCESS,
-                chip_px,
-                s,
-                1.0,
-            );
-        } else {
-            draw_sec(ui_text, l.left_x, l.y4 - 6.0 * s, "Controller", "");
-            draw_chip(
-                ui_alpha,
-                ui_text,
-                l.btn_gamepad,
-                if self.settings.gamepad_enabled {
-                    "Gamepad: ON"
-                } else {
-                    "Gamepad: OFF"
-                },
-                self.settings.gamepad_enabled,
-                self.has_pointer && l.btn_gamepad.contains(mx, my),
-                SUCCESS,
-                chip_px,
-                s,
-                1.0,
-            );
-            draw_chip(
-                ui_alpha,
-                ui_text,
-                l.btn_vibration,
-                if self.settings.gamepad_vibration {
-                    "Vibration: ON"
-                } else {
-                    "Vibration: OFF"
-                },
-                self.settings.gamepad_vibration,
-                self.has_pointer && l.btn_vibration.contains(mx, my),
-                GOLD,
-                chip_px,
-                s,
-                1.0,
-            );
-            let deadzone_lbl = format!("Deadzone: {:.2}", self.settings.gamepad_deadzone);
-            draw_chip(
-                ui_alpha,
-                ui_text,
-                l.btn_deadzone,
-                &deadzone_lbl,
-                false,
-                self.has_pointer && l.btn_deadzone.contains(mx, my),
-                GOLD,
-                chip_px,
-                s,
-                1.0,
-            );
-        }
-
-        // Right column sliders
-        let arena_frac = ((self.settings.arena_margin - ARENA_MARGIN_MIN)
-            / (ARENA_MARGIN_MAX - ARENA_MARGIN_MIN))
-            .clamp(0.0, 1.0);
-        let arena_pct = (self.settings.arena_margin * 100.0).round() as i32;
-        draw_sec(
-            ui_text,
-            l.right_x,
-            l.top_y - 6.0 * s,
-            &format!("Arena Size: {arena_pct}%"),
-            "",
-        );
-        draw_arena_mark(ui_alpha, ui_text, l.arena_slider, s);
-        draw_slider(
-            ui_alpha,
-            l.arena_slider,
-            arena_frac,
-            ACCENT,
-            self.has_pointer && l.arena_slider.contains(mx, my),
-            self.active_slider == Some(SliderId::ArenaMargin),
-            false,
-            s,
-        );
-
-        {
-            let mus_pct = (self.settings.music_volume * 100.0).round() as i32;
-            draw_sec(
-                ui_text,
-                l.right_x,
-                l.top_y - 76.0 * s,
-                &format!("Music Volume: {mus_pct}%"),
-                "",
-            );
-            draw_slider(
-                ui_alpha,
-                l.music_slider,
-                self.settings.music_volume,
-                ACCENT,
-                self.has_pointer && l.music_slider.contains(mx, my),
-                self.active_slider == Some(SliderId::MusicVolume),
-                false,
-                s,
-            );
-
-            let sfx_pct = (self.settings.sfx_volume * 100.0).round() as i32;
-            draw_sec(
-                ui_text,
-                l.right_x,
-                l.top_y - 146.0 * s,
-                &format!("SFX Volume: {sfx_pct}%"),
-                "",
-            );
-            draw_slider(
-                ui_alpha,
-                l.sfx_slider,
-                self.settings.sfx_volume,
-                ACCENT,
-                self.has_pointer && l.sfx_slider.contains(mx, my),
-                self.active_slider == Some(SliderId::SfxVolume),
-                false,
-                s,
-            );
-        }
-
-        // Visual FX + Shake
-        draw_sec(
-            ui_text,
-            l.right_x,
-            l.r_fx_y - 6.0 * s,
-            "Feedback & Bloom",
-            "",
-        );
-        let shake_lbl = match self.settings.shake_level.as_str() {
-            "reduced" => "Shake: Reduced",
-            "off" => "Shake: Off",
-            _ => "Shake: Full",
-        };
-        draw_chip(
-            ui_alpha,
-            ui_text,
-            l.btn_shake,
-            shake_lbl,
-            self.settings.shake_level == "full",
-            self.has_pointer && l.btn_shake.contains(mx, my),
-            ACCENT,
-            chip_px,
-            s,
-            1.0,
-        );
-        draw_chip(
-            ui_alpha,
-            ui_text,
-            l.btn_fx,
-            if self.enable_advanced_fx {
-                "Advanced FX: ON"
-            } else {
-                "Advanced FX: OFF"
-            },
-            self.enable_advanced_fx,
-            self.has_pointer && l.btn_fx.contains(mx, my),
-            SUCCESS,
-            chip_px,
-            s,
-            1.0,
-        );
-
-        // Accessibility
-        draw_sec(ui_text, l.right_x, l.r_acc_y - 6.0 * s, "Accessibility", "");
-        draw_chip(
-            ui_alpha,
-            ui_text,
-            l.btn_motion,
-            if self.settings.reduced_motion {
-                "Motion: Low"
-            } else {
-                "Motion: Full"
-            },
-            self.settings.reduced_motion,
-            self.has_pointer && l.btn_motion.contains(mx, my),
-            GOLD,
-            chip_px,
-            s,
-            1.0,
-        );
-        draw_chip(
-            ui_alpha,
-            ui_text,
-            l.btn_colorblind,
-            if self.settings.colorblind_palette {
-                "Colorblind: ON"
-            } else {
-                "Colorblind: OFF"
-            },
-            self.settings.colorblind_palette,
-            self.has_pointer && l.btn_colorblind.contains(mx, my),
-            GOLD,
-            chip_px,
-            s,
-            1.0,
-        );
-        draw_chip(
-            ui_alpha,
-            ui_text,
-            l.btn_contrast,
-            if self.settings.high_contrast_hud {
-                "HUD Plate: ON"
-            } else {
-                "HUD Plate: OFF"
-            },
-            self.settings.high_contrast_hud,
-            self.has_pointer && l.btn_contrast.contains(mx, my),
-            GOLD,
-            chip_px,
-            s,
-            1.0,
-        );
-
-        draw_button(
-            ui_alpha,
-            ui_text,
-            l.back_btn,
-            &self.back_btn,
-            pt_px(14.5, s, 10.5),
-            s,
-        );
-        draw_icon(
-            IconId::NavBack,
-            l.back_btn.x + 20.0 * s,
-            l.back_btn.y + l.back_btn.h * 0.5,
-            8.0 * s,
-            ACCENT,
-            1.0,
-            self.t,
-            self.settings.reduced_motion,
-            ui_alpha,
-            ui_add,
-        );
-        // Leading Settings icons on Accessibility & Gameplay chips
-        for (rect, icon_id, col) in [
-            (l.btn_auto, IconId::SetAutofire, SUCCESS),
-            (l.btn_pod, IconId::SetPodStyle, [100, 220, 255]),
-            (l.btn_shake, IconId::SetShake, ACCENT),
-            (l.btn_fx, IconId::SetFx, SUCCESS),
-            (l.btn_motion, IconId::SetMotion, GOLD),
-            (l.btn_colorblind, IconId::SetColorblind, GOLD),
-            (l.btn_contrast, IconId::SetContrast, GOLD),
-        ] {
-            draw_icon(
-                icon_id,
-                rect.x + 12.0 * s,
-                rect.y + rect.h * 0.5,
-                6.5 * s,
-                col,
-                0.92,
-                self.t,
-                self.settings.reduced_motion,
-                ui_alpha,
-                ui_add,
-            );
-        }
-        if let Some(rect) = self.focused_rect(&l) {
-            let pad_x = 3.0 * s;
-            let pad_y = if rect.h <= 14.0 * s { 8.0 * s } else { 2.0 * s };
-            ui_alpha.panel_outline(
-                rect.x - pad_x,
-                rect.y - pad_y,
-                rect.w + pad_x * 2.0,
-                rect.h + pad_y * 2.0,
-                8.0 * s,
-                2.0 * s,
-                linear_rgba([205, 242, 255], 235, 1.25),
-            );
-        }
+        self.draw_page(ui_alpha, ui_add, ui_text, view_w, view_h);
     }
 }
 
@@ -3639,40 +2671,6 @@ struct PhoneSettingsLayout {
     sfx_slider: UiRect,
 }
 
-struct SettingsLayout {
-    s: f32,
-    panel: UiRect,
-    left_x: f32,
-    right_x: f32,
-    top_y: f32,
-    y1: f32,
-    y2: f32,
-    y3: f32,
-    y4: f32,
-    r_fx_y: f32,
-    r_acc_y: f32,
-    diff_btns: Vec<UiRect>,
-    map_btns: Vec<UiRect>,
-    disp_btns: Vec<UiRect>,
-    btn_auto: UiRect,
-    btn_pod: UiRect,
-    btn_gamepad: UiRect,
-    btn_vibration: UiRect,
-    btn_deadzone: UiRect,
-    btn_touch_hand: UiRect,
-    btn_touch_opacity: UiRect,
-    btn_touch_haptics: UiRect,
-    arena_slider: UiRect,
-    music_slider: UiRect,
-    sfx_slider: UiRect,
-    btn_shake: UiRect,
-    btn_fx: UiRect,
-    btn_motion: UiRect,
-    btn_colorblind: UiRect,
-    btn_contrast: UiRect,
-    back_btn: UiRect,
-}
-
 // ---------------------------------------------------------------------------
 // Guide Screen
 // ---------------------------------------------------------------------------
@@ -3725,9 +2723,10 @@ fn newer_powerup_text(key: &str) -> Option<(&'static str, String, &'static str, 
     })
 }
 
-const GUIDE_REGULAR_MODEL_KEYS: [&str; 11] = [
+const GUIDE_REGULAR_MODEL_KEYS: [&str; 17] = [
     "chaser", "bomber", "ranged", "sniper", "tank", "charger", "spitter", "flyer", "engineer",
-    "swarm", "egg_sac",
+    "swarm", "egg_sac", "sentinel", "splitter",
+    "tether", "burrower", "harvester", "conductor",
 ];
 const GUIDE_BOSS_MODEL_KEYS: [&str; 8] = [
     "boss_thunder",
@@ -3754,6 +2753,12 @@ fn spotlight_tip(key: &str) -> &'static str {
         "spitter" => "Turn away before the acid arms where you were heading.",
         "flyer" => "Step away from its pass line and slip between the darts.",
         "engineer" => "Get out from between its mines before the fence fires.",
+        "sentinel" => "Circle or dash behind its shield. Break it to stagger it.",
+        "splitter" => "Leave the slam ring, then finish every piece before they rejoin.",
+        "tether" => "Dash through the beam. Breaking one twin enrages the other.",
+        "burrower" => "Follow the crack, leave the ring, then hit it while it is stunned.",
+        "harvester" => "Destroy the thief to get its loot back, plus one.",
+        "conductor" => "Reach the back line: its mark ends when it dies or loses sight.",
         "boss_thunder" => "Dodge across the gaps between electric lines.",
         "boss_laser" => "Break the crystals to cut down the reflected beams.",
         "boss_trapmaster" => "Leave the molten pools and keep an escape lane.",
@@ -3888,7 +2893,7 @@ fn draw_enemy_guide_symbol(
             batch.polyline_closed(&points, thin, color);
             batch.line(x - 4.0 * scale, y, x + 4.0 * scale, y, thin, color);
         }
-        "splitter" => {
+        "elite_splitter" => {
             batch.line(x, y - 8.0 * scale, x, y - 1.0 * scale, thin, color);
             batch.line(
                 x,
@@ -4018,9 +3023,55 @@ fn draw_enemy_guide_symbol(
     true
 }
 
+/// The pictogram of a Basics or Systems row.
+fn guide_row_icon(key: &str) -> Option<IconId> {
+    Some(match key {
+        "goal" => IconId::AchIntoTheDeep,
+        "perfect_dodge" => IconId::AbDash,
+        "squads" => IconId::CommsThreat,
+        "break_gauge" => IconId::AchBossbreaker,
+        "boss_armor" => IconId::HudShield,
+        "shop" => IconId::CatUtility,
+        "scrap" => IconId::AchScavenger,
+        "levels" => IconId::HudScore,
+        "rarity" => IconId::HudNewHigh,
+        "cores" => IconId::CatOffense,
+        "surges" => IconId::PuDamage,
+        "weapon_marks" => IconId::PuWeapon,
+        "stardust" => IconId::AchStellarScore,
+        "rerolls" => IconId::NavRetry,
+        "signatures" => IconId::BossEnraged,
+        "mastery" => IconId::AchCatMastery,
+        "saving" => IconId::NavResume,
+        "sector_events" => IconId::GdEvents,
+        key if key.starts_with("evo_") => IconId::CatUltra,
+        key if key.starts_with("set") => IconId::CatRelic,
+        _ => return IconId::from_guide_key(key),
+    })
+}
+
+fn set_key(tag: Tag) -> &'static str {
+    match tag {
+        Tag::Gunner => "set_gunner",
+        Tag::Blast => "set_blast",
+        Tag::Swift => "set_swift",
+        Tag::Hull => "set_hull",
+        Tag::Storm => "set_storm",
+        Tag::Fortune => "set_fortune",
+    }
+}
+
+fn title_case(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_string() + &chars.as_str().to_lowercase()
+    })
+}
+
 pub struct GuideScreen {
     pub tab: GuideTab,
     pub page: usize,
+    pub input_device: InputDevice,
     t: f32,
     reduce_motion: bool,
     hovered_pos: [f32; 2],
@@ -4043,6 +3094,7 @@ impl Default for GuideScreen {
 impl GuideScreen {
     pub fn new() -> Self {
         Self {
+            input_device: InputDevice::default(),
             tab: GuideTab::Enemies,
             page: 0,
             t: 0.0,
@@ -4226,6 +3278,12 @@ impl GuideScreen {
             e("spitter", "Spitter", "SP", "Acid Mortar. Lobs acid pools across the ground you are heading to, and spits one aimed shot between lobs.", "The warning circles show where not to go. Change direction before they arm.", "It does not aim at you. It aims at where you will be."),
             e("flyer", "Flyer", "FL", "Strafing Run. Marks a line that passes beside you, flies it at speed and drops a string of slow darts toward your side.", "Move away from the line, or dash through a gap between the darts.", "Never rams what it can rake."),
             e("engineer", "Engineer", "EN", "Fence Builder. Plants delayed mines, links nearby pairs with an electric fence, shields allies, and fires an arc-bolt when mines are capped.", "Leave the line between its mines during the cyan warning, then focus the Engineer.", "Turns two mines into a wall."),
+            e("sentinel", "Sentinel", "SE", "Shield escort. A slow-turning shield stops shots and covers the guns behind it. Rams up close; from wave 16 plants for allies.", "Keep circling or dash past to hit its back. Piercing shots go through at half damage; blasts, arcs, blades and Ultra ignore it. Break it to stagger it, or strike just after a ram.", "It only ever looks where you were."),
+            e("splitter", "Splitter", "SP", "Heavy cell cluster. Slams the floor around itself. Destroyed, it breaks into three fast shards; any two still alive after five seconds rejoin into a smaller Splitter.", "Step out of the marked ring. After the break, hunt the shards down or get them to one. The smaller Splitter's pieces cannot rejoin.", "It has never once stayed dead the first time."),
+            e("tether", "Tether Twins", "TT", "Two craft joined by a beam. After a warning they swing apart, sweeping it across where you were. A lost twin enrages the other for 4 s.", "Dash through the beam, or walk out past either end. Break one first only if you can handle the other's rush.", "They have never been seen apart for long."),
+            e("burrower", "Burrower", "BU", "Drills under the floor, where nothing can hit it. A moving crack shows where it is. It stops, marks a ring and erupts inside it, then lies stunned for a moment.", "Leave the marked ring, or dash out as it fills. Hit it hard while it is stunned.", "You hear it before you believe it."),
+            e("harvester", "Harvester", "HA", "Flies to loose pickups and carries them off, but never one close to you. Fires weak single shots and breaks away when hit.", "Destroy it to get everything back plus one more. Decide whether the chase is worth leaving your ground.", "Everything on the floor is salvage."),
+            e("conductor", "Conductor", "CO", "Marks one ally with a line of light; that ally attacks far more often. Lobs a slow note that follows you.", "Destroy the Conductor, or lead the marked ally out of its reach or behind cover. One shot destroys a note.", "The orchestra plays to its tempo."),
             e("boss_thunder", "Boss: Storm Sovereign", "SS", "Chains rapid multi-blinks leaving energized electric tripwires, locks converging thunder cross-cages, and channels a Phase III spiral storm surge.", "Move during each vanish, step clear of the blink tripwires, and cross between the marked cage rails.", "A storm that turns every pause into a target."),
             e("boss_laser", "Boss: Prisma Overlord", "PO", "Sweeps opposed front-and-rear laser scissors (up to a 4-beam windmill), deploys destructible refraction crystals that split feeder beams into tri-lanes, and fires led prism fans.", "Rotate with the opposed sweep and shatter refraction crystals before they refract across the arena.", "Its charge shows the full danger arc before the sweep begins."),
             e("boss_trapmaster", "Boss: Forge Warden", "FW", "Sculpts horseshoe spike funnels and barricades synced with forge fans, lobs molten slag bombs that leave burning pools, and telegraphs Engineer call-ins.", "Exit the horseshoe mouth early, keep clear of molten pools, and interrupt its Engineer escort.", "It attacks the space you plan to occupy."),
@@ -4271,7 +3329,7 @@ impl GuideScreen {
                 accent: elite_affix_color("shielded"),
             },
             GuideEntry {
-                key: "splitter",
+                key: "elite_splitter",
                 name: "Elite: Splitter".to_string(),
                 icon: "SL",
                 what: format!("On death triggers a 0.35s mitosis fracture ring before splitting into {ELITE_SPLIT_COUNT} copies at {split_hp}% HP each."),
@@ -4379,21 +3437,40 @@ impl GuideScreen {
     }
 
     fn basics_entries() -> Vec<GuideEntry> {
+        use crate::input::bindings::{label, move_label, Action};
+        let keys = move_label();
+        let (dash, boost) = (label(Action::Dash), label(Action::Boost));
+        let (ultra, auto) = (label(Action::Ultra), label(Action::AutoFire));
         vec![
             GuideEntry {
+                key: "goal",
+                name: "The Goal & Endless".to_string(),
+                icon: "WN",
+                what: format!(
+                    "Beat the boss at wave {} to win the run. Then finish, or enter endless.",
+                    crate::sim::victory::FINAL_WAVE
+                ),
+                deal: format!(
+                    "Every {} endless waves is one Depth: enemies get tougher and hit harder.",
+                    crate::sim::victory::DEPTH_WAVES
+                ),
+                lore: "A win pays bonus Stardust once and stays yours, even if you fall later.".to_string(),
+                accent: GOLD,
+            },
+            GuideEntry {
                 key: "move",
-                name: "Movement & Dash (WASD / Left Stick + Space / A)".to_string(),
+                name: format!("Movement & Dash ({keys} / Left Stick + {dash} / A)"),
                 icon: "MV",
-                what: "Steer with WASD, arrows or the left stick. Dash with Space or A for brief invulnerability. Press F to switch between automatic and manual fire.".to_string(),
+                what: format!("Steer with {keys}, arrows or the left stick. Dash with {dash} or A for brief invulnerability. Press {auto} to switch between automatic and manual fire."),
                 deal: "Dash across enemy volleys or Brute telegraph lanes cleanly.".to_string(),
                 lore: "Inertia stays crisp unless Drift mutator is active.".to_string(),
                 accent: ACCENT,
             },
             GuideEntry {
                 key: "boost",
-                name: "Afterburner Boost (Shift) & Ultra Overdrive (Q / RMB)".to_string(),
+                name: format!("Afterburner Boost ({boost}) & Ultra Overdrive ({ultra} / RMB)"),
                 icon: "BS",
-                what: "Boost with Shift to move faster and take 35% less damage. Tap Q or right click to cycle Beam, Tri and Shock. Hold for 0.3s with 3 charges for Wave or 4 for Cataclysm.".to_string(),
+                what: format!("Boost with {boost} to move faster and take 35% less damage. Tap {ultra} or right click to cycle Beam, Tri and Shock. Hold for 0.3s with 3 charges for Wave or 4 for Cataclysm."),
                 deal: "Save 3-4 Ultra charges to shatter boss cages, wipe projectiles/hazards, and take over half of a boss's health. Bosses, elites and objectives charge Ultra; ordinary kills barely do.".to_string(),
                 lore: "Overdrive tiers scale from precision beam to sweeping crescent wave to full-arena cataclysm.".to_string(),
                 accent: GOLD,
@@ -4404,14 +3481,14 @@ impl GuideScreen {
                 icon: "CB",
                 what: "Rapid kills build Combo to 8x; the wave HUD names the enemy types in each mix. New roles arrive in stages, and bosses appear every 5th wave.".to_string(),
                 deal: "Read the enemy names under the wave number to learn each threat before later combinations. Boss clears grant Temp Boon + Perm Upgrade cards.".to_string(),
-                lore: "Achievements come from kills, bosses, dashes, arenas and more. Some are secret. They also unlock Hangar skins.".to_string(),
+                lore: "Achievements come from kills, bosses, dashes, arenas and more. Some are secret.".to_string(),
                 accent: SUCCESS,
             },
             GuideEntry {
                 key: "perfect_dodge",
                 name: "Perfect Dodge & Focus".to_string(),
                 icon: "PD",
-                what: "A dash that clips a lethal hit's edge is a Perfect Dodge: +150 score, +6 Ultra charge and Focus.".to_string(),
+                what: "A dash that clips a lethal hit's edge is a Perfect Dodge: +150 score, a little Ultra charge and Focus.".to_string(),
                 deal: "Focus slows enemies to about 30% speed for 0.85 s.".to_string(),
                 lore: "Perfect Dodges are counted in the run report and feed the letter grade.".to_string(),
                 accent: [235, 245, 160],
@@ -4467,6 +3544,33 @@ impl GuideScreen {
         };
         let mut out = vec![
             entry(
+                "shop",
+                "Salvage Station",
+                "$",
+                "Opens after waves 3, 8, 13... and after every boss.".to_string(),
+                "Lock a card to keep it for the next visit. Reroll to see new ones; the price rises each time.",
+                "Sell an item for part of its price. Buy out the shelf and the next reroll is free.",
+                [255, 196, 92],
+            ),
+            entry(
+                "scrap",
+                "Scrap",
+                "$",
+                "Kills, objectives, Perfect Dodges and cleared waves pay it.".to_string(),
+                "Elites pay more. Bosses pay a lump sum.",
+                "Scrap only lasts for the run.",
+                [255, 196, 92],
+            ),
+            entry(
+                "sets",
+                "Item Sets",
+                "##",
+                "Own 2, 4 or 6 items with a tag for a bonus.".to_string(),
+                "Owned tags show up more often in the shop.",
+                "Cursed items are strong and their cost is real. Selling removes both.",
+                [178, 140, 255],
+            ),
+            entry(
                 "levels",
                 "Levels & Milestones",
                 "LV",
@@ -4513,7 +3617,7 @@ impl GuideScreen {
                 "Weapon Marks",
                 "MK",
                 format!(
-                    "Collect a weapon again for MK II to V, +{:.0}% damage each.",
+                    "Collect a weapon again for MK II to V, +{:.0}% damage each. Each boss you beat also raises your own gun's mark.",
                     MASTERY_DAMAGE * 100.0
                 ),
                 "Marks last for the run.",
@@ -4522,11 +3626,11 @@ impl GuideScreen {
             ),
             GuideEntry {
                 key: "hangar",
-                name: format!("Hangar ({} Skins, {} Achievements)", SKINS.len(), ACHIEVEMENTS.len()),
+                name: format!("Hangar ({} Ships, {} Achievements)", SHIPS.len(), ACHIEVEMENTS.len()),
                 icon: "HG",
-                what: format!("Unlock {} pod skins via Wave, Score, Kill, Boss, or Achievement milestones.", SKINS.len()),
-                deal: "Equips recolor your pod, antenna, glow trail, and projectile palette.".to_string(),
-                lore: "Unlocked milestones save automatically after every run.".to_string(),
+                what: "Each ship has 4 variants. Flying a ship raises its mastery, which unlocks them.".to_string(),
+                deal: "Every variant has an upside and a downside. Stardust buys small permanent upgrades.".to_string(),
+                lore: "Daily Challenge uses the Standard variant with no mastery or upgrades.".to_string(),
                 accent: ACCENT,
             },
             GuideEntry {
@@ -4557,6 +3661,15 @@ impl GuideScreen {
                 accent: [194, 132, 255],
             },
             GuideEntry {
+                key: "sectors",
+                name: "Sectors".to_string(),
+                icon: "SC",
+                what: "8 sectors, each 5 waves and a boss. Then pick the next of 3.".to_string(),
+                deal: "More skulls, better reward. A ? hides its rule.".to_string(),
+                lore: "Some breaks hold an event with a choice. Daily runs share one route.".to_string(),
+                accent: [255, 140, 110],
+            },
+            GuideEntry {
                 key: "events",
                 name: "Arena Events (Meteor / Nebula / Solar Flare)".to_string(),
                 icon: "EV",
@@ -4569,7 +3682,7 @@ impl GuideScreen {
                 key: "stardust",
                 name: "Stardust & Permanent Upgrades".to_string(),
                 icon: "SD",
-                what: "Stardust is paid when a run ends: 4 per wave past the first, 1 per 8 kills, 20 per boss.".to_string(),
+                what: "Stardust is paid when a run ends: 4 per wave past the first, 1 per 8 kills, 20 per boss. Runs save at each wave clear and on Save & Quit.".to_string(),
                 deal: "Spend it in the Hangar's Upgrades tab.".to_string(),
                 lore: "Upgrades carry into every run; Daily Challenge ignores them.".to_string(),
                 accent: GOLD,
@@ -4665,6 +3778,50 @@ impl GuideScreen {
                 accent: [255, 110, 125],
             },
         ];
+        for tag in TAGS {
+            let bonus = tag.set_bonus();
+            out.push(GuideEntry {
+                key: set_key(tag),
+                name: format!("Set: {}", title_case(tag.label())),
+                icon: "##",
+                what: format!(
+                    "2 items: {}. 4 items: {}. 6 items: {}.",
+                    bonus[0].0.line(bonus[0].1),
+                    bonus[1].0.line(bonus[1].1),
+                    bonus[2].0.line(bonus[2].1)
+                ),
+                deal: format!("Every item tagged {} counts, copies too.", tag.label()),
+                lore: "The bonuses add up.".to_string(),
+                accent: tag.color(),
+            });
+        }
+        out.push(entry(
+            "mastery",
+            "Ship Mastery",
+            "MA",
+            "Each run gives XP to the ship you fly. Mastery runs from level 1 to 10.".to_string(),
+            "Higher levels unlock that ship's variants and add small perks.",
+            "Mastery is kept between runs.",
+            ACCENT,
+        ));
+        out.push(entry(
+            "saving",
+            "Saving",
+            "SV",
+            "A run is saved at each cleared wave and on Save & Quit.".to_string(),
+            "Press Continue on the title screen to pick it up.",
+            "Achievements, Stardust, upgrades and records are kept between runs.",
+            SUCCESS,
+        ));
+        out.push(entry(
+            "sector_events",
+            "Stops & Events",
+            "EV",
+            "Some breaks in a sector hold an event: trade, gamble, repair or take a risk.".to_string(),
+            "Read each choice. Leaving or refusing is safe where it is offered.",
+            "Events happen between waves, so take your time.",
+            [255, 212, 95],
+        ));
         for m in MUTATORS {
             out.push(GuideEntry {
                 key: m.id,
@@ -4697,7 +3854,9 @@ impl GuideScreen {
         let panel = UiRect::new(panel_x, panel_y, panel_w, panel_h);
 
         // Tabs sit below the title and subtitle, which are anchored to the panel top.
-        let top_y = panel_y + panel_h - 128.0 * s;
+        // Short screens drop the subtitle to make room for the rows.
+        let short = panel_h < 560.0 * s;
+        let top_y = panel_y + panel_h - if short { 96.0 } else { 128.0 } * s;
         let pad = 20.0 * s;
         let tab_gap = 8.0 * s;
         let tab_h = 44.0 * s;
@@ -4713,14 +3872,14 @@ impl GuideScreen {
         let btn_back = UiRect::new(panel_x + panel_w - back_w - pad, top_y, back_w, tab_h);
 
         // Fit as many rows as the space allows, then share that space evenly between them.
-        let row_top = top_y - 22.0 * s;
+        let row_top = top_y - if short { 8.0 } else { 22.0 } * s;
         let row_gap = 8.0 * s;
-        let nav_top = panel_y + 72.0 * s;
+        let nav_top = panel_y + if short { 62.0 } else { 72.0 } * s;
         let span = (row_top - nav_top).max(0.0);
         let rows_per_page =
-            (((span + row_gap) / (64.0 * s + row_gap)).floor() as usize).clamp(1, 5);
+            (((span + row_gap) / (74.0 * s + row_gap)).floor() as usize).clamp(1, 5);
         let row_h = ((span - row_gap * (rows_per_page - 1) as f32) / rows_per_page as f32)
-            .clamp(64.0 * s, 86.0 * s);
+            .clamp(64.0 * s, 104.0 * s);
 
         let btn_prev = UiRect::new(panel_x + 24.0 * s, panel_y + 14.0 * s, 118.0 * s, 42.0 * s);
         let btn_next = UiRect::new(
@@ -4745,6 +3904,7 @@ impl GuideScreen {
             row_h,
             row_gap,
             rows_per_page,
+            short,
         }
     }
 
@@ -4784,18 +3944,20 @@ impl GuideScreen {
                 "Hangar, achievements, mutators, daily runs, arena terrain, and events."
             }
         };
-        ui_text.draw(
-            sub,
-            FontId::Regular,
-            pt_px(12.0, s, 9.5),
-            l.cx,
-            l.panel.y + l.panel.h - 62.0 * s,
-            AlignX::Center,
-            AlignY::Center,
-            MUTED,
-            235,
-            true,
-        );
+        if !l.short {
+            ui_text.draw(
+                sub,
+                FontId::Regular,
+                pt_px(12.0, s, 9.5),
+                l.cx,
+                l.panel.y + l.panel.h - 62.0 * s,
+                AlignX::Center,
+                AlignY::Center,
+                MUTED,
+                235,
+                true,
+            );
+        }
 
         draw_panel(
             ui_alpha,
@@ -4968,7 +4130,7 @@ impl GuideScreen {
                         )
                     {
                         // Extra enemy-guide entries use semantic symbols instead of letter codes.
-                    } else if let Some(guide_icon) = IconId::from_guide_key(entry.key) {
+                    } else if let Some(guide_icon) = guide_row_icon(entry.key) {
                         // Replace legacy "MV"/"BS"/"CB"/"HG"/"DY"/"AR"/"RL"/"EV"/"MT" circles with 3D/SDF icons!
                         draw_icon(
                             guide_icon,
@@ -5012,58 +4174,65 @@ impl GuideScreen {
                 FontId::Bold,
                 pt_px(15.0, s, 11.0),
                 text_x,
-                y + l.row_h - 12.0 * s,
+                y + l.row_h - 7.0 * s,
                 AlignX::Left,
                 AlignY::Top,
                 TEXT,
                 255,
                 true,
             );
-            let line1 = match self.tab {
-                GuideTab::Systems => format!("About: {}  |  Tip: {}", entry.what, entry.deal),
-                GuideTab::Powerups | GuideTab::Basics => {
-                    format!("Effect: {}  |  Tip: {}", entry.what, entry.deal)
+            let (line1, line2) = match self.tab {
+                GuideTab::Enemies => (
+                    format!("THREAT: {}", entry.what),
+                    format!("COUNTER: {}", entry.deal),
+                ),
+                GuideTab::Systems => (
+                    format!("About: {}  |  Tip: {}", entry.what, entry.deal),
+                    format!("Note: {}", entry.lore),
+                ),
+                GuideTab::Powerups | GuideTab::Basics => (
+                    format!("Effect: {}  |  Tip: {}", entry.what, entry.deal),
+                    format!("Note: {}", entry.lore),
+                ),
+            };
+            let enemy = self.tab == GuideTab::Enemies;
+            // Wrap everything, and shrink until it fits the row. The note goes first if it must.
+            let top = y + l.row_h - 28.0 * s;
+            let room = l.row_h - 31.0 * s;
+            let mut px = pt_px(11.0, s, 9.0);
+            let (mut body, mut note);
+            loop {
+                body = fonts.wrap_lines(FontId::Regular, px, &line1, max_tw);
+                note = fonts.wrap_lines(FontId::Regular, px, &line2, max_tw);
+                if (body.len() + note.len()) as f32 * px * 1.18 <= room || px <= 8.0 {
+                    break;
                 }
-                GuideTab::Enemies => format!("THREAT: {}", entry.what),
-            };
-            let p1 = pt_px(11.0, s, 9.0);
-            ui_text.draw(
-                fonts.fit_text(FontId::Regular, p1, &line1, max_tw),
-                FontId::Regular,
-                p1,
-                text_x,
-                y + l.row_h - 38.0 * s,
-                AlignX::Left,
-                AlignY::Top,
-                [192, 208, 228],
-                245,
-                false,
-            );
-            let line2 = match self.tab {
-                GuideTab::Enemies => format!("COUNTER: {}", entry.deal),
-                _ => format!("Note: {}", entry.lore),
-            };
-            let p2 = pt_px(10.0, s, 8.5);
-            ui_text.draw(
-                fonts.fit_text(FontId::Regular, p2, &line2, max_tw),
-                FontId::Regular,
-                p2,
-                text_x,
-                y + l.row_h - 60.0 * s,
-                AlignX::Left,
-                AlignY::Top,
-                if self.tab == GuideTab::Enemies {
-                    [204, 219, 238]
-                } else {
-                    MUTED
-                },
-                if self.tab == GuideTab::Enemies {
-                    245
-                } else {
-                    220
-                },
-                false,
-            );
+                px = (px * 0.94).max(8.0);
+            }
+            let step = px * 1.18;
+            let fits = ((room / step).floor() as usize).max(1);
+            if !enemy && body.len() + note.len() > fits {
+                note.clear();
+            }
+            let note_color = if enemy { [204, 219, 238] } else { MUTED };
+            let lines = body
+                .into_iter()
+                .map(|t| (t, [192, 208, 228]))
+                .chain(note.into_iter().map(|t| (t, note_color)));
+            for (n, (line, color)) in lines.take(fits).enumerate() {
+                ui_text.draw(
+                    line,
+                    FontId::Regular,
+                    px,
+                    text_x,
+                    top - n as f32 * step,
+                    AlignX::Left,
+                    AlignY::Top,
+                    color,
+                    245,
+                    false,
+                );
+            }
         }
 
         let nav_px = pt_px(13.0, s, 10.0);
@@ -5072,10 +4241,14 @@ impl GuideScreen {
 
         ui_text.draw(
             format!(
-                "Page {}/{}   |   Left/Right to browse   |   {} entries",
+                "Page {}/{}   |   {}",
                 page + 1,
                 total_pages,
-                entries.len()
+                match self.input_device {
+                    InputDevice::KeyboardMouse => "Left/Right: page  Tab: section  Esc: back",
+                    InputDevice::Gamepad => "D-pad: page  RB: section  B: back",
+                    InputDevice::Touch => "Tap Prev or Next to turn the page",
+                }
             ),
             FontId::Regular,
             pt_px(11.0, s, 9.0),
@@ -5105,6 +4278,7 @@ struct GuideLayout {
     row_h: f32,
     row_gap: f32,
     rows_per_page: usize,
+    short: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -5115,15 +4289,10 @@ struct GuideLayout {
 pub enum PauseAction {
     None,
     Resume,
-    QuitToMenu,
-}
-
-/// One owned mutation, evolution or core on the status panel.
-struct BuildRow {
-    name: &'static str,
-    level: String,
-    effect: String,
-    accent: [u8; 3],
+    Settings,
+    Restart,
+    SaveAndQuit,
+    EndRun,
 }
 
 /// Snapshot of the ship taken when the game pauses.
@@ -5136,36 +4305,18 @@ struct ShipStatus {
     build: Vec<BuildRow>,
 }
 
+/// Focus index of the "Show Build" button, after Resume, Settings, Restart, Save and End.
+const PAGE_BUTTON: usize = 5;
+
 impl ShipStatus {
     fn from_sim(sim: &SimState) -> Self {
-        let owned = &sim.mutations;
-        let mut build = Vec::new();
-        for evo in EVOLUTIONS.iter().filter(|e| owned.stacks_of(e.def.key) > 0) {
-            build.push(BuildRow {
-                name: evo.def.title,
-                level: "EVO".to_string(),
-                effect: evolution_effect(evo.def.key, evo.def.desc).to_string(),
-                accent: GOLD,
-            });
-        }
-        for def in MUTATIONS.iter().chain(CORES) {
-            let level = owned.stacks_of(def.key);
-            if level > 0 {
-                build.push(BuildRow {
-                    name: def.title,
-                    level: format!("{level}/{}", max_stacks(def.key)),
-                    effect: level_effect(def.key, level),
-                    accent: def.accent,
-                });
-            }
-        }
         Self {
             sheet: sim.stat_sheet(),
             xp: sim.xp,
             xp_next: sim.xp_next.max(1),
             hull: sim.player.hp.max(0),
             shield: sim.player.shield.max(0),
-            build,
+            build: build_list::rows(sim),
         }
     }
 
@@ -5196,21 +4347,6 @@ impl ShipStatus {
     }
 }
 
-/// Evolutions have one level, so the panel states their effect in a few words.
-fn evolution_effect(key: &str, desc: &'static str) -> &'static str {
-    match key {
-        "evo_storm_lattice" => "Hits 5 foes every 2.2 s",
-        "evo_bullet_tempest" => "14-way ring every 12 shots",
-        "evo_solar_halo" => "Solar pulse every 1.5 s",
-        "evo_singularity_lance" => "Huge bolt every 7 shots",
-        "evo_swarm_carrier" => "5 missiles every 3 s",
-        "evo_phantom_drive" => "Dash echoes explode",
-        "evo_absolute_zero" => "Freezes foes every 5 s",
-        "evo_reaper_protocol" => "+3% per kill, up to +45%",
-        _ => desc,
-    }
-}
-
 fn roman(n: u8) -> &'static str {
     ["", "I", "II", "III", "IV", "V"][n.min(5) as usize]
 }
@@ -5222,17 +4358,27 @@ struct PauseLayout {
     menu: UiRect,
     status: Option<UiRect>,
     resume: UiRect,
+    settings: UiRect,
+    restart: UiRect,
     quit: UiRect,
+    end: UiRect,
     page: Option<UiRect>,
 }
 
 pub struct PauseScreen {
+    pub input_device: InputDevice,
     btn_resume: ButtonStyle,
+    btn_settings: ButtonStyle,
+    btn_restart: ButtonStyle,
     btn_quit: ButtonStyle,
+    btn_end: ButtonStyle,
     btn_page: ButtonStyle,
     status: Option<ShipStatus>,
+    route: Option<crate::ui::sector_choice::Route>,
     /// On small screens the status panel has two pages.
     build_page: bool,
+    /// First row of the build list shown.
+    build_scroll: usize,
     compact: bool,
     focus: usize,
     hovered_pos: [f32; 2],
@@ -5248,11 +4394,17 @@ impl Default for PauseScreen {
 impl PauseScreen {
     pub fn new() -> Self {
         Self {
+            input_device: InputDevice::default(),
             btn_resume: ButtonStyle::new("Resume", [60, 145, 195], ACCENT),
-            btn_quit: ButtonStyle::new("Main Menu", [145, 70, 88], [215, 100, 120]),
+            btn_settings: ButtonStyle::new("Settings", [70, 110, 150], [115, 165, 220]),
+            btn_restart: ButtonStyle::new("Restart", [70, 110, 150], [115, 165, 220]),
+            btn_quit: ButtonStyle::new("Save & Quit", [70, 110, 150], [115, 165, 220]),
+            btn_end: ButtonStyle::new("End Run", [145, 70, 88], [215, 100, 120]),
             btn_page: ButtonStyle::new("Show Build", PANEL, ACCENT),
             status: None,
+            route: None,
             build_page: false,
+            build_scroll: 0,
             compact: false,
             focus: 0,
             hovered_pos: [0.0, 0.0],
@@ -5263,11 +4415,18 @@ impl PauseScreen {
     pub fn open(&mut self) {
         self.focus = 0;
         self.build_page = false;
+        self.build_scroll = 0;
+    }
+
+    /// Puts focus back on Settings after returning from it.
+    pub fn focus_settings(&mut self) {
+        self.focus = 1;
     }
 
     /// Takes the numbers shown on the SHIP STATUS panel. `None` hides the panel.
     pub fn set_sim(&mut self, sim: Option<&SimState>) {
         self.status = sim.map(ShipStatus::from_sim);
+        self.route = sim.map(crate::ui::sector_choice::Route::of);
     }
 
     fn toggle_page(&mut self) {
@@ -5286,18 +4445,28 @@ impl PauseScreen {
         }
         let l = self.layout(view_w, view_h);
         self.compact = l.page.is_some();
-        if !self.compact && self.focus > 1 {
+        if let (Some(status), Some((view, _))) = (&self.status, self.build_view(&l)) {
+            self.build_scroll = self.build_scroll.min(build_list::max_scroll(&status.build, &view));
+        }
+        if !self.compact && self.focus > PAGE_BUTTON - 1 {
             self.focus = 0;
         }
         let [mx, my] = self.hovered_pos;
-        let over = |r: UiRect| self.has_pointer && r.contains(mx, my);
-        let (on_res, on_quit, on_page) = (over(l.resume), over(l.quit), l.page.is_some_and(over));
-        self.btn_resume.focused = self.focus == 0;
-        self.btn_quit.focused = self.focus == 1;
-        self.btn_page.focused = self.focus == 2;
-        self.btn_resume.update_hover(on_res, dt, reduce_motion);
-        self.btn_quit.update_hover(on_quit, dt, reduce_motion);
-        self.btn_page.update_hover(on_page, dt, reduce_motion);
+        let pointer = self.has_pointer.then_some((mx, my));
+        let focus = self.focus;
+        let buttons = [
+            (&mut self.btn_resume, Some(l.resume)),
+            (&mut self.btn_settings, Some(l.settings)),
+            (&mut self.btn_restart, Some(l.restart)),
+            (&mut self.btn_quit, Some(l.quit)),
+            (&mut self.btn_end, Some(l.end)),
+            (&mut self.btn_page, l.page),
+        ];
+        for (i, (button, rect)) in buttons.into_iter().enumerate() {
+            button.focused = focus == i;
+            let over = rect.is_some_and(|r| pointer.is_some_and(|(x, y)| r.contains(x, y)));
+            button.update_hover(over, dt, reduce_motion);
+        }
     }
 
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
@@ -5307,11 +4476,21 @@ impl PauseScreen {
 
     pub fn on_mouse_press(&mut self, x: f32, y: f32, view_w: u32, view_h: u32) -> PauseAction {
         let l = self.layout(view_w, view_h);
+        self.press_build(x, y, &l);
         if l.resume.contains(x, y) {
             return PauseAction::Resume;
         }
+        if l.settings.contains(x, y) {
+            return PauseAction::Settings;
+        }
+        if l.restart.contains(x, y) {
+            return PauseAction::Restart;
+        }
         if l.quit.contains(x, y) {
-            return PauseAction::QuitToMenu;
+            return PauseAction::SaveAndQuit;
+        }
+        if l.end.contains(x, y) {
+            return PauseAction::EndRun;
         }
         if l.page.is_some_and(|r| r.contains(x, y)) {
             self.toggle_page();
@@ -5324,13 +4503,16 @@ impl PauseScreen {
             return PauseAction::Resume;
         }
         if move_vert != 0 {
-            let count = if self.compact { 3 } else { 2 };
+            let count = if self.compact { PAGE_BUTTON + 1 } else { PAGE_BUTTON } as isize;
             self.focus = (self.focus as isize + move_vert).rem_euclid(count) as usize;
         }
         if activate {
             match self.focus {
                 0 => return PauseAction::Resume,
-                1 => return PauseAction::QuitToMenu,
+                1 => return PauseAction::Settings,
+                2 => return PauseAction::Restart,
+                3 => return PauseAction::SaveAndQuit,
+                4 => return PauseAction::EndRun,
                 _ => self.toggle_page(),
             }
         }
@@ -5345,10 +4527,10 @@ impl PauseScreen {
             let s = ui_scale(view_w, view_h).min(safe.h / 280.0);
             let bw = (226.0 * s).min(safe.w * 0.72);
             let bh = 46.0 * s;
-            let resume = UiRect::new(cx - bw * 0.5, cy + 6.0 * s, bw, bh);
-            let quit = UiRect::new(cx - bw * 0.5, cy - 48.0 * s, bw, bh);
+            let row = |i: f32| UiRect::new(cx - bw * 0.5, cy + (60.0 - 54.0 * i) * s, bw, bh);
+            let [resume, settings, restart, quit, end] = [0.0, 1.0, 2.0, 3.0, 4.0].map(row);
             let pw = (410.0 * s).min(safe.w - 20.0 * s);
-            let bottom = quit.y - 74.0 * s;
+            let bottom = end.y - 74.0 * s;
             let menu = UiRect::new(cx - pw * 0.5, bottom, pw, resume.y + bh + 76.0 * s - bottom);
             return PauseLayout {
                 s,
@@ -5356,7 +4538,10 @@ impl PauseScreen {
                 menu,
                 status: None,
                 resume,
+                settings,
+                restart,
                 quit,
+                end,
                 page: None,
             };
         }
@@ -5365,7 +4550,7 @@ impl PauseScreen {
         // Design sizes: menu column, status panel and the space between them.
         let (mw, sw, sh, gap) = match (wide, compact) {
             (true, false) => (260.0, 700.0, 540.0, 14.0),
-            (true, true) => (180.0, 520.0, 320.0, 10.0),
+            (true, true) => (300.0, 520.0, 320.0, 10.0),
             _ => (520.0, 520.0, 320.0, 10.0),
         };
         let (tw, th) = if wide {
@@ -5373,11 +4558,13 @@ impl PauseScreen {
         } else {
             (sw, sh + gap + 190.0)
         };
+        // Room above the panels for the route line.
+        let rh = if self.route.is_some() { 46.0 } else { 0.0 };
         let s = (safe.w / (tw + 16.0))
-            .min(safe.h / (th + if compact { 12.0 } else { 40.0 }))
+            .min(safe.h / (th + rh + if compact { 12.0 } else { 40.0 }))
             .min(if compact { 2.0 * d } else { 1.6 * d });
         let left = cx - tw * s * 0.5;
-        let bottom = cy - th * s * 0.5;
+        let bottom = cy - (th + rh) * s * 0.5;
         let (menu, status) = if wide {
             (
                 UiRect::new(left, bottom, mw * s, sh * s),
@@ -5389,24 +4576,53 @@ impl PauseScreen {
                 UiRect::new(left, bottom + (190.0 + gap) * s, sw * s, sh * s),
             )
         };
-        let bw = (menu.w - 28.0 * s).min(232.0 * s);
         let bh = 42.0 * s;
-        let bx = menu.x + (menu.w - bw) * 0.5;
         let first = menu.y + menu.h - (if compact { 66.0 } else { 150.0 }) * s - bh;
         let step = bh + 10.0 * s;
-        let resume = UiRect::new(bx, first, bw, bh);
-        let quit = UiRect::new(bx, first - step, bw, bh);
-        let page = compact.then(|| {
-            let y = if wide { menu.y + 16.0 * s } else { first - 2.0 * step };
-            UiRect::new(bx, y, bw, bh)
-        });
+        let [resume, settings, restart, quit, end, page] = if !compact {
+            // One column.
+            let bw = (menu.w - 28.0 * s).min(232.0 * s);
+            let x = menu.x + (menu.w - bw) * 0.5;
+            std::array::from_fn(|i| UiRect::new(x, first - i as f32 * step, bw, bh))
+        } else if wide {
+            // Phones: Resume and the build page span the menu, the rest sit in pairs.
+            let full = menu.w - 24.0 * s;
+            let half = (full - 10.0 * s) * 0.5;
+            let x = menu.x + 12.0 * s;
+            let at = |col: f32, row: f32, w: f32| {
+                UiRect::new(x + col * (half + 10.0 * s), first - row * step, w, bh)
+            };
+            [
+                at(0.0, 0.0, full),
+                at(0.0, 1.0, half),
+                at(1.0, 1.0, half),
+                at(0.0, 2.0, half),
+                at(1.0, 2.0, half),
+                at(0.0, 3.0, full),
+            ]
+        } else {
+            // The short menu under the panel holds three buttons to a row.
+            let w = (menu.w - 48.0 * s) / 3.0;
+            std::array::from_fn(|i| {
+                UiRect::new(
+                    menu.x + 14.0 * s + (i % 3) as f32 * (w + 10.0 * s),
+                    first - (i / 3) as f32 * step,
+                    w,
+                    bh,
+                )
+            })
+        };
+        let page = compact.then_some(page);
         PauseLayout {
             s,
             compact,
             menu,
             status: Some(status),
             resume,
+            settings,
+            restart,
             quit,
+            end,
             page,
         }
     }
@@ -5427,6 +4643,11 @@ impl PauseScreen {
         let h = view_h as f32;
         let dim = if l.status.is_some() { 215 } else { 170 };
         ui_alpha.panel(0.0, 0.0, w, h, 0.0, linear_rgba([4, 8, 16], dim, 1.0));
+
+        if let (Some(route), Some(status)) = (&self.route, l.status) {
+            let top = (status.y + status.h).max(l.menu.y + l.menu.h);
+            route.draw(w * 0.5, top + 16.0 * s, w * 0.92, s, ui_alpha, ui_text, fonts);
+        }
 
         // Panel framing the title, the choices and the key hints.
         let p = l.menu;
@@ -5480,7 +4701,10 @@ impl PauseScreen {
         let bpx = pt_px(15.5, s, 11.0);
         let mut buttons = vec![
             (l.resume, &self.btn_resume, Some((IconId::NavResume, [100, 220, 255]))),
-            (l.quit, &self.btn_quit, Some((IconId::NavQuit, [200, 70, 90]))),
+            (l.settings, &self.btn_settings, Some((IconId::NavSettings, [150, 200, 240]))),
+            (l.restart, &self.btn_restart, Some((IconId::NavRetry, [150, 200, 240]))),
+            (l.quit, &self.btn_quit, Some((IconId::NavHangar, [150, 200, 240]))),
+            (l.end, &self.btn_end, Some((IconId::NavQuit, [200, 70, 90]))),
         ];
         if let Some(r) = l.page {
             buttons.push((r, &self.btn_page, None));
@@ -5488,11 +4712,13 @@ impl PauseScreen {
         for (rect, style, icon) in buttons {
             draw_button(ui_alpha, ui_text, rect, style, bpx, s);
             if let Some((icon, color)) = icon {
+                // Paired buttons are narrow: the icon sits closer to the edge.
+                let (inset, size) = if rect.w < 160.0 * s { (14.0, 7.0) } else { (22.0, 8.5) };
                 draw_icon(
                     icon,
-                    rect.x + 22.0 * s,
+                    rect.x + inset * s,
                     rect.y + rect.h * 0.5,
-                    8.5 * s,
+                    size * s,
                     color,
                     1.0,
                     0.0,
@@ -5507,12 +4733,18 @@ impl PauseScreen {
             self.draw_status(status, rect, s, l.compact, ui_alpha, ui_text, fonts);
         }
 
-        // Key hints as keycaps with their action. Small screens are touch screens: no hints.
-        if l.compact {
+        // Key hints as keycaps with their action. Small and touch screens show none.
+        if l.compact || self.input_device == InputDevice::Touch {
             return;
         }
         let hint_px = pt_px(10.5, s, 9.0);
-        let hints = [("ESC", "Back"), ("UP DOWN", "Move"), ("ENTER", "Select")];
+        let d = self.input_device;
+        let (back, confirm) = (
+            back_label(d).to_ascii_uppercase(),
+            confirm_label(d).to_ascii_uppercase(),
+        );
+        let moves = if d == InputDevice::Gamepad { "D-PAD" } else { "UP DOWN" };
+        let hints = [(back.as_str(), "Back"), (moves, "Move"), (confirm.as_str(), "Select")];
         let cap_h = 18.0 * s;
         let items: Vec<(f32, f32, &str, &str)> = hints
             .iter()
@@ -5635,15 +4867,8 @@ impl PauseScreen {
         }
 
         if compact && self.build_page {
-            put(ui_text, "BUILD", FontId::Bold, 13.0, 18.0, 58.0, AlignX::Left, GOLD, 200.0);
-            let rows = status.build.len().div_ceil(2).max(1);
-            let row_h = (232.0 / rows as f32).min(22.0);
-            let col_w = (width - 36.0 - 12.0) * 0.5;
-            for (i, row) in status.build.iter().enumerate() {
-                let x = 18.0 + (i / rows) as f32 * (col_w + 12.0);
-                let y = 80.0 + (i % rows) as f32 * row_h;
-                Self::build_row(&put, ui_text, row, x, y, row_h, col_w);
-            }
+            let view = ListView::of(true, width, r.h / s);
+            build_list::draw(&status.build, &view, self.build_scroll, r, s, ui_alpha, ui_text, fonts);
         } else {
             let (lx, lw, mut y, step) = if compact {
                 (18.0, 232.0, 60.0, 24.0)
@@ -5690,39 +4915,41 @@ impl PauseScreen {
                 y += if compact { 24.0 } else { 20.0 };
             }
             if !compact {
-                let x = 312.0;
-                let w = width - x - 18.0;
-                put(ui_text, "BUILD", FontId::Bold, 13.0, x, 68.0, AlignX::Left, GOLD, w);
-                let row_h = (432.0 / status.build.len().max(1) as f32).min(22.0);
-                for (i, row) in status.build.iter().enumerate() {
-                    let y = 94.0 + i as f32 * row_h;
-                    Self::build_row(&put, ui_text, row, x, y, row_h, w);
-                }
+                let view = ListView::of(false, width, r.h / s);
+                build_list::draw(&status.build, &view, self.build_scroll, r, s, ui_alpha, ui_text, fonts);
             }
-        }
-        if status.build.is_empty() && (!compact || self.build_page) {
-            let (x, y) = if compact { (18.0, 82.0) } else { (312.0, 94.0) };
-            put(ui_text, "No mutations yet.", FontId::Regular, 13.0, x, y, AlignX::Left, MUTED, 260.0);
         }
     }
 
-    /// Name, level and effect on one line, `w` design units wide.
-    #[allow(clippy::type_complexity)]
-    fn build_row(
-        put: &dyn Fn(&mut TextBatch, &str, FontId, f32, f32, f32, AlignX, [u8; 3], f32),
-        text: &mut TextBatch,
-        row: &BuildRow,
-        x: f32,
-        y: f32,
-        row_h: f32,
-        w: f32,
-    ) {
-        let px = (row_h * 0.82).clamp(10.0, 13.0);
-        let name_w = (w * 0.36).min(128.0);
-        put(text, row.name, FontId::Bold, px, x, y, AlignX::Left, row.accent, name_w);
-        put(text, &row.level, FontId::Bold, px, x + name_w + 44.0, y, AlignX::Right, TEXT, 44.0);
-        let ex = name_w + 52.0;
-        put(text, &row.effect, FontId::Regular, px, x + ex, y, AlignX::Left, MUTED, w - ex);
+    /// The build list of the open layout and the panel it sits on, when it is on screen.
+    fn build_view(&self, l: &PauseLayout) -> Option<(ListView, UiRect)> {
+        let panel = l.status.filter(|_| self.status.is_some())?;
+        if l.page.is_some() && !self.build_page {
+            return None;
+        }
+        Some((ListView::of(l.compact, panel.w / l.s, panel.h / l.s), panel))
+    }
+
+    /// Whether the build list is on screen.
+    pub fn build_visible(&self) -> bool {
+        self.status.is_some() && (!self.compact || self.build_page)
+    }
+
+    /// Scrolls the build list by rows (mouse wheel, Left and Right).
+    pub fn scroll_build(&mut self, rows: isize) {
+        self.build_scroll = self.build_scroll.saturating_add_signed(rows);
+    }
+
+    /// A press on the list's scroll buttons.
+    fn press_build(&mut self, x: f32, y: f32, l: &PauseLayout) {
+        if let Some((view, panel)) = self.build_view(l) {
+            let [up, down] = view.buttons(panel, l.s);
+            if up.contains(x, y) {
+                self.scroll_build(-4);
+            } else if down.contains(x, y) {
+                self.scroll_build(4);
+            }
+        }
     }
 }
 
@@ -5750,7 +4977,9 @@ pub struct GameOverScreen {
     pub daily_summary: String,
     pub daily_is_best: bool,
     pub save_notice: Option<&'static str>,
-    /// Names of achievements and skins unlocked by this run.
+    /// Mastery earned by the ship just flown.
+    pub mastery: Option<MasteryGain>,
+    /// Names of achievements unlocked by this run.
     pub achievements: Vec<String>,
     /// Lines for the closest locked achievements, e.g. "Duke of Dash: 80 / 100".
     pub near: Vec<String>,
@@ -5759,8 +4988,13 @@ pub struct GameOverScreen {
     pub stardust_total: i32,
     /// Mutations owned at the end of the run as (key, level).
     pub build: Vec<(String, u8)>,
+    /// Shop items owned at the end, as shown names.
+    pub items: Vec<String>,
     pub perfect_dodges: u32,
     pub bosses_defeated: i32,
+    /// The run beat the final boss, and the endless Depth it then reached.
+    pub won: bool,
+    pub depth: i32,
 
     reveal_t: f32,
     reveal_total: f32,
@@ -5796,11 +5030,15 @@ impl GameOverScreen {
             achievements: Vec::new(),
             save_notice: None,
             near: Vec::new(),
+            mastery: None,
             stardust_gain: 0,
             stardust_total: 0,
             build: Vec::new(),
+            items: Vec::new(),
             perfect_dodges: 0,
             bosses_defeated: 0,
+            won: false,
+            depth: 0,
             reveal_t: 0.0,
             reveal_total: GAME_OVER_REVEAL_S.max(0.5),
             key_guard_released: false,
@@ -5829,6 +5067,7 @@ impl GameOverScreen {
         any_confirm_held: bool,
     ) {
         self.achievements = unlocked.to_vec();
+        self.mastery = None;
         self.near = near.to_vec();
         self.score = score;
         self.wave = wave;
@@ -5836,6 +5075,7 @@ impl GameOverScreen {
         self.kills = kills;
         self.best_combo = best_combo;
         self.save_notice = None;
+        self.items.clear();
         self.is_new_high = outcome.saved && outcome.is_new_best;
         self.rank = if outcome.saved { outcome.rank } else { 0 };
         self.points_to_next = outcome.points_to_next;
@@ -5970,7 +5210,7 @@ impl GameOverScreen {
 
     fn btn_rects(view_w: u32, view_h: u32) -> (UiRect, UiRect, f32) {
         let safe = ui_safe_rect(view_w, view_h);
-        let s = ui_scale(view_w, view_h).min(safe.h / 460.0);
+        let s = ui_scale(view_w, view_h).min(safe.h / 530.0);
         let cx = safe.x + safe.w * 0.5;
         let cy = safe.y + safe.h * 0.5 - 245.0 * s;
         let bw = (180.0 * s).min(safe.w * 0.42);
@@ -6010,14 +5250,14 @@ impl GameOverScreen {
         // Title sits above the run report panel.
         let a_title = self.stage(0.08, 0.35);
         ui_text.draw_hdr(
-            "GAME OVER",
+            if self.won { "VICTORY" } else { "GAME OVER" },
             FontId::Head,
             pt_px(42.0, s, 26.0),
             cx,
             cy + 236.0 * s - (1.0 - a_title) * rise,
             AlignX::Center,
             AlignY::Center,
-            [255, 110, 125],
+            if self.won { GOLD } else { [255, 110, 125] },
             1.15 * a_title,
             true,
         );
@@ -6036,12 +5276,17 @@ impl GameOverScreen {
         };
         let dust_row = self.stardust_gain > 0 || self.stardust_total > 0;
         let new_high_row = self.is_new_high;
-        let near_lines: Vec<String> = self.near.iter().take(2).cloned().collect();
+        let mut near_lines: Vec<String> = self.near.iter().take(2).cloned().collect();
+        let mut unlocked = self.mastery.as_ref().map_or_else(Vec::new, |m| m.unlocked.clone());
+        unlocked.extend(self.achievements.iter().cloned());
         let mut rows_h = header_h + tile_block_h;
         if !self.build.is_empty() {
             rows_h += 32.0 * s;
         }
         if daily_row.is_some() {
+            rows_h += row_h;
+        }
+        if !self.items.is_empty() {
             rows_h += row_h;
         }
         if new_high_row {
@@ -6050,8 +5295,11 @@ impl GameOverScreen {
         if dust_row {
             rows_h += row_h + 6.0 * s;
         }
-        if !self.achievements.is_empty() {
+        if !unlocked.is_empty() {
             rows_h += row_h;
+        }
+        if self.mastery.is_some() {
+            rows_h += 24.0 * s;
         }
         if self.save_notice.is_some() {
             rows_h += row_h;
@@ -6059,6 +5307,10 @@ impl GameOverScreen {
         if self.final_hit.is_some() {
             // The hit line and the tip line.
             rows_h += row_h * 2.0;
+        }
+        // Hints give way first when the report would reach the buttons.
+        while !near_lines.is_empty() && rows_h + near_lines.len() as f32 * 18.0 * s > 362.0 * s {
+            near_lines.pop();
         }
         rows_h += near_lines.len() as f32 * 18.0 * s;
         let panel_h = rows_h + 30.0 * s;
@@ -6177,7 +5429,11 @@ impl GameOverScreen {
             (235.0 * a_score) as u8,
             true,
         );
-        let wave_line = format!("Wave {} reached", self.wave);
+        let wave_line = if self.depth > 0 {
+            format!("Wave {} reached  ·  Depth {}", self.wave, self.depth)
+        } else {
+            format!("Wave {} reached", self.wave)
+        };
         ui_text.draw(
             fit_line_to_width(&wave_line, pt_px(12.5, s, 10.0), text_w, true),
             FontId::Bold,
@@ -6254,7 +5510,8 @@ impl GameOverScreen {
             let chip_px = pt_px(10.5, s, 9.0);
             let chip_h = 20.0 * s;
             let gap = 6.0 * s;
-            let max_w = panel.w - 2.0 * pad_x;
+            // Leaves room for the "+N more" chip.
+            let max_w = panel.w - 2.0 * pad_x - 90.0 * s;
             let mut chips: Vec<(String, [u8; 3], f32)> = Vec::new();
             let mut total = 0.0;
             let mut hidden = 0usize;
@@ -6301,6 +5558,44 @@ impl GameOverScreen {
                 x += cw + gap;
             }
             cursor = chip_y - 12.0 * s;
+        }
+
+        if let Some(m) = &self.mastery {
+            // Ship name, level and an animated bar toward the next level.
+            let t = self.stage(0.40, 0.95);
+            let shown = m.from_xp + ((m.to_xp - m.from_xp) as f32 * t).round() as i32;
+            let level = level_for_xp(shown);
+            let frac = level_fraction(shown);
+            let px = pt_px(11.5, s, 9.5);
+            let y = cursor - 10.0 * s;
+            let name = format!("{}  Lv {level}", ship(m.ship).name);
+            ui_text.draw(
+                fit_line_to_width(&name, px, inner_w * 0.34, true),
+                FontId::Bold,
+                px,
+                panel.x + pad_x,
+                y,
+                AlignX::Left,
+                AlignY::Center,
+                TEXT,
+                alpha_rows,
+                true,
+            );
+            let bar = UiRect::new(panel.x + pad_x + inner_w * 0.36, y - 5.0 * s, inner_w * 0.46, 10.0 * s);
+            draw_bar(ui_alpha, bar, frac, GOLD, a_rows);
+            ui_text.draw(
+                format!("+{} XP", shown - m.from_xp),
+                FontId::Bold,
+                px,
+                panel.x + panel.w - pad_x,
+                y,
+                AlignX::Right,
+                AlignY::Center,
+                GOLD,
+                alpha_rows,
+                true,
+            );
+            cursor -= 24.0 * s;
         }
 
         // Row helper: one centred line at `cursor`, then the cursor moves down.
@@ -6369,8 +5664,12 @@ impl GameOverScreen {
             };
             row(&mut cursor, tip, pt_px(11.5, s, 9.5), FontId::Bold, ACCENT, alpha_rows);
         }
-        if !self.achievements.is_empty() {
-            let line = fit_names_line("UNLOCKED: ", &self.achievements, pt_px(11.5, s, 9.5), inner_w);
+        if !self.items.is_empty() {
+            let line = fit_names_line("ITEMS: ", &self.items, pt_px(11.5, s, 9.5), inner_w);
+            row(&mut cursor, &line, pt_px(11.5, s, 9.5), FontId::Bold, [255, 196, 92], alpha_rows);
+        }
+        if !unlocked.is_empty() {
+            let line = fit_names_line("UNLOCKED: ", &unlocked, pt_px(11.5, s, 9.5), inner_w);
             row(&mut cursor, &line, pt_px(11.5, s, 9.5), FontId::Bold, GOLD, alpha_rows);
         }
         if let Some(notice) = self.save_notice {
@@ -6382,7 +5681,7 @@ impl GameOverScreen {
             let a_dust = self.stage(0.40, 0.80);
             let shown_dust = (self.stardust_gain as f32 * self.stage(0.40, 0.80)).round() as i32;
             let dust_txt = format!(
-                "+{} Stardust  ·  total {}  ·  spend it in the Hangar",
+                "+{} Stardust  ·  total {}  ·  spend in Hangar",
                 format_score_commas(shown_dust),
                 format_score_commas(self.stardust_total)
             );
@@ -6574,7 +5873,7 @@ mod guide_tests {
             "volatile",
             "swift",
             "shielded",
-            "splitter",
+            "elite_splitter",
             "reflector",
             "mender",
             "warden",
@@ -6599,7 +5898,7 @@ mod guide_tests {
     #[test]
     fn main_menu_spotlight_cycles_only_through_real_enemy_hulls() {
         let menu = MenuScreen::new();
-        assert_eq!(menu.spotlight_entries.len(), 19);
+        assert_eq!(menu.spotlight_entries.len(), 25);
         assert!(menu
             .spotlight_entries
             .iter()

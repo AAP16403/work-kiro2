@@ -31,6 +31,21 @@ const DASH_FADE_S: f32 = 0.30;
 const DASH_MAX_SAMPLES: usize = 10;
 /// Spark comets shaded per frame; the rest fall back to plain streaks.
 const COMET_BUDGET: usize = 90;
+/// Fresh flashes of one kind this close together (world units) count as a stack.
+const STACK_REACH: f32 = 44.0;
+/// World distance from the ship inside which stacked bright effects are dimmed.
+const HERO_REACH: f32 = 120.0;
+/// Bright pieces near the ship that show at full strength.
+const HERO_FULL: usize = 5;
+
+/// Most fresh pieces of one kind in one spot; past it, repeats are dropped.
+fn stack_cap(kind: ParticleKind) -> Option<usize> {
+    match kind {
+        ParticleKind::Star | ParticleKind::Fireball | ParticleKind::Glow => Some(4),
+        ParticleKind::Ring | ParticleKind::Pillar => Some(5),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParticleKind {
@@ -253,6 +268,10 @@ pub struct ParticleSystem {
     pub popups: Vec<PopupItem>,
     /// Screen shockwaves, at most `SHOCK_MAX` alive at once.
     pub shocks: Vec<ScreenShock>,
+    /// Extra distance from the shot origin to this ship's gun tip.
+    pub muzzle_reach: f32,
+    /// The player's ship, so stacked flashes round it can be held down.
+    pub hero: Option<Vec2>,
     afterimages: VecDeque<DashSample>,
     tether_beams: Vec<TetherBeamFx>,
     scheduled: Vec<Scheduled>,
@@ -302,6 +321,8 @@ impl ParticleSystem {
             motes: Vec::with_capacity(128),
             popups: Vec::with_capacity(64),
             shocks: Vec::with_capacity(SHOCK_MAX),
+            muzzle_reach: 0.0,
+            hero: None,
             afterimages: VecDeque::with_capacity(DASH_MAX_SAMPLES),
             tether_beams: Vec::with_capacity(16),
             scheduled: Vec::with_capacity(32),
@@ -348,6 +369,22 @@ impl ParticleSystem {
     }
 
     fn push_piece(&mut self, p: Particle) {
+        // A dozen kills in one spot need not mean a dozen flashes there.
+        if let Some(cap) = stack_cap(p.kind) {
+            let stacked = self
+                .particles
+                .iter()
+                .filter(|q| {
+                    q.kind == p.kind
+                        && q.life > 0.6 * q.max_life
+                        && (q.delay - p.delay).abs() < 0.05
+                        && (q.pos - p.pos).length_squared() < STACK_REACH * STACK_REACH
+                })
+                .count();
+            if stacked >= cap {
+                return;
+            }
+        }
         if let Some(cap) = kind_cap(p.kind) {
             let same = self.particles.iter().filter(|q| q.kind == p.kind).count();
             if same >= cap {
@@ -903,6 +940,80 @@ impl ParticleSystem {
                 self.smoke(pos, color, 1, 17.0, 0.9, 0.18);
             }
             "bomber" => self.blast(pos, BOMB_BLAST_RADIUS * 0.6),
+            "splitter" => {
+                // The membrane bursts and the cells tear free.
+                let pale = mix_rgb(color, [255, 255, 255], 0.45);
+                self.star(pos, pale, 40.0, 0.11, 0.3);
+                self.fire(pos, color, n(4.0), 30.0, 0.5, 16.0, 0.0);
+                self.spray(pos, pale, n(14.0), 200.0, 0.45, 3.0, 0.0);
+                self.shards(pos, color, n(6.0), 130.0, 7.0, 130.0, 0.8);
+                self.smoke(pos, color, n(2.0), 22.0, 1.0, 0.12);
+                self.add_ground_ring(pos, color, 50.0, 0.3, 0.0, true);
+            }
+            "tether" => {
+                // The emitter discharges down the line it used to hold.
+                self.star(pos, [225, 220, 255], 34.0, 0.1, 0.6);
+                self.fire(pos, color, n(2.0), 20.0, 0.34, 10.0, 0.0);
+                for i in 0..n(4.0) {
+                    let a = i as f32 * TAU * 0.382 + 0.4;
+                    let dir = Vec2::new(a.cos(), a.sin());
+                    self.arc(pos, pos + dir * 62.0, color, 0.6, 0.24, 0.0);
+                }
+                self.spray(pos, mix_rgb(color, [255, 255, 255], 0.4), n(9.0), 200.0, 0.4, 2.2, 0.0);
+                self.add_ground_ring(pos, color, 38.0, 0.26, 0.0, true);
+            }
+            "eruption" => {
+                // Rubble and dust thrown up through the floor.
+                self.fire(pos, [255, 150, 70], n(3.0), 26.0, 0.36, 14.0, 0.0);
+                self.shards(pos, color, n(10.0), 150.0, 8.0, 200.0, 0.9);
+                self.smoke(pos, color, n(4.0), 30.0, 1.2, 0.1);
+                self.scorch(pos, [255, 140, 60], 56.0, 2.6);
+            }
+            "burrower" => {
+                // The drill seizes and the plates fly off.
+                self.star(pos, [255, 214, 160], 36.0, 0.1, 0.4);
+                self.fire(pos, color, n(3.0), 24.0, 0.45, 13.0, 0.0);
+                self.shards(pos, mix_rgb(color, [90, 60, 40], 0.4), n(9.0), 130.0, 8.0, 140.0, 1.0);
+                self.spray(pos, [255, 200, 140], n(8.0), 180.0, 0.42, 2.2, 0.0);
+                self.smoke(pos, color, n(2.0), 24.0, 1.1, 0.14);
+                self.add_ground_ring(pos, color, 42.0, 0.28, 0.0, true);
+            }
+            "harvester" => {
+                // The basket bursts and its salvage sparks out.
+                self.star(pos, [240, 255, 190], 36.0, 0.1, 0.4);
+                self.fire(pos, color, n(2.0), 20.0, 0.4, 11.0, 0.0);
+                self.shards(pos, mix_rgb(color, [60, 80, 30], 0.4), n(7.0), 120.0, 7.0, 130.0, 0.9);
+                self.spray(pos, [255, 244, 170], n(14.0), 220.0, 0.55, 2.4, 0.0);
+                self.swirl(pos, color, n(8.0), 40.0, 1.4, 1.0, 40.0, 0.6, 2.4, 0.04);
+                self.add_ground_ring(pos, color, 44.0, 0.3, 0.0, true);
+            }
+            "conductor" => {
+                // A last chord: rings opening one after another.
+                self.star(pos, [255, 246, 214], 44.0, 0.12, 0.7);
+                self.fire(pos, color, n(2.0), 22.0, 0.4, 12.0, 0.0);
+                for i in 0..3 {
+                    self.add_ground_ring(pos, color, 30.0 + i as f32 * 22.0, 0.32, i as f32 * 0.09, true);
+                }
+                self.spray(pos, [255, 236, 170], n(12.0), 180.0, 0.6, 2.4, 0.0);
+                self.smoke(pos, color, 1, 20.0, 1.0, 0.16);
+            }
+            "shard" => {
+                self.star(pos, color, 24.0, 0.08, 0.25);
+                self.fire(pos, color, n(2.0), 17.0, 0.3, 9.0, 0.0);
+                self.spray(pos, mix_rgb(color, [255, 255, 255], 0.4), n(7.0), 160.0, 0.32, 2.4, 0.0);
+                self.add_ground_ring(pos, color, 26.0, 0.2, 0.0, true);
+            }
+            "sentinel" => {
+                // The projector overloads and its plating comes apart.
+                let plate = mix_rgb(color, [60, 80, 130], 0.55);
+                self.star(pos, [210, 250, 255], 42.0, 0.12, 0.6);
+                self.fire(pos, color, n(3.0), 26.0, 0.55, 14.0, 0.0);
+                self.shards(pos, plate, n(7.0), 110.0, 8.0, 130.0, 1.0);
+                self.spray(pos, [190, 250, 255], n(10.0), 200.0, 0.45, 2.2, 0.0);
+                self.smoke(pos, plate, n(2.0), 22.0, 1.1, 0.14);
+                self.scorch(pos, color, 40.0, 3.0);
+                self.add_ground_ring(pos, color, 44.0, 0.3, 0.0, true);
+            }
             "tank" => {
                 // Heavy hull: big slow fire, thick smoke and armour plates.
                 let ember = mix_rgb(color, [255, 96, 32], 0.8);
@@ -953,7 +1064,7 @@ impl ParticleSystem {
         self.calm = reduce_motion;
         for ev in events {
             match ev {
-                SimEvent::DamageResolved(_) => {}
+                SimEvent::DamageResolved(_) | SimEvent::Victory | SimEvent::StopOpened(_) => {}
                 SimEvent::PerfectDodge { pos } => {
                     // Cyan snap flash, a crisp ring and slow glitter left behind.
                     let cyan = [120, 235, 255];
@@ -1050,6 +1161,28 @@ impl ParticleSystem {
                     let hit = Vec2::new(b.angle.cos(), b.angle.sin());
                     self.push_piece(b);
                     self.burst(*pos + hit * 24.0, [150, 230, 255], 6, 150.0, 0.26, 1.8, Some(hit), 0.9, ParticleKind::Spark, true);
+                }
+                SimEvent::ShieldBlock { pos, normal, color } => {
+                    self.star(*pos, [190, 250, 255], 20.0, 0.1, 0.5);
+                    let n = if reduce_motion { 3 } else { 7 };
+                    self.burst(*pos, *color, n, 190.0, 0.24, 2.0, Some(*normal), 1.0, ParticleKind::Spark, true);
+                }
+                SimEvent::ShieldBreak { pos, dir, color } => {
+                    let color = *color;
+                    let front = *pos + *dir * crate::sim::bulwark::ARC_RADIUS;
+                    self.star(front, [220, 252, 255], 62.0, 0.2, 0.9);
+                    self.push_shock(front, 90.0, 0.4, 0.28);
+                    // Panes fall off all along the arc.
+                    for k in -3i32..=3 {
+                        let out = dir.rotated_deg(k as f32 * 20.0);
+                        let at = *pos + out * crate::sim::bulwark::ARC_RADIUS;
+                        self.shards(at, color, if reduce_motion { 1 } else { 3 }, 95.0, 7.5, 120.0, 0.8);
+                        self.spray(at, [190, 250, 255], 3, 150.0, 0.4, 2.0, 0.0);
+                    }
+                    if !reduce_motion {
+                        self.arc(front, *pos + dir.rotated_deg(75.0) * 60.0, color, 1.4, 0.2, 0.0);
+                        self.arc(front, *pos + dir.rotated_deg(-75.0) * 60.0, color, 1.4, 0.2, 0.05);
+                    }
                 }
                 SimEvent::WardAbsorb { pos } => {
                     let mut b = self.piece(*pos, [115, 190, 255], 0.26, 18.0, ParticleKind::Bubble);
@@ -1154,6 +1287,7 @@ impl ParticleSystem {
                     self.smoke(*pos, *color, 2, 14.0, 0.5, 0.02);
                 }
                 SimEvent::MuzzleFlash { pos, dir } => {
+                    let pos = &(*pos + *dir * self.muzzle_reach);
                     // A lance of flame along the barrel and two short side sparks.
                     if !reduce_motion {
                         let mut s = self.piece(*pos, [255, 205, 110], 0.09, 36.0, ParticleKind::Star);
@@ -1466,6 +1600,24 @@ impl ParticleSystem {
 
         self.draw_dash(add_batch, t, time, &screen);
 
+        let by_ship = |p: &Particle| {
+            matches!(
+                p.kind,
+                ParticleKind::Star
+                    | ParticleKind::Fireball
+                    | ParticleKind::Glow
+                    | ParticleKind::Ring
+                    | ParticleKind::Pillar
+            ) && self.hero.is_some_and(|h| (p.pos - h).length_squared() < HERO_REACH * HERO_REACH)
+        };
+        let stacked = self
+            .particles
+            .iter()
+            .filter(|p| p.life <= p.max_life - p.delay && by_ship(p))
+            .count();
+        // Additive light adds up, so each piece of a stack is turned down.
+        let dim = (HERO_FULL as f32 / stacked.max(1) as f32).clamp(0.35, 1.0);
+
         for p in &self.particles {
             if p.life > p.max_life - p.delay {
                 continue;
@@ -1485,7 +1637,8 @@ impl ParticleSystem {
             let ttl = (p.max_life - p.delay).max(0.01);
             let frac = (p.life / ttl).clamp(0.0, 1.0);
             let prog = 1.0 - frac;
-            let col = |alpha: f32, hdr: f32| linear_rgba_f(p.color, alpha, hdr);
+            let k = if dim < 1.0 && by_ship(p) { dim } else { 1.0 };
+            let col = |alpha: f32, hdr: f32| linear_rgba_f(p.color, alpha * k, hdr);
             match p.kind {
                 ParticleKind::Dot | ParticleKind::Spark => {
                     let spark = p.kind == ParticleKind::Spark;
@@ -1683,12 +1836,22 @@ impl ParticleSystem {
             let back = 1.0 + c3 * (x - 1.0).powi(3) + c1 * (x - 1.0).powi(2);
             let pop_scale = (0.4 + 0.6 * back) * (1.0 + (pop.merged as f32 * 0.12).min(0.6));
             let px = ui_scaled_font_px(base_px, scale, base_px * 0.85, base_px * 1.5) * pop_scale;
+            let mut y = sy + 14.0 + pop.lift;
+            if pop.value.is_none() {
+                let hero = self.hero.map(|h| {
+                    let (x, y) = to_iso_cam(h, cam_world, view_w, view_h, shake);
+                    [x, y]
+                });
+                // The wave banner sits from about 0.72 of the height up.
+                let ceiling = (!self.banners.is_empty()).then(|| view_h * 0.72 - 58.0 * scale);
+                y = callout_y([sx, y], pop.lift, hero, ceiling);
+            }
             text_batch.draw_hdr(
                 pop.text.as_str(),
                 font,
                 px,
                 sx,
-                sy + 14.0 + pop.lift,
+                y,
                 AlignX::Center,
                 AlignY::Center,
                 pop.color,
@@ -1697,6 +1860,18 @@ impl ParticleSystem {
             );
         }
     }
+}
+
+/// Screen height (y up) for a worded callout: one that would cover the ship drops under it,
+/// and none climbs into the banner above `ceiling`.
+pub fn callout_y([x, y]: [f32; 2], lift: f32, hero: Option<[f32; 2]>, ceiling: Option<f32>) -> f32 {
+    let y = match hero {
+        Some([hx, hy]) if (x - hx).abs() < 120.0 && y > hy - 36.0 && y < hy + 64.0 => {
+            hy - 44.0 - lift
+        }
+        _ => y,
+    };
+    ceiling.map_or(y, |top| y.min(top))
 }
 
 /// Exponential ease-out cubic for cards/banners.

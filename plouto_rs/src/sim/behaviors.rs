@@ -1,5 +1,11 @@
 use std::f32::consts::TAU;
 
+use crate::sim::bulwark;
+use crate::sim::burrower;
+use crate::sim::conductor;
+use crate::sim::harvester;
+use crate::sim::splitter;
+use crate::sim::tether;
 use crate::sim::ai_skill::AiSkill;
 use crate::sim::config::{
     MAX_ACTIVE_CONSTRUCTIONS, PLAYER_RADIUS, TANK_PROJ_SPEED, TANK_PROJ_TTL, TANK_RANGE,
@@ -34,6 +40,14 @@ pub const TANK_WINDUP_SECONDS: f32 = 0.48;
 pub const FLYER_WINDUP_SECONDS: f32 = 0.45;
 pub const FLYER_DASH_TIMEOUT_SECONDS: f32 = 1.35;
 pub const SWARM_SURGE_TELEGRAPH_SECONDS: f32 = 0.48;
+
+/// From this wave Chasers, Flyers, Bombers and Swarmers add a second step to their attack.
+pub const VETERAN_WAVE: i32 = 20;
+const SECOND_SLASH_S: f32 = 0.24;
+const SKIP_DISTANCE: f32 = 100.0;
+const SKIP_FUSE_S: f32 = 0.75;
+/// Marks a late-wave bomb that bounces once when it bursts.
+pub const SKIP_BOMB: &str = "skip";
 
 // Phase Stalker (chaser)
 const BLINK_COOLDOWN_S: f32 = 3.4;
@@ -151,6 +165,8 @@ pub struct SwarmBrain {
     pub subgroup_orbit_phases: [f32; 3],
     pub subgroup_targets: [Vec2; 3],
     subgroup_directions: [Vec2; 3],
+    /// A pack is on its second dive.
+    pub rebound: [bool; 3],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +210,7 @@ impl SwarmBrain {
             ],
             subgroup_targets: [Vec2::ZERO; 3],
             subgroup_directions: [Vec2::new(1.0, 0.0); 3],
+            rebound: [false; 3],
         }
     }
 
@@ -678,6 +695,7 @@ pub fn cancel_attack_for_interrupt(
     enemy.ai.burst_shots_left = 0;
     enemy.ai.charge_brake_t = 0.0;
     enemy.ai.engineer_bolt_mode = false;
+    enemy.ai.encore = 0;
     enemy.ai.shield_channel_left = 0.0;
     enemy.ai.summon_target_count = 0;
     if !enemy.is_boss() {
@@ -878,7 +896,15 @@ pub fn steer_clear_of_obstacles(enemy: &Enemy, direction: Vec2, obstacles: &[Obs
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn make_proposal(
+/// Where a skipping bomb hops to when it first bursts.
+pub(crate) fn skip_bomb(from: &Projectile, room_radius: f32, map_type: &str) -> Projectile {
+    let ahead = from.pos + safe_dir(from.vel, Vec2::new(1.0, 0.0)) * SKIP_DISTANCE;
+    let to = clamp_entity_to_map(ahead, room_radius, 8.0, map_type);
+    Projectile::new(from.pos, (to - from.pos) / SKIP_FUSE_S, from.damage, SKIP_FUSE_S, "enemy", "bomb")
+        .with_source(&from.source)
+}
+
+pub(crate) fn make_proposal(
     enemy_idx: usize,
     enemy: &Enemy,
     weight: u8,
@@ -903,13 +929,19 @@ fn make_proposal(
         denied_t: enemy.ai.attack_denied_t,
         attack_range,
         dist_to_player,
-        tactic_bonus: squad.director_priority_bonus(enemy.role),
+        tactic_bonus: squad.director_priority_bonus(enemy.role)
+            // Guns like to fire from behind a shield.
+            + if enemy.bulwark.covered && attack_category_for_role(enemy.role) == crate::sim::director::AttackCategory::Ranged {
+                1.0
+            } else {
+                0.0
+            },
     }
 }
 
 /// No attack starts in the middle of a dash; harder settings also wait out every i-frame.
 #[inline]
-fn can_propose_attack(skill: &AiSkill, perception: &Perception) -> bool {
+pub(crate) fn can_propose_attack(skill: &AiSkill, perception: &Perception) -> bool {
     !perception.is_dashing && (!skill.respects_iframes || perception.invulnerable_left <= 0.0)
 }
 
@@ -943,7 +975,7 @@ fn update_mender_escort(
     perception: &Perception,
     skill: &AiSkill,
 ) -> Option<MoveIntent> {
-    if !(enemy.is_elite && enemy.elite_affix == "mender") {
+    if !(enemy.is_elite && enemy.elite_affix == "mender") || enemy.ai.lone_mender {
         return None;
     }
     // Only override suicide/frontline hulls or any mender that gets pulled too close (<185u).
@@ -1059,6 +1091,25 @@ pub fn update_regular_behavior(
             MoveIntent::hold()
         }
         EnemyRole::Boss => MoveIntent::hold(),
+        EnemyRole::Sentinel => {
+            update_sentinel(enemy_idx, enemy, ctx, perception, skill, squad, director)
+        }
+        EnemyRole::Splitter => {
+            splitter::update_splitter(enemy_idx, enemy, ctx, perception, skill, squad, director)
+        }
+        EnemyRole::Shard => splitter::update_shard(enemy, ctx, perception),
+        EnemyRole::Harvester => {
+            harvester::update_harvester(enemy_idx, enemy, ctx, perception, skill, squad, director)
+        }
+        EnemyRole::Conductor => {
+            conductor::update_conductor(enemy_idx, enemy, ctx, perception, skill, squad, director)
+        }
+        EnemyRole::Burrower => {
+            burrower::update_burrower(enemy_idx, enemy, ctx, perception, skill, squad, director)
+        }
+        EnemyRole::Tether => {
+            tether::update_tether(enemy_idx, enemy, ctx, perception, skill, squad, director)
+        }
     };
 
     // Active elite behavior modifiers (outside committed attacks & holds):
@@ -1278,49 +1329,8 @@ pub fn commit_granted_attacks(
                 } else {
                     orbit_sign
                 };
-                let d = (perception.player_pos - enemy.pos).length();
-                let lean = (STRAFE_OFFSET / d.max(1.0)).min(0.9).asin();
-                let along = d * lean.cos();
-                let run = |sign: f32| {
-                    let run_dir = dir.rotated_rad(lean * sign);
-                    let end = ray_clip(
-                        enemy.pos,
-                        run_dir,
-                        along + 150.0,
-                        enemy.radius + 6.0,
-                        room_radius,
-                        map_type,
-                    );
-                    (sign, run_dir, end)
-                };
-                let mut pass = run(preferred);
-                let other = run(-preferred);
-                if (pass.2 - enemy.pos).length() < along + 60.0
-                    && (other.2 - enemy.pos).length() > (pass.2 - enemy.pos).length()
-                {
-                    pass = other;
-                }
-                let (sign, run_dir, end) = pass;
-                enemy.ai.charge_dir = run_dir;
-                // Darts go sideways, back toward the player's side of the line.
-                enemy.ai.lunge_dir = perp(run_dir) * -sign;
-                enemy.ai.sub_state = EnemySubState::FlyerWindup;
-                enemy.ai.state_timer = Some(FLYER_WINDUP_SECONDS);
-                enemy.ai.dash_target = end;
-                let darts: u8 = if early_wave(wave) { 4 } else { 6 };
-                enemy.ai.role_n = darts;
-                // Centre the dart string on the closest approach.
-                let lead = f32::from(darts - 1) * 0.5 * STRAFE_DART_GAP_S;
-                let speed = (enemy.speed * STRAFE_SPEED_MULT).max(1.0);
-                enemy.ai.role_t = (along / speed - lead).max(0.0);
-                let bid = add_windup_telegraph(
-                    lasers,
-                    next_id,
-                    enemy.pos,
-                    end,
-                    FLYER_WINDUP_SECONDS,
-                );
-                enemy.ai.telegraph_beam_id = Some(bid);
+                enemy.ai.encore = 0;
+                start_strafe(enemy, lasers, next_id, perception.player_pos, preferred, wave, room_radius, map_type);
                 if let Some(slot) = intents.get_mut(idx) {
                     *slot = Some(MoveIntent::hold());
                 }
@@ -1546,9 +1556,120 @@ pub fn commit_granted_attacks(
                     *slot = Some(MoveIntent::hold());
                 }
             }
-            EnemyRole::Swarm | EnemyRole::EggSac | EnemyRole::Boss => {}
+            EnemyRole::Swarm | EnemyRole::EggSac | EnemyRole::Boss | EnemyRole::Shard => {}
+            EnemyRole::Tether => {
+                let aim = perception.player_pos + perception.smoothed_vel * 0.3;
+                tether::commit(enemy, lasers, next_id, aim);
+                if let Some(slot) = intents.get_mut(idx) {
+                    *slot = Some(MoveIntent::hold());
+                }
+            }
+            EnemyRole::Burrower => {
+                burrower::commit(enemy);
+                if let Some(slot) = intents.get_mut(idx) {
+                    *slot = Some(MoveIntent::hold());
+                }
+            }
+            EnemyRole::Harvester => {
+                let aim = perception.player_pos + perception.smoothed_vel * 0.3;
+                harvester::commit(enemy, lasers, next_id, aim);
+                if let Some(slot) = intents.get_mut(idx) {
+                    *slot = Some(MoveIntent::hold());
+                }
+            }
+            EnemyRole::Conductor => {
+                conductor::commit(enemy);
+                if let Some(slot) = intents.get_mut(idx) {
+                    *slot = Some(MoveIntent::hold());
+                }
+            }
+            EnemyRole::Splitter => {
+                splitter::commit_slam(enemy);
+                if let Some(slot) = intents.get_mut(idx) {
+                    *slot = Some(MoveIntent::hold());
+                }
+            }
+            EnemyRole::Sentinel => {
+                // The shield locks onto the rush line, so a sidestep gets round it.
+                enemy.bulwark.facing = dir.y.atan2(dir.x);
+                enemy.ai.lunge_dir = dir;
+                enemy.ai.sub_state = EnemySubState::SentinelBashWindup;
+                enemy.ai.sub_timer = bulwark::BASH_WINDUP_S;
+                enemy.ai.windup_span = bulwark::BASH_WINDUP_S;
+                let reach = bulwark::BASH_SPEED * bulwark::BASH_S + bulwark::ARC_RADIUS;
+                let end = ray_clip(enemy.pos, dir, reach, 8.0, room_radius, map_type);
+                let bid = add_windup_telegraph(
+                    lasers,
+                    next_id,
+                    enemy.pos,
+                    end,
+                    bulwark::BASH_WINDUP_S,
+                );
+                enemy.ai.telegraph_beam_id = Some(bid);
+                if let Some(slot) = intents.get_mut(idx) {
+                    *slot = Some(MoveIntent::hold());
+                }
+            }
         }
     }
+}
+
+/// Lays out a Flyer's pass beside the player and warns along it.
+#[allow(clippy::too_many_arguments)]
+fn start_strafe(
+    enemy: &mut Enemy,
+    lasers: &mut Vec<LaserBeam>,
+    next_id: &mut u64,
+    player: Vec2,
+    preferred: f32,
+    wave: i32,
+    room_radius: f32,
+    map_type: &str,
+) {
+    let dir = safe_dir(player - enemy.pos, Vec2::new(1.0, 0.0));
+        let d = (player - enemy.pos).length();
+        let lean = (STRAFE_OFFSET / d.max(1.0)).min(0.9).asin();
+        let along = d * lean.cos();
+        let run = |sign: f32| {
+            let run_dir = dir.rotated_rad(lean * sign);
+            let end = ray_clip(
+                enemy.pos,
+                run_dir,
+                along + 150.0,
+                enemy.radius + 6.0,
+                room_radius,
+                map_type,
+            );
+            (sign, run_dir, end)
+        };
+        let mut pass = run(preferred);
+        let other = run(-preferred);
+        if (pass.2 - enemy.pos).length() < along + 60.0
+            && (other.2 - enemy.pos).length() > (pass.2 - enemy.pos).length()
+        {
+            pass = other;
+        }
+        let (sign, run_dir, end) = pass;
+        enemy.ai.charge_dir = run_dir;
+        // Darts go sideways, back toward the player's side of the line.
+        enemy.ai.lunge_dir = perp(run_dir) * -sign;
+        enemy.ai.sub_state = EnemySubState::FlyerWindup;
+        enemy.ai.state_timer = Some(FLYER_WINDUP_SECONDS);
+        enemy.ai.dash_target = end;
+        let darts: u8 = if early_wave(wave) { 4 } else { 6 };
+        enemy.ai.role_n = darts;
+        // Centre the dart string on the closest approach.
+        let lead = f32::from(darts - 1) * 0.5 * STRAFE_DART_GAP_S;
+        let speed = (enemy.speed * STRAFE_SPEED_MULT).max(1.0);
+        enemy.ai.role_t = (along / speed - lead).max(0.0);
+        let bid = add_windup_telegraph(
+            lasers,
+            next_id,
+            enemy.pos,
+            end,
+            FLYER_WINDUP_SECONDS,
+        );
+        enemy.ai.telegraph_beam_id = Some(bid);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1881,6 +2002,25 @@ fn update_chase(
     if was_lunging && enemy.ai.lunge_t <= 0.0 {
         // The lunge just expired: pursuit eases back up to full speed instead of snapping.
         enemy.ai.post_lunge_t = POST_LUNGE_EASE_S;
+        if ctx.wave >= VETERAN_WAVE && enemy.ai.encore == 0 {
+            // A second, shorter slash along a fresh line, with its own warning.
+            enemy.ai.encore = 1;
+            enemy.ai.role_t = 0.0;
+            enemy.ai.lunge_windup = LUNGE_WINDUP_S;
+            enemy.ai.sub_timer = SECOND_SLASH_S;
+            enemy.ai.lunge_dir = safe_dir(perception.player_pos - enemy.pos, Vec2::new(1.0, 0.0));
+            enemy.ai.heading = enemy.ai.lunge_dir;
+            let reach = enemy.speed * 1.7 * SECOND_SLASH_S;
+            enemy.ai.telegraph_beam_id = Some(add_windup_telegraph(
+                ctx.lasers,
+                ctx.next_id,
+                enemy.pos,
+                enemy.pos + enemy.ai.lunge_dir * reach,
+                LUNGE_WINDUP_S,
+            ));
+        } else {
+            enemy.ai.encore = 0;
+        }
     }
     enemy.ai.post_lunge_t = (enemy.ai.post_lunge_t - ctx.dt.max(0.0)).max(0.0);
 
@@ -2288,6 +2428,14 @@ fn update_flyer(
             }
             let dvec = enemy.ai.dash_target - enemy.pos;
             if dvec.length() < 20.0 || dash_left <= 0.0 {
+                if ctx.wave >= VETERAN_WAVE && enemy.ai.encore == 0 {
+                    // It wheels round for a second pass from the other end.
+                    enemy.ai.encore = 1;
+                    let side = -enemy.ai.orbit_sign.unwrap_or(1.0);
+                    start_strafe(enemy, ctx.lasers, ctx.next_id, perception.player_pos, side, ctx.wave, ctx.room_radius, ctx.map_type);
+                    return MoveIntent::hold();
+                }
+                enemy.ai.encore = 0;
                 // The strafe sign reverses through a ramp in FlyerCircling, not in one tick.
                 enemy.ai.orbit_flip_pending = true;
                 enemy.ai.sub_state = EnemySubState::FlyerCircling;
@@ -2346,17 +2494,19 @@ fn update_bomber(
                 ctx.map_type,
             );
             let fuse = BOMBER_FUSE_SECONDS + i as f32 * CARPET_GAP_S;
-            ctx.projectiles.push(
-                Projectile::new(
-                    enemy.pos,
-                    (target - enemy.pos) / fuse,
-                    14 + ctx.wave / 3,
-                    fuse,
-                    "enemy",
-                    "bomb",
-                )
-                .with_source("bomber"),
-            );
+            let mut bomb = Projectile::new(
+                enemy.pos,
+                (target - enemy.pos) / fuse,
+                14 + ctx.wave / 3,
+                fuse,
+                "enemy",
+                "bomb",
+            )
+            .with_source("bomber");
+            if !carpet && ctx.wave >= VETERAN_WAVE {
+                bomb.weapon_name = SKIP_BOMB.to_string();
+            }
+            ctx.projectiles.push(bomb);
         }
         enemy.attack_cd = (2.8 + ctx.rng.range_f32(0.0, 0.5)) / sustained_cd_scale(enemy);
         enemy.ai.sub_state = EnemySubState::None;
@@ -2986,7 +3136,18 @@ fn update_swarm(
                         brain.subgroup_timers[group_idx] = [0.90, 1.05, 1.18][group_idx];
                         SwarmMode::Surge
                     }
+                    SwarmMode::Surge if ctx.wave >= VETERAN_WAVE && !brain.rebound[group_idx] => {
+                        // Late waves: the pack wheels and dives once more from where it ended up.
+                        brain.rebound[group_idx] = true;
+                        let center = group_centers[group_idx];
+                        let dir = safe_dir(perception.player_pos - center, Vec2::new(1.0, 0.0));
+                        brain.subgroup_targets[group_idx] = perception.player_pos + dir * 30.0;
+                        brain.subgroup_directions[group_idx] = dir;
+                        brain.subgroup_timers[group_idx] = SWARM_SURGE_TELEGRAPH_SECONDS;
+                        SwarmMode::SurgeTelegraph
+                    }
                     SwarmMode::Surge => {
+                        brain.rebound[group_idx] = false;
                         brain.subgroup_timers[group_idx] = 1.15 + ctx.rng.range_f32(0.0, 0.45);
                         brain.subgroup_flank_signs[group_idx] *= -1.0;
                         SwarmMode::Regroup
@@ -3373,6 +3534,66 @@ fn update_tank(
     }
 
     intent
+}
+
+/// Holds the shield between the player and its squad, and rushes a player who comes close.
+#[allow(clippy::too_many_arguments)]
+fn update_sentinel(
+    enemy_idx: usize,
+    enemy: &mut Enemy,
+    ctx: &mut BehaviorContext<'_>,
+    perception: &Perception,
+    skill: &AiSkill,
+    squad: &SquadContext,
+    director: &mut AttackDirector,
+) -> MoveIntent {
+    const BASH_RANGE: f32 = 165.0;
+    match enemy.ai.sub_state {
+        EnemySubState::SentinelBashWindup => {
+            enemy.ai.sub_timer -= ctx.dt;
+            if enemy.ai.sub_timer <= 0.0 {
+                remove_telegraph(ctx.lasers, enemy.ai.telegraph_beam_id);
+                enemy.ai.telegraph_beam_id = None;
+                enemy.ai.sub_state = EnemySubState::SentinelBashing;
+                enemy.ai.sub_timer = bulwark::BASH_S;
+                enemy.bulwark.bash_hit = false;
+            }
+            return MoveIntent::hold();
+        }
+        EnemySubState::SentinelBashing => {
+            enemy.ai.sub_timer -= ctx.dt;
+            if enemy.ai.sub_timer <= 0.0 {
+                enemy.ai.sub_state = EnemySubState::None;
+                enemy.bulwark.open = bulwark::BASH_OPEN_S;
+                enemy.attack_cd =
+                    (4.2 + ctx.rng.range_f32(0.0, 0.8)) / sustained_cd_scale(enemy);
+                return MoveIntent::hold();
+            }
+            let mult = bulwark::BASH_SPEED / enemy.speed.max(1.0);
+            return MoveIntent::committed(enemy.ai.lunge_dir, mult);
+        }
+        _ => {}
+    }
+    // Recovering from a bash, or planted to cover a shooter.
+    if enemy.bulwark.open > 0.0 || enemy.bulwark.plant > 0.0 {
+        return MoveIntent::hold();
+    }
+    let dvec = perception.player_pos - enemy.pos;
+    let d = dvec.length();
+    enemy.attack_cd -= ctx.dt;
+    if enemy.attack_cd <= 0.0
+        && d < BASH_RANGE
+        && bulwark::is_up(enemy)
+        && perception.invulnerable_left <= 0.0
+        && can_propose_attack(skill, perception)
+    {
+        director.propose(make_proposal(
+            enemy_idx, enemy, 1, BASH_RANGE, d, perception, squad,
+        ));
+    }
+    let sep = separation_inv_sq(enemy.pos, enemy.id, ctx.enemy_snaps, 44.0, 1.1);
+    let dir = safe_dir(dvec, Vec2::new(1.0, 0.0));
+    MoveIntent::role(steer_clear_of_obstacles(enemy, dir + sep * 0.5, ctx.obstacles), 1.0, None)
 }
 
 fn update_egg_sac(enemy: &mut Enemy, ctx: &mut BehaviorContext<'_>) {

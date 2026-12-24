@@ -2,6 +2,8 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::input::bindings::Bindings;
+use crate::render::pacing::FrameLimit;
 use crate::save::atomic::{
     load_versioned, save_versioned, value_to_bool, value_to_i64, USER_SETTINGS_VERSION, VERSION_KEY,
 };
@@ -61,6 +63,10 @@ pub struct UserSettings {
     pub touch_scale: f32,
     pub touch_opacity: f32,
     pub touch_haptics: bool,
+    pub bindings: Bindings,
+    pub frame_limit: FrameLimit,
+    /// Desktop view zoom in percent; `None` is Auto.
+    pub view_zoom: Option<u16>,
     pub extra: BTreeMap<String, Value>,
 }
 
@@ -92,6 +98,9 @@ impl Default for UserSettings {
             touch_scale: DEFAULT_TOUCH_SCALE,
             touch_opacity: DEFAULT_TOUCH_OPACITY,
             touch_haptics: true,
+            bindings: Bindings::DEFAULT,
+            frame_limit: FrameLimit::VSync,
+            view_zoom: None,
             extra: BTreeMap::new(),
         }
     }
@@ -219,6 +228,16 @@ pub fn load_settings(path: &Path) -> UserSettings {
     if let Some(v) = map.get("touch_haptics") {
         s.touch_haptics = value_to_bool(v, true);
     }
+    s.bindings = Bindings::from_json(map.get("key_bindings"));
+    if let Some(Value::String(limit)) = map.get("frame_limit") {
+        s.frame_limit = FrameLimit::from_setting(limit);
+    }
+    // A number is a fixed zoom; "auto" or anything else is Auto.
+    s.view_zoom = map
+        .get("view_zoom")
+        .and_then(Value::as_f64)
+        .filter(|z| z.is_finite())
+        .map(|z| z.clamp(80.0, 150.0).round() as u16);
     if let Some(Value::Array(arr)) = map.get("display_size") {
         if arr.len() == 2 {
             if let (Some(w), Some(h)) = (value_to_i64(&arr[0]), value_to_i64(&arr[1])) {
@@ -262,6 +281,9 @@ pub fn load_settings(path: &Path) -> UserSettings {
         "touch_scale",
         "touch_opacity",
         "touch_haptics",
+        "key_bindings",
+        "frame_limit",
+        "view_zoom",
     ];
     for (k, v) in map {
         if !known.contains(&k.as_str()) {
@@ -389,6 +411,17 @@ pub fn save_settings(path: &Path, settings: &UserSettings) -> bool {
         Value::Bool(settings.touch_haptics),
     );
     map.insert("mutators".to_string(), serde_json::json!(settings.mutators));
+    map.insert("key_bindings".to_string(), settings.bindings.to_json());
+    map.insert(
+        "frame_limit".to_string(),
+        Value::String(settings.frame_limit.as_str().to_string()),
+    );
+    map.insert(
+        "view_zoom".to_string(),
+        settings
+            .view_zoom
+            .map_or_else(|| Value::from("auto"), Value::from),
+    );
     save_versioned(path, &map, USER_SETTINGS_VERSION)
 }
 

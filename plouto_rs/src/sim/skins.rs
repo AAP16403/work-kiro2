@@ -252,13 +252,18 @@ pub fn aura_outer(palette: Palette) -> [u8; 3] {
 pub struct RunSkin {
     pub skin_id: String,
     pub palette: Palette,
+    /// Mastery 10 gold trim.
+    pub gold: bool,
 }
+
+pub const TRIM_GOLD: [u8; 3] = [255, 208, 72];
 
 impl Default for RunSkin {
     fn default() -> Self {
         Self {
             skin_id: DEFAULT_SKIN_ID.to_string(),
             palette: DEFAULT_PALETTE,
+            gold: false,
         }
     }
 }
@@ -269,6 +274,7 @@ impl RunSkin {
             Some(s) => Self {
                 skin_id: s.id.to_string(),
                 palette: s.palette,
+                gold: false,
             },
             None => Self::default(),
         }
@@ -278,12 +284,21 @@ impl RunSkin {
         self.skin_id == DEFAULT_SKIN_ID
     }
 
+    pub fn with_gold_trim(mut self, gold: bool) -> Self {
+        self.gold = gold;
+        self
+    }
+
     pub fn ship_palette(&self) -> Palette {
-        if self.is_default() {
+        let mut p = if self.is_default() {
             LEGACY_PALETTE
         } else {
             self.palette
+        };
+        if self.gold {
+            p.accent = TRIM_GOLD;
         }
+        p
     }
 
     pub fn shot_palette(&self) -> Option<Palette> {

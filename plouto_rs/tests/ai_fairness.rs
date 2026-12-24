@@ -25,9 +25,9 @@ const RANGED_WARNING_SECONDS: f32 = 0.34;
 const MATCHED_SEEDS: [u64; 5] = [71_009, 71_771, 90_001, 90_019, 91_771];
 const MATCHED_RUN_FRAMES: usize = 10_800; // 180 simulated seconds per seed and difficulty.
 const ROLE_WARNING_FRAMES: usize = 3_600; // 60 simulated seconds per isolated role and seed.
-const REGULAR_ROSTER: [&str; 11] = [
+const REGULAR_ROSTER: [&str; 18] = [
     "chaser", "ranged", "sniper", "bomber", "tank", "charger", "spitter", "flyer", "engineer",
-    "swarm", "egg_sac",
+    "swarm", "egg_sac", "sentinel", "splitter", "shard", "tether", "burrower", "harvester", "conductor",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -49,7 +49,7 @@ struct Metrics {
     commits_during_iframes: usize,
     max_committed_weight: u8,
     fired_by_source: [usize; 4],
-    commits_by_role: [usize; 11],
+    commits_by_role: [usize; 18],
 }
 
 #[derive(Debug, Default)]
@@ -293,7 +293,8 @@ fn simulate_metrics(
             {
                 metrics.commits_by_role[slot] += 1;
             }
-            if state.player.is_dashing || state.player.invincibility_timer > 0.0 {
+            // The timer can stop a float residue above zero on the first frame after a dash.
+            if state.player.is_dashing || state.player.invincibility_timer > 1e-4 {
                 metrics.commits_during_iframes += 1;
             }
         }
@@ -367,6 +368,11 @@ fn is_physical_damage_hit_from_role(event: &SimEvent, role: &str) -> bool {
         "sniper" => "enemy laser",
         "bomber" => "enemy bomb",
         "engineer" => "floor trap",
+        "sentinel" => "sentinel bash",
+        "splitter" => "splitter slam",
+        "burrower" => "eruption",
+        "harvester" | "conductor" | "tether" => "enemy projectile",
+        "shard" => "enemy contact",
         "chaser" | "charger" | "flyer" | "swarm" => "enemy contact",
         _ => return false,
     };

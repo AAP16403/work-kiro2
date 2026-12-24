@@ -506,6 +506,9 @@ impl IconId {
             "daily_driver" => Self::AchDailyDriver,
             "five_thousand" => Self::AchFiveThousand,
             "old_hand" => Self::AchOldHand,
+            "eclipse_fallen" => Self::AchEveryBoss,
+            "hard_victory" => Self::AchOverkill,
+            "depth_three" => Self::AchEdgeOfStars,
             _ => Self::AchSecretLocked,
         }
     }
@@ -554,7 +557,7 @@ impl IconId {
             "combo" => Self::GdComboWaves,
             "hangar" => Self::GdHangar,
             "daily" => Self::GdDaily,
-            "arena_shapes" => Self::GdArenaShapes,
+            "arena_shapes" | "sectors" => Self::GdArenaShapes,
             "run_relics" => Self::GdRunRelics,
             "events" => Self::GdEvents,
             _ => Self::from_mutator(key)?,

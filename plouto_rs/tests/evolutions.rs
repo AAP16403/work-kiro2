@@ -79,13 +79,13 @@ fn evolutions_are_single_ownership_and_count_for_their_tag() {
     // Ordinary mutations still stack up to their own cap.
     assert_eq!(m.add_stack("twin_barrels"), 1);
     assert_eq!(m.add_stack("twin_barrels"), 2);
-    let kinetic = m.tag_count(plouto_rs::sim::mutations::MutationTag::Kinetic);
-    assert_eq!(kinetic, 1, "the evolution counts toward its tag");
+    let blast = plouto_rs::sim::families::card_points(&m, plouto_rs::sim::items::Tag::Blast);
+    assert_eq!(blast, plouto_rs::sim::families::EVOLUTION_POINTS, "the evolution counts toward its family");
 }
 
 #[test]
 fn mutation_table_is_complete_and_lookup_finds_evolutions() {
-    assert_eq!(MUTATIONS.len(), 18);
+    assert_eq!(MUTATIONS.len(), 20);
     assert_eq!(EVOLUTIONS.len(), 8);
     for evo in EVOLUTIONS {
         assert!(mutation_def(evo.def.key).is_some(), "{}", evo.def.key);
@@ -104,7 +104,7 @@ fn ready_evolution_is_always_offered_first() {
     max_out(&mut m, "twin_barrels", MUTATION_MAX_STACKS);
     max_out(&mut m, "rapid_overclock", 1);
     let mut rng = SimRng::new(7);
-    let offer = roll_mutation_offer(&m, 4, &mut rng).expect("offer");
+    let offer = roll_mutation_offer(&m, &[0; 6], 4, &mut rng).expect("offer");
     assert_eq!(offer.options[0].key, "evo_bullet_tempest");
 }
 
@@ -116,7 +116,7 @@ fn ready_evolution_is_offered_when_every_mutation_is_maxed() {
     }
     // Every mutation is maxed, so every evolution is ready and the pool of plain mutations is empty.
     let mut rng = SimRng::new(3);
-    let offer = roll_mutation_offer(&m, 5, &mut rng).expect("evolutions still offered");
+    let offer = roll_mutation_offer(&m, &[0; 6], 5, &mut rng).expect("evolutions still offered");
     assert_eq!(offer.options.len(), 3);
     assert!(offer.options.iter().all(|o| o.key.starts_with("evo_")));
 }
@@ -170,13 +170,13 @@ fn swarm_carrier_launches_five_homing_missiles() {
 }
 
 #[test]
-fn bullet_tempest_adds_a_ring_on_every_twelfth_pull() {
+fn bullet_tempest_adds_a_ring_on_every_eighth_pull() {
     let mut state = fresh_state(14);
     ready(&mut state, "evo_bullet_tempest");
     state.mutations.add_stack("evo_bullet_tempest");
     let mut events = Vec::new();
     let mut counts = Vec::new();
-    for _ in 0..12 {
+    for _ in 0..8 {
         let mut shots = vec![Projectile::new(
             Vec2::new(0.0, 0.0),
             Vec2::new(500.0, 0.0),
@@ -194,8 +194,8 @@ fn bullet_tempest_adds_a_ring_on_every_twelfth_pull() {
         );
         counts.push(shots.len());
     }
-    assert!(counts[..11].iter().all(|&n| n == 1));
-    assert_eq!(counts[11], 15, "twelfth pull adds the 14-way ring");
+    assert!(counts[..7].iter().all(|&n| n == 1));
+    assert_eq!(counts[7], 15, "eighth pull adds the 14-way ring");
 }
 
 #[test]
@@ -227,10 +227,7 @@ fn singularity_lance_adds_a_piercing_bolt_on_every_seventh_shot() {
     }
     let bolt = last_extra.expect("seventh shot adds a bolt");
     assert_eq!(bolt.pierce_left, 99);
-    assert_eq!(
-        bolt.damage,
-        (state.effective_player_damage() as f32 * 2.5).round() as i32
-    );
+    assert!(bolt.damage as f32 > state.gun_hit(state.own_gun()), "heavier than one bolt");
 }
 
 #[test]

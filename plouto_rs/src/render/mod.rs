@@ -2,6 +2,7 @@ pub mod bloom;
 mod bulwark_fx;
 mod threat_fx;
 pub mod readability;
+pub mod family_fx;
 pub mod floor;
 pub mod icons;
 pub mod models3d;

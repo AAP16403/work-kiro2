@@ -202,7 +202,7 @@ fn a_recorded_run_with_upgrades_and_a_reroll_replays_exactly() {
 fn rerolls_need_an_open_draft_and_a_charge() {
     let mut state = SimState::new(RunSetup::default());
     assert!(!reroll_mutation_offer(&mut state));
-    state.pending_mutation_offer = roll_mutation_offer(&state.mutations, 2, &mut state.rng);
+    state.pending_mutation_offer = roll_mutation_offer(&state.mutations, &state.families.all_points(), 2, &mut state.rng);
     assert!(reroll_mutation_offer(&mut state));
     assert!(!reroll_mutation_offer(&mut state));
 }

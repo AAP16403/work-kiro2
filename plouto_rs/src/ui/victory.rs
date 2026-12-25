@@ -38,6 +38,8 @@ pub struct VictoryStats {
     pub perfect_dodges: u32,
     /// Mutations owned, as (key, level).
     pub build: Vec<(String, u8)>,
+    /// Doctrine and strongest family, empty when the run had neither.
+    pub families: String,
     pub stardust: i32,
 }
 
@@ -464,11 +466,16 @@ impl VictoryScreen {
     ) {
         let s = l.s;
         let a = self.stage(2.2, 2.8);
-        if a <= 0.0 || self.stats.build.is_empty() {
+        if a <= 0.0 || (self.stats.build.is_empty() && self.stats.families.is_empty()) {
             return;
         }
+        let head = if self.stats.families.is_empty() {
+            "YOUR BUILD".to_string()
+        } else {
+            format!("YOUR BUILD  ·  {}", self.stats.families)
+        };
         ui_text.draw(
-            "YOUR BUILD",
+            head,
             FontId::Bold,
             pt_px(11.0, s, 10.0),
             l.cx,

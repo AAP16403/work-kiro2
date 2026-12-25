@@ -56,12 +56,13 @@ Open `android/` in Android Studio, or run `android\gradlew.bat assembleDebug` af
 
 - **A run has a goal.** Beat the wave 40 boss to win, then finish or carry on in endless mode. The run is saved after every wave and on Save & Quit; Continue on the main menu brings it back.
 - **Choose your route.** After each boss, pick one of three sectors. Each of the 16 types has its own arena shape, rule and reward, and short events offer a choice between waves.
-- **Shop.** Enemies pay scrap. The shop opens after every boss and once in the middle of each sector, with 53 items in four tiers, item sets, rerolls, locks and selling.
+- **Shop.** Enemies pay scrap. The shop opens after every boss and once in the middle of each sector, with 53 items in four tiers, rerolls, locks and selling.
 - **Six ships with four variants each.** Every variant changes how the ship plays. Flying a ship raises its mastery, which unlocks more variants.
 - Dash through an attack for a Perfect Dodge: the dash is refunded and enemies slow down for a moment.
 - Keep hitting a boss to fill its break gauge, then punish it while it is stunned. Each boss also has a named signature attack in phases II and III.
-- Every level adds damage and hull, plus a choice of three cards: 18 mutations, 6 repeatable cores and 8 evolutions. Rare and Epic cards give 2 or 3 levels at once, and every fifth level is a milestone.
+- Every level adds damage and hull, plus a choice of three cards: 20 mutations, 6 repeatable cores and 8 evolutions. Rare and Epic cards give 2 or 3 levels at once, and every fifth level is a milestone.
 - The pause screen shows your ship's stats and where your damage comes from.
+- **Families.** Cards, items, relics, ships and guns share six families. Points in a family strengthen its effects and pay bonuses at 3, 6 and 9, and the first family to reach 10 sets the run's doctrine, which changes how the ship fights.
 - Take a mutation to level 3 with its partner to unlock an evolution. Reroll a draft with R (Y on a gamepad).
 - Runs earn Stardust for 14 permanent upgrades in the Hangar, with a free respec. Daily Challenge runs ignore them.
 - Between waves, hostile shots and floor hazards clear so you can collect salvage. The wave display counts down and previews scheduled bosses.
@@ -99,7 +100,7 @@ cargo run --bin plouto -- --replay run.json
 
 Use `--help` to see command options. Replays verify the deterministic simulation result recorded in the file.
 
-- The replay file records `SIMULATION_RULES_VERSION` (currently 30, defined in `plouto_rs\src\sim\replay.rs`). Replays recorded under older rules versions are rejected and must be recorded again.
+- The replay file records `SIMULATION_RULES_VERSION` (currently 31, defined in `plouto_rs\src\sim\replay.rs`). Replays recorded under older rules versions are rejected and must be recorded again.
 - Saved runs work the same way: a save from other simulation rules cannot be continued and pays out its Stardust instead.
 - Recordings include the daily date, runtime settings, resizes, auto-fire changes and each boss reward pick. Recording skips progress and leaderboard submissions. Replay verification never grants achievements.
 

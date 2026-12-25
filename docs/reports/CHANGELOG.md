@@ -2,6 +2,31 @@
 
 All notable changes to PLOUTO (Rust crate `plouto_rs`) are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.0] — 2026-12-25 (Simulation rules 31)
+
+The gun used to deal 70 to 80% of all damage, so most other choices hardly mattered. Now every part of a build works together. Saved runs and replays from 0.5 cannot be loaded; a saved run pays out its Stardust.
+
+### Families
+
+- Mutation cards, shop items, relics, ships and picked-up guns share six families: Gunner, Blast, Swift, Hull, Storm and Fortune. They replace the separate card tags and item tags.
+- Every point in a family makes its effects 6% stronger. 3, 6 and 9 points pay bonuses.
+- **Doctrines:** the first family to reach 10 points changes how the ship fights for the rest of the run. Second Gun, Aftershock, Afterimage, Bastion, Thunderhead or Jackpot.
+- Cards and shop offers lean toward the families a run already has.
+
+### Power
+
+- Effects such as lightning, blasts, blades, drones and Ultra now scale with the ship's own gun, so gun upgrades help every build. Late in a run they deal more than half of the damage.
+- Fire rate a gun cannot use becomes damage. Fire-rate cards used to do nothing once the limit was reached.
+- Evolutions are worth the four cards they cost: Storm Lattice, Bullet Tempest, Solar Halo, Swarm Carrier and Phantom Drive were almost worthless.
+- Detonator blasts deal a share of the victim's hull. Twin Barrels bolts deal 36% instead of 85%.
+- Two new cards: Riposte turns a Perfect Dodge into an attack, and Spiked Hull answers every hit.
+- Bosses resist runaway builds more, and late enemies have more health and hit harder. Weak and strong builds are closer together.
+
+### Fixes
+
+- Phase Missiles, Swarm Carrier missiles and Wingman shots never homed. Now they do.
+- Fire left by the Ember ship and afterburn stayed at 4 damage for the whole run.
+
 ## [0.5.2] — 2026-12-24 (Simulation rules 30)
 
 - **Touch aim assist:** Boost, Dash and Ultra sit under the same thumb as the aim stick, so the ship now aims and fires by itself while one of them is in use, and for a third of a second after. Green brackets mark its target. Ultra takes the line that catches the most, with bosses first. Touching the aim stick always takes over.

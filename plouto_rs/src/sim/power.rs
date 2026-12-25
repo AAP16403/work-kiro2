@@ -7,7 +7,6 @@
 use crate::sim::enemy::Enemy;
 use crate::sim::mutations::MutationState;
 use crate::sim::state::SimState;
-use crate::sim::weapons::{get_effective_fire_rate, weapon_min_cooldown};
 
 // Every level gives this for free, on top of the card pick.
 pub const LEVEL_DAMAGE: f32 = 0.04;
@@ -44,7 +43,7 @@ pub const PLAYER_SPEED_CAP: f32 = 340.0;
 /// Damage the player takes grows by this share per wave, to keep pace with hull upgrades.
 pub const WAVE_THREAT: f32 = 0.01;
 /// Extra threat per wave from wave 11 to 40. Hulls grow faster than attacks in the second half.
-pub const LATE_THREAT: f32 = 0.012;
+pub const LATE_THREAT: f32 = 0.018;
 
 // New pickups.
 pub const AEGIS_SECONDS: f32 = 3.5;
@@ -60,7 +59,18 @@ pub const CHILL_SECONDS: f32 = 1.6;
 pub const CHILL_SLOW: [f32; 4] = [0.0, 0.18, 0.28, 0.38];
 /// Bosses keep their speed; a chilled boss takes extra damage instead.
 pub const CHILL_BOSS_BONUS: [f32; 4] = [0.0, 0.05, 0.08, 0.12];
-pub const STORMCALLER_DAMAGE: [f32; 4] = [0.0, 0.6, 0.9, 1.2];
+// Damage of effects, in seconds of the ship's own gun. See `families`.
+pub const STORMCALLER_SECONDS: [f32; 4] = [0.0, 0.060, 0.085, 0.110];
+pub const BLADE_SECONDS: [f32; 4] = [0.0, 0.100, 0.110, 0.120];
+pub const WINGMAN_SECONDS: [f32; 4] = [0.0, 0.060, 0.065, 0.070];
+pub const PHASE_MISSILE_SECONDS: f32 = 0.07;
+pub const PULSE_NOVA_SECONDS: f32 = 0.40;
+/// An Arc Conduit bolt, as a share of one gun bolt.
+pub const ARC_SHARE: [f32; 4] = [0.0, 0.50, 0.65, 0.80];
+/// A Detonator blast, as a share of the victim's hull, plus a little of the gun.
+pub const DETONATOR_HULL: [f32; 4] = [0.0, 0.12, 0.18, 0.25];
+pub const DETONATOR_SECONDS: f32 = 0.04;
+pub const ULTRA_SECONDS: f32 = 1.2;
 pub const WEAVE_DELAY: f32 = 4.0;
 pub const WEAVE_PER_SECOND: [f32; 4] = [0.0, 3.0, 4.5, 6.0];
 pub const WEAVE_CAP: [i32; 4] = [0, 20, 35, 50];
@@ -78,8 +88,8 @@ pub const BOSS_SOFT_DPS: f32 = 0.03;
 const BOSS_HEAT_SECONDS: f32 = 4.0;
 /// After this long a boss's armour cracks and it takes more damage every second, so a weak build
 /// faces a long fight but not an endless one.
-pub const BOSS_CRACK_AFTER: f32 = 50.0;
-const BOSS_CRACK_RATE: f32 = 0.03;
+pub const BOSS_CRACK_AFTER: f32 = 45.0;
+const BOSS_CRACK_RATE: f32 = 0.04;
 pub const BOSS_CRACK_MAX: f32 = 2.5;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -175,7 +185,8 @@ pub fn boss_armor_mult(boss: &Enemy) -> f32 {
     let burst = if boss.ai.burst_heat <= calm {
         1.0
     } else {
-        calm / boss.ai.burst_heat
+        // Squared, so a build ten times as strong wins about twice as fast, not ten times.
+        (calm / boss.ai.burst_heat).powi(2)
     };
     burst * boss_crack_mult(boss)
 }
@@ -241,7 +252,7 @@ impl SimState {
     }
 
     /// Named damage multipliers from growth and build.
-    pub fn damage_sources(&self) -> [(&'static str, f32); 7] {
+    pub fn damage_sources(&self) -> [(&'static str, f32); 8] {
         [
             ("Ship", crate::sim::ships::damage_mult(self)),
             ("Level", level_damage_mult(self.level)),
@@ -256,6 +267,7 @@ impl SimState {
                 "Reaper Protocol",
                 1.0 + REAPER_PER_KILL * self.evolution.reaper_stacks() as f32,
             ),
+            ("Doctrine", self.doctrine_damage()),
         ]
     }
 
@@ -285,17 +297,15 @@ impl SimState {
     pub fn stat_sheet(&self) -> StatSheet {
         let weapon = &self.player.current_weapon;
         let mark = self.weapon_mark();
-        let hit_damage = (weapon.damage as f32 + 5.0) * self.player_power() / 10.0 * mastery_mult(mark);
-        let interval = get_effective_fire_rate(weapon, self.effective_player_fire_rate())
-            .max(weapon_min_cooldown(weapon));
+        let hit_damage = self.gun_hit(weapon);
+        let interval = self.gun_interval(weapon);
         let crit_chance = self.total_weapon_crit_chance(weapon.crit_chance);
-        let crit_mult = weapon.crit_mult + self.effective_crit_mult();
+        let crit_mult = weapon.crit_mult + self.effective_crit_mult() + self.crit_overflow(weapon);
         let twins = if weapon.projectile_type == "mortar" {
             0
         } else {
             self.mutations.stacks_of("twin_barrels") as usize
         };
-        let volley = weapon.projectile_count as f32 + twins as f32 * 0.85;
         let mut damage_sources: Vec<(&'static str, f32)> = self
             .damage_sources()
             .into_iter()
@@ -303,6 +313,8 @@ impl SimState {
                 ("Boon", self.temp_mods.damage),
                 ("Mutator", self.rules.player_damage_mult),
                 ("Weapon Mark", mastery_mult(mark)),
+                ("Gun Family", self.gun_mult(weapon) / mastery_mult(mark) / self.fire_overflow(weapon)),
+                ("Spare Fire Rate", self.fire_overflow(weapon)),
             ])
             .filter(|(_, mult)| (mult - 1.0).abs() > 0.001)
             .collect();
@@ -316,7 +328,7 @@ impl SimState {
             shots_per_second: 1.0 / interval,
             crit_chance,
             crit_mult,
-            gun_dps: hit_damage * volley / interval * (1.0 + crit_chance * (crit_mult - 1.0)),
+            gun_dps: self.dps_of(weapon),
             max_hull: self.player.max_hp,
             speed: self.effective_player_speed(),
             dash_seconds: crate::sim::config::DASH_COOLDOWN

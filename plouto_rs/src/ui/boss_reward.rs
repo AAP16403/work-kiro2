@@ -1,5 +1,7 @@
 use std::f32::consts::TAU;
 
+use crate::sim::families::{EVOLUTION_POINTS, SET_AT};
+use crate::sim::items::{Tag, TAGS};
 use crate::input::glyphs::InputDevice;
 use crate::render::icons::mutations::draw_mutation_icon;
 use crate::render::icons::{draw_icon, IconId};
@@ -7,13 +9,13 @@ use crate::render::sdf::{linear_rgba_f, mix_rgb, SdfBatch};
 use crate::render::text::{AlignX, AlignY, FontId, FontPack, TextBatch};
 use crate::sim::mutations::{
     level_effect, max_stacks, mutation_def, MutationOffer, MutationState, Rarity, EVOLUTIONS,
-    SYNERGY_THRESHOLD,
 };
 use crate::sim::power::{is_milestone, LEVEL_DAMAGE, LEVEL_HULL};
 use crate::sim::rpg::{
     category_color, reward_category, ActiveTempReward, PermRewardDef, TempRewardDef,
 };
 use crate::sim::{achievements::BOSS_KINDS, config::enemy_color, enemy::boss_title};
+use crate::ui::families::{bonus_text, draw_track, reach_text};
 use crate::ui::theme::{draw_panel, ui_density, UiRect, MUTED, TEXT};
 
 const VICTORY_GOLD: [u8; 3] = [255, 203, 125];
@@ -67,8 +69,12 @@ pub enum BossRewardAction {
 struct MutationCardMeta {
     evolution: bool,
     owned: u8,
+    tag: Tag,
     max: u8,
-    synergy: bool,
+    /// Family points now and after the pick.
+    points: (u32, u32),
+    /// What the pick reaches: a set bonus or the run's doctrine.
+    reaches: Option<String>,
     hint: Option<String>,
     rarity: Rarity,
     /// Levels this card adds, after the cap.
@@ -100,6 +106,8 @@ pub struct BossRewardScreen {
     cleared_wave: Option<i32>,
     picked_boon: Option<&'static str>,
     pub input_device: InputDevice,
+    /// The run's family points and doctrine, set before a draft opens.
+    pub families: crate::sim::families::FamilyState,
 }
 
 impl Default for BossRewardScreen {
@@ -131,6 +139,7 @@ impl BossRewardScreen {
             cleared_wave: None,
             picked_boon: None,
             input_device: InputDevice::KeyboardMouse,
+            families: Default::default(),
         }
     }
 
@@ -233,9 +242,6 @@ impl BossRewardScreen {
             } else {
                 "UPGRADE"
             };
-            // A new card of a tag that already has one owned completes the pair.
-            let synergy =
-                evo.is_none() && cur == 0 && owned.tag_count(m.tag) + 1 == SYNERGY_THRESHOLD;
             let hint = match evo {
                 // The recipe names both parents; the base is always at max stacks.
                 Some(e) => Some(format!(
@@ -258,11 +264,20 @@ impl BossRewardScreen {
             let max = max_stacks(m.key);
             let gain = rarity.levels().min(max.saturating_sub(cur)).max(1);
             let resulting = (cur + gain).min(max);
+            let have = self.families.points(m.tag);
+            let adds = if evo.is_some() { EVOLUTION_POINTS } else { u32::from(gain) };
+            let after = if TAGS.contains(&m.tag) { have + adds } else { have };
+            let reaches = TAGS
+                .contains(&m.tag)
+                .then(|| reach_text(m.tag, have, after, self.families.doctrine.is_none()))
+                .flatten();
             self.mutation_meta.push(MutationCardMeta {
                 evolution: evo.is_some(),
                 owned: cur,
                 max,
-                synergy,
+                tag: m.tag,
+                points: (have, after),
+                reaches,
                 hint,
                 rarity,
                 gain,
@@ -603,18 +618,31 @@ impl BossRewardScreen {
                 (245.0 * alpha) as u8,
                 false,
             );
-            ui_text.draw(
-                "Stack 2 of a tag to trigger synergy",
-                FontId::Regular,
-                11.5 * s,
-                cx,
-                top - lift(110.0, 88.0),
-                AlignX::Center,
-                AlignY::Center,
-                stage_color,
-                (235.0 * alpha) as u8,
-                false,
-            );
+            let (rule, color) = match self.families.doctrine {
+                Some(tag) => (
+                    format!("DOCTRINE  {}: {}", tag.doctrine().0, tag.doctrine().1),
+                    tag.color(),
+                ),
+                None => (
+                    "Family bonuses at 3, 6, 9. First to 10 is your doctrine.".to_string(),
+                    stage_color,
+                ),
+            };
+            let lines = fonts.wrap_lines(FontId::Regular, 11.5 * s, &rule, panel.w - 28.0 * s);
+            for (i, line) in lines.into_iter().take(2).enumerate() {
+                ui_text.draw(
+                    line,
+                    FontId::Regular,
+                    11.5 * s,
+                    cx,
+                    top - lift(110.0, 88.0) - i as f32 * 13.0 * s,
+                    AlignX::Center,
+                    AlignY::Center,
+                    color,
+                    (235.0 * alpha) as u8,
+                    false,
+                );
+            }
         } else {
             let rail_w = if layout.compact { 144.0 } else { 172.0 } * s;
             ui_alpha.line(
@@ -1156,16 +1184,61 @@ impl BossRewardScreen {
                 );
             }
         }
-        if m.synergy {
+        // The family: points now and after the pick on a ten-step track, and the bonus it reaches
+        // or the next one.
+        if TAGS.contains(&m.tag) {
+            let (have, after) = m.points;
+            let family = m.tag.color();
+            let (track_y, row_y, note_y) = if compact {
+                (60.0, 64.0, 80.0)
+            } else if short {
+                (66.0, 70.0, 86.0)
+            } else {
+                (99.0, 118.0, 84.0)
+            };
+            let left = r.x + if compact { 81.0 } else if short { 13.0 } else { 19.0 } * s;
+            let right = r.x + r.w - if short { 11.0 } else { 17.0 } * s;
+            let points = if compact || short {
+                format!("{have} > {after}")
+            } else {
+                format!("{}  {have} > {after} points", m.tag.label())
+            };
+            let px = 12.0 * s;
             ui_text.draw(
-                "SYNERGY",
+                points,
                 FontId::Bold,
-                10.0 * s,
-                text_x + 62.0 * s,
-                pip_y,
+                px,
+                left,
+                r.y + row_y * s,
                 AlignX::Left,
                 AlignY::Center,
-                EVOLUTION_GOLD,
+                family,
+                (255.0 * alpha) as u8,
+                false,
+            );
+            let track_x = if compact || short { left + 50.0 * s } else { left };
+            let track = UiRect::new(track_x, r.y + track_y * s, right - track_x, 7.0 * s);
+            draw_track(ui_alpha, track, have, after, family, alpha);
+            let (note, color) = match &m.reaches {
+                Some(text) => (text.clone(), EVOLUTION_GOLD),
+                None => match SET_AT.iter().position(|&at| after < at) {
+                    Some(i) => (format!("Next at {}: {}", SET_AT[i], bonus_text(m.tag, i)), MUTED),
+                    None => ("All set bonuses reached".to_string(), MUTED),
+                },
+            };
+            // The bonus by name; shrunk a little before it is cut.
+            let width = right - left;
+            let want = fonts.measure(FontId::Bold, 11.5 * s, &note).0;
+            let px = 11.5 * s * (width / want.max(1.0)).clamp(0.85, 1.0);
+            ui_text.draw(
+                fonts.fit_text(FontId::Bold, px, &note, width),
+                FontId::Bold,
+                px,
+                left,
+                r.y + note_y * s,
+                AlignX::Left,
+                AlignY::Center,
+                color,
                 (255.0 * alpha) as u8,
                 false,
             );
@@ -1224,10 +1297,10 @@ impl RewardLayout {
         let gap = if compact { 8.0 } else { 14.0 };
         let card_h = match (compact, short, mutation) {
             (true, _, false) => 114.0,
-            (true, _, true) => 148.0,
-            (false, true, _) => 222.0,
+            (true, _, true) => 178.0,
+            (false, true, _) => 240.0,
             (false, false, false) => 302.0,
-            (false, false, true) => 356.0,
+            (false, false, true) => 396.0,
         };
         let grid_h = if compact {
             card_h * slots + gap * (slots - 1.0)

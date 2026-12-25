@@ -7,6 +7,9 @@ use crate::sim::items::ITEMS;
 use crate::sim::mutations::{level_effect, max_stacks, CORES, EVOLUTIONS, MUTATIONS};
 use crate::sim::rpg::{reward_category, PERM_REWARD_POOL};
 use crate::sim::state::SimState;
+use crate::sim::families::{count, POWER_PER_POINT, SET_AT};
+use crate::sim::items::TAGS;
+use crate::ui::families;
 use crate::ui::theme::{UiRect, ACCENT, GOLD, MUTED, TEXT};
 
 const SCRAP: [u8; 3] = [255, 196, 92];
@@ -149,6 +152,52 @@ pub fn rows(sim: &SimState) -> Vec<BuildRow> {
     out
 }
 
+/// The phone's FAMILIES block, listed above the build: points, power, reached bonuses and the
+/// doctrine. Long text runs on into unnamed rows.
+pub fn family_rows(sim: &SimState) -> Vec<BuildRow> {
+    let row = |name, level: String, effect: String, accent| BuildRow { heading: false, name, level, effect, accent };
+    let mut out = vec![BuildRow { heading: true, name: "FAMILIES  (points to 10)", level: String::new(), effect: String::new(), accent: MUTED }];
+    let doctrine = families::doctrine(sim);
+    let mut push = |name: &'static str, level: String, effect: String, accent| {
+        for (i, line) in chunks(&effect, 68).into_iter().enumerate() {
+            let (name, level) = if i == 0 { (name, level.clone()) } else { ("", String::new()) };
+            out.push(row(name, level, line, accent));
+        }
+    };
+    match doctrine {
+        Some(tag) => push("DOCTRINE", String::new(), format!("{}: {}", tag.doctrine().0, tag.doctrine().1), tag.color()),
+        None => push("DOCTRINE", String::new(), "None yet. The first family to 10 sets it.".to_string(), MUTED),
+    }
+    for tag in TAGS {
+        let n = count(sim, tag);
+        let bonus = families::reached(tag, n);
+        let text = if bonus.is_empty() {
+            format!("at {}: {}", SET_AT[0], families::bonus_text(tag, 0))
+        } else {
+            bonus.join(", ")
+        };
+        let power = 1.0 + POWER_PER_POINT * n as f32;
+        let accent = if n > 0 { tag.color() } else { MUTED };
+        push(tag.label(), n.to_string(), format!("x{power:.2}  ·  {text}"), accent);
+    }
+    out
+}
+
+/// Splits on spaces into lines of at most `max` characters.
+fn chunks(text: &str, max: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match out.last_mut() {
+            Some(line) if line.chars().count() + word.chars().count() < max => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => out.push(word.to_string()),
+        }
+    }
+    out
+}
+
 /// Evolutions have one level, so the panel states their effect in a few words.
 fn evolution_effect(key: &str, desc: &'static str) -> &'static str {
     match key {
@@ -245,7 +294,7 @@ pub fn draw(
     if max == 0 {
         return;
     }
-    let owned = |slice: &[BuildRow]| slice.iter().filter(|r| !r.heading).count();
+    let owned = |slice: &[BuildRow]| slice.iter().filter(|r| !r.heading && !r.name.is_empty()).count();
     let before = owned(&rows[..first]);
     let visible = owned(&rows[first..first + count]);
     let range = format!("{}-{} of {}", before + 1, before + visible, owned(rows));

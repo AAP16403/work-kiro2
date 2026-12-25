@@ -434,6 +434,7 @@ pub struct SimState {
 
     pub focus: FocusState,
     pub evolution: EvolutionState,
+    pub families: crate::sim::families::FamilyState,
     pub meta: MetaUpgrades,
     pub rerolls_left: u8,
 
@@ -617,6 +618,7 @@ impl SimState {
             shock_nova_counter: 0,
             focus: FocusState::default(),
             evolution: EvolutionState::default(),
+            families: Default::default(),
             meta,
             rerolls_left: meta.rerolls(),
             score: ScoreTracker::new(&difficulty, score_mult),
@@ -673,7 +675,6 @@ impl SimState {
         (self.player.speed
             * self.power_speed_mult()
             * self.temp_mods.speed
-            * self.mutations.move_speed_mult()
             * self.score.overdrive_tier().speed_mult()
             * arena_spd
             * self.items.stats.value(crate::sim::items::Stat::MoveSpeed))
@@ -682,6 +683,11 @@ impl SimState {
     }
 
     pub fn effective_player_fire_rate(&self) -> f32 {
+        self.raw_player_fire_rate().max(crate::sim::config::FIRE_RATE_MIN)
+    }
+
+    /// Fire interval before the floor, so what is past it can become damage.
+    pub fn raw_player_fire_rate(&self) -> f32 {
         let cross_fire = if player_in_cross_surge(
             &self.map_type,
             self.player.pos,
@@ -692,15 +698,14 @@ impl SimState {
         } else {
             1.0
         };
-        (self.player.fire_rate
+        self.player.fire_rate
             * self.temp_mods.fire_rate
             * self.mutations.fire_interval_mult()
             * self.score.overdrive_tier().fire_interval_mult()
             * cross_fire
             / self.cadence_mult()
             / self.item_fire_rate()
-            / self.rules.overclock_mult.max(0.1))
-        .max(crate::sim::config::FIRE_RATE_MIN)
+            / self.rules.overclock_mult.max(0.1)
     }
 
     pub fn effective_crit_chance(&self) -> f32 {
@@ -718,7 +723,6 @@ impl SimState {
         self.player.crit_mult_bonus
             + self.core_crit_mult()
             + self.temp_mods.crit_mult
-            + self.mutations.crit_mult_bonus()
             + self.items.stats.value(crate::sim::items::Stat::CritDamage)
     }
 
@@ -729,7 +733,6 @@ impl SimState {
     pub fn effective_dash_cd_mult(&self) -> f32 {
         self.dash_cd_mult
             * self.temp_mods.dash_cd_mult
-            * self.mutations.dash_cd_mult()
             * self.core_dash_mult()
             * self.items.stats.value(crate::sim::items::Stat::DashRecharge)
     }

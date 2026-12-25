@@ -15,7 +15,7 @@ use crate::sim::step::{
     step,
 };
 
-pub const SIMULATION_RULES_VERSION: u32 = 30;
+pub const SIMULATION_RULES_VERSION: u32 = 31;
 pub const REPLAY_CHECKPOINT_INTERVAL: usize = 300;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -358,6 +358,7 @@ pub fn state_hash(state: &SimState) -> String {
             (
                 &state.focus,
                 &state.evolution,
+                &state.families,
                 state.meta,
                 state.rerolls_left,
             )

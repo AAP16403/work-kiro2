@@ -7,11 +7,13 @@ use crate::render::icons::mutations::draw_mutation_icon;
 use crate::render::icons::{draw_icon, IconId};
 use crate::render::sdf::{linear_rgba, mix_rgb, SdfBatch};
 use crate::render::text::{AlignX, AlignY, FontId, FontPack, TextBatch};
-use crate::sim::items::{tag_count, Stat, Tag, ITEMS, TAGS};
+use crate::sim::families::{self, DOCTRINE_AT, SET_AT};
+use crate::sim::items::{Stat, Tag, ITEMS, TAGS};
 use crate::sim::mutations::{level_effect, mutation_def};
 use crate::sim::rpg::PERM_REWARD_POOL;
 use crate::sim::shop::{self, Offer, SLOTS};
 use crate::sim::state::SimState;
+use crate::ui::families::{bonus_text, doctrine, reach_text};
 use crate::ui::theme::{
     draw_panel, ui_density, ui_safe_rect, UiRect, ACCENT, GOLD, MUTED, PANEL, TEXT,
 };
@@ -92,6 +94,8 @@ fn lines(say: Say) -> &'static [&'static str] {
 struct Preview {
     title: String,
     note: String,
+    /// The note says which bonus or doctrine the purchase reaches.
+    reach: bool,
     /// (stat name, before, after, is better)
     rows: Vec<(&'static str, String, String, bool)>,
 }
@@ -188,9 +192,37 @@ impl Layout {
 
 const TAG_COLS: usize = 3;
 
-/// The tags the player owns at least one item of, in catalogue order.
+/// The families the run has points in, from every source, in catalogue order.
 fn owned_tags(sim: &SimState) -> Vec<Tag> {
-    TAGS.into_iter().filter(|&t| tag_count(&sim.items.owned, t) > 0).collect()
+    TAGS.into_iter().filter(|&t| families::count(sim, t) > 0).collect()
+}
+
+/// The family points a purchase adds. A crate's item is unknown.
+fn family_gain(offer: &Offer) -> Vec<(Tag, u32)> {
+    match offer {
+        Offer::Item(i) => ITEMS[*i as usize].tags.iter().map(|&t| (t, 1)).collect(),
+        Offer::Relic(key) => families::relic_family(key).map(|t| (t, families::RELIC_POINTS)).into_iter().collect(),
+        Offer::Upgrade(key) => mutation_def(key)
+            .filter(|m| TAGS.contains(&m.tag))
+            .map(|m| (m.tag, 1))
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// What buying `offer` reaches: set bonuses and the doctrine.
+fn reaches(sim: &SimState, offer: &Offer) -> Vec<(Tag, String)> {
+    let mut open = doctrine(sim).is_none();
+    family_gain(offer)
+        .into_iter()
+        .filter_map(|(tag, add)| {
+            let have = families::count(sim, tag);
+            let text = reach_text(tag, have, have + add, open)?;
+            open &= have + add < DOCTRINE_AT;
+            Some((tag, text))
+        })
+        .collect()
 }
 
 fn tag_at(sim: &SimState, l: &Layout, x: f32, y: f32) -> Option<usize> {
@@ -418,7 +450,14 @@ impl ShopScreen {
                 after.items.scrap = i32::MAX / 2;
                 if slot.and_then(|i| shop::buy(&mut after, i)).is_none() {
                     out.note = "You cannot carry another one.".to_string();
+                } else {
+                    let got: Vec<String> = reaches(sim, &s.offer).into_iter().map(|r| r.1).collect();
+                    if !got.is_empty() {
+                        out.reach = true;
+                        out.note = got.join("  ·  ");
+                    }
                 }
+                families::refresh(&mut after);
                 out.rows = diff(sim, &after);
             }
         }
@@ -657,20 +696,30 @@ impl ShopScreen {
         let fit = |font, px: f32, str: &str, w: f32| fonts.fit_text(font, px, str, w * s);
         let title_px = l.px(20.0);
         text.draw(fit(FontId::Head, title_px, "SALVAGE STATION", 262.0), FontId::Head, title_px, l.x(590.0), l.y(13.0), AlignX::Left, AlignY::Center, GOLD, 255, true);
-        let sub = format!("Wave {} cleared", shop::shop_wave(sim));
-        text.draw(sub, FontId::Regular, l.px(12.0), l.x(590.0), l.y(32.0), AlignX::Left, AlignY::Center, MUTED, 255, true);
+        let mut sub = format!("Wave {} cleared", shop::shop_wave(sim));
+        let doctrine = doctrine(sim);
+        if let Some(tag) = doctrine {
+            sub = format!("{sub}  ·  DOCTRINE: {}", tag.doctrine().0);
+        }
+        let px = l.px(12.0);
+        text.draw(fit(FontId::Regular, px, &sub, 265.0), FontId::Regular, px, l.x(590.0), l.y(32.0), AlignX::Left, AlignY::Center, doctrine.map_or(MUTED, Tag::color), 255, true);
         for (k, tag) in owned_tags(sim).into_iter().enumerate() {
-            let n = tag_count(&sim.items.owned, tag);
+            let n = families::count(sim, tag);
+            let paid = n >= SET_AT[0];
             let r = l.tag(k);
             let on = self.focus == Focus::Tag(k);
             if on {
                 sdf.panel_outline(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0, 6.0 * s, 2.0, linear_rgba(TEXT, 230, 1.0));
             }
-            draw_panel(sdf, r, 5.0 * s, 1.0, mix_rgb(PANEL, tag.color(), if n >= 2 { 0.20 } else { 0.06 }), 245, tag.color(), if n >= 2 { 190 } else { 90 }, 0.0);
+            let edge = if doctrine == Some(tag) { GOLD } else { tag.color() };
+            draw_panel(sdf, r, 5.0 * s, if doctrine == Some(tag) { 2.0 } else { 1.0 }, mix_rgb(PANEL, tag.color(), if paid { 0.20 } else { 0.06 }), 245, edge, if paid { 190 } else { 90 }, 0.0);
+            // How far the family is on its way to ten.
+            let along = (n.min(DOCTRINE_AT) as f32 / DOCTRINE_AT as f32) * (r.w - 8.0 * s);
+            sdf.panel(r.x + 4.0 * s, r.y + 1.5 * s, along, 2.0 * s, s, linear_rgba(edge, 235, 1.0));
             let label = format!("{} {n}", tag.label());
             let px = l.px(11.0);
             let (cx, cy) = r.center();
-            text.draw(fonts.fit_text(FontId::Bold, px, &label, r.w - 4.0), FontId::Bold, px, cx, cy, AlignX::Center, AlignY::Center, tag.color(), if n >= 2 { 255 } else { 200 }, true);
+            text.draw(fonts.fit_text(FontId::Bold, px, &label, r.w - 4.0), FontId::Bold, px, cx, cy, AlignX::Center, AlignY::Center, tag.color(), if paid { 255 } else { 200 }, true);
         }
         let purse = l.rect(862.0, 8.0, 178.0, 70.0);
         draw_panel(sdf, purse, 10.0 * s, 1.6, PANEL, 235, SCRAP, 170, 3.0 * s);
@@ -692,7 +741,7 @@ impl ShopScreen {
         let hint = match self.input_device {
             InputDevice::KeyboardMouse => "Click a price or press Enter: buy   L: lock   R: reroll   Esc: leave   Sell: pick an item, press Sell twice",
             InputDevice::Gamepad => "A: buy   X: lock   Y: reroll   B: leave   Sell: A on an item, then A twice on Sell",
-            InputDevice::Touch => "Tap a price to buy.   Tap an item, then tap Sell twice.   Tap a set to see its bonus.",
+            InputDevice::Touch => "Tap a price to buy.   Tap an item, then tap Sell twice.   Tap a family to see its bonuses.",
         };
         let px = l.px(12.0);
         text.draw(fonts.fit_text(FontId::Regular, px, hint, DW * s), FontId::Regular, px, l.x(DW * 0.5), l.y(551.0), AlignX::Center, AlignY::Center, MUTED, 235, true);
@@ -785,6 +834,14 @@ impl ShopScreen {
         let bubble = l.rect(122.0, 14.0, 436.0, 54.0);
         draw_panel(sdf, bubble, 12.0 * s, 1.4, [26, 40, 66], 250, ACCENT, 130, 0.0);
         sdf.triangle([l.x(122.5), l.y(30.0)], [l.x(108.0), l.y(36.0)], [l.x(122.5), l.y(44.0)], linear_rgba([26, 40, 66], 250, 1.0));
+        if let Some(tag) = doctrine(sim).filter(|_| self.say_t <= 0.0) {
+            let rule = format!("{}: {}", tag.doctrine().0, tag.doctrine().1);
+            let px = l.px(13.0);
+            for (i, part) in fonts.wrap_lines(FontId::Regular, px, &rule, 412.0 * s).into_iter().take(2).enumerate() {
+                text.draw(part, FontId::Regular, px, l.x(138.0), l.y(32.0 + 18.0 * i as f32), AlignX::Left, AlignY::Center, tag.color(), 255, true);
+            }
+            return;
+        }
         let line = if self.say_t > 0.0 {
             self.say
         } else if sim.shop.slots.iter().all(|x| x.sold) {
@@ -798,21 +855,23 @@ impl ShopScreen {
 
     /// The tags the set panel explains: those of the focused ware, item or tag.
     fn focused_tags(&self, sim: &SimState) -> Vec<Tag> {
-        let item = match self.focus {
-            Focus::Card(i) | Focus::Lock(i) => sim.shop.slots.get(i).filter(|s| !s.sold).and_then(|s| match s.offer {
-                Offer::Item(n) => Some(n),
-                _ => None,
-            }),
-            Focus::Item(k) => sim.items.owned.get(k).map(|o| o.0),
-            Focus::SellButton => sim.items.owned.get(self.picked).map(|o| o.0),
-            Focus::Tag(k) => return owned_tags(sim).get(k).copied().into_iter().collect(),
-            _ => None,
-        };
-        item.map_or_else(Vec::new, |n| ITEMS[n as usize].tags.to_vec())
+        let of_item = |n: u8| ITEMS[n as usize].tags.to_vec();
+        match self.focus {
+            Focus::Card(i) | Focus::Lock(i) => sim
+                .shop
+                .slots
+                .get(i)
+                .filter(|s| !s.sold)
+                .map_or_else(Vec::new, |s| family_gain(&s.offer).into_iter().map(|g| g.0).collect()),
+            Focus::Item(k) => sim.items.owned.get(k).map_or_else(Vec::new, |o| of_item(o.0)),
+            Focus::SellButton => sim.items.owned.get(self.picked).map_or_else(Vec::new, |o| of_item(o.0)),
+            Focus::Tag(k) => owned_tags(sim).get(k).copied().into_iter().collect(),
+            _ => Vec::new(),
+        }
     }
 
-    /// For each tag, the bonus at 2, 4 and 6 items. Reached ones are lit, and the one that
-    /// buying the focused ware would reach is gold.
+    /// For each family, the bonus at 3, 6 and 9 points. Reached ones are lit, and the one that
+    /// buying the focused ware would reach is gold. One family alone also shows its doctrine.
     #[allow(clippy::too_many_arguments)]
     fn draw_sets(
         &self,
@@ -826,19 +885,26 @@ impl ShopScreen {
         let s = l.s;
         let panel = l.rect(118.0, 4.0, 448.0, 74.0);
         draw_panel(sdf, panel, 10.0 * s, 1.4, [20, 32, 54], 252, ACCENT, 130, 0.0);
-        let buying = matches!(self.focus, Focus::Card(_));
-        let top = if tags.len() > 1 { 15.0 } else { 30.0 };
+        let buying = match self.focus {
+            Focus::Card(i) => sim.shop.slots.get(i).map_or_else(Vec::new, |s| family_gain(&s.offer)),
+            _ => Vec::new(),
+        };
+        let top = if tags.len() > 1 { 15.0 } else { 17.0 };
         for (row, &tag) in tags.iter().take(2).enumerate() {
             let y = top + row as f32 * 36.0;
-            let have = tag_count(&sim.items.owned, tag);
-            let head = format!("{} set: you own {have}", tag.label());
+            let have = families::count(sim, tag);
+            let after = have + buying.iter().filter(|g| g.0 == tag).map(|g| g.1).sum::<u32>();
+            let head = if after > have {
+                format!("{}: {have} points, {after} if you buy", tag.label())
+            } else {
+                format!("{}: {have} points", tag.label())
+            };
             let px = l.px(12.0);
             text.draw(fonts.fit_text(FontId::Bold, px, &head, 424.0 * s), FontId::Bold, px, l.x(130.0), l.y(y), AlignX::Left, AlignY::Center, tag.color(), 255, true);
-            let parts: Vec<(String, u32)> = tag
-                .set_bonus()
+            let parts: Vec<(String, u32)> = SET_AT
                 .iter()
-                .zip([2u32, 4, 6])
-                .map(|(&(stat, v), at)| (format!("{at}: {}", stat.line(v)), at))
+                .enumerate()
+                .map(|(i, &at)| (format!("{at}: {}", bonus_text(tag, i)), at))
                 .collect();
             let gap = 14.0 * s;
             let mut px = l.px(12.0);
@@ -847,11 +913,26 @@ impl ShopScreen {
             let mut x = l.x(130.0);
             for (label, at) in &parts {
                 let lit = have >= *at;
-                let next = buying && !lit && have + 1 >= *at;
+                let next = !lit && after >= *at;
                 let color = if next { GOLD } else if lit { GOOD } else { MUTED };
                 let w = fonts.measure(FontId::Bold, px, label).0;
                 text.draw(label.clone(), FontId::Bold, px, x, l.y(y + 17.0), AlignX::Left, AlignY::Center, color, if lit || next { 255 } else { 190 }, true);
                 x += w + gap;
+            }
+            if tags.len() == 1 {
+                let (name, rule) = tag.doctrine();
+                let color = if doctrine(sim) == Some(tag) {
+                    GOOD
+                } else if doctrine(sim).is_none() && after >= DOCTRINE_AT {
+                    GOLD
+                } else {
+                    MUTED
+                };
+                let line = format!("{DOCTRINE_AT}: {name}. {rule}");
+                let px = l.px(11.0);
+                for (i, part) in fonts.wrap_lines(FontId::Regular, px, &line, 424.0 * s).into_iter().take(2).enumerate() {
+                    text.draw(part, FontId::Regular, px, l.x(130.0), l.y(y + 36.0 + 14.0 * i as f32), AlignX::Left, AlignY::Center, color, 255, true);
+                }
             }
         }
     }
@@ -920,13 +1001,33 @@ impl ShopScreen {
             text.draw(fonts.fit_text(FontId::Bold, name_px, line, room), FontId::Bold, name_px, cx, l.y(y), AlignX::Center, AlignY::Center, TEXT, 255, true);
             y += 16.0;
         }
-        let tags = match offer {
-            Offer::Item(n) => ITEMS[*n as usize].tags.iter().map(|t| t.label()).collect::<Vec<_>>().join(" "),
-            _ => String::new(),
-        };
-        let meta = if tags.is_empty() { kind } else { format!("{kind}  {tags}") };
+        // A ware that cannot be carried again feeds nothing.
+        let maxed = !shop::can_buy(sim, i) && slot.price <= sim.items.scrap;
+        let gains = if maxed { Vec::new() } else { family_gain(offer) };
+        let meta = kind;
         let px = l.px(10.5);
         text.draw(fonts.fit_text(FontId::Bold, px, &meta, room), FontId::Bold, px, cx, l.y(197.0), AlignX::Center, AlignY::Center, color, 255, true);
+        // The families the ware feeds: points now and after buying it.
+        let rows = gains.len().min(2);
+        let mut open = doctrine(sim).is_none();
+        for (n, &(tag, add)) in gains.iter().take(2).enumerate() {
+            let have = families::count(sim, tag);
+            let after = have + add;
+            let word = if open && have < DOCTRINE_AT && after >= DOCTRINE_AT {
+                open = false;
+                Some("DOCTRINE!")
+            } else {
+                (!crate::ui::families::steps_crossed(have, after).is_empty()).then_some("BONUS!")
+            };
+            let mut line = format!("{} {have} > {after}", tag.label());
+            if let Some(word) = word {
+                line = format!("{line}  {word}");
+            }
+            let y = 318.0 - (rows - 1 - n) as f32 * 14.0;
+            let px = l.px(11.0);
+            text.draw(fonts.fit_text(FontId::Bold, px, &line, room), FontId::Bold, px, cx, l.y(y), AlignX::Center, AlignY::Center, if word.is_some() { GOLD } else { tag.color() }, 255, true);
+        }
+        let bottom = if rows == 0 { 328.0 } else { 318.0 - rows as f32 * 14.0 + 4.0 };
         // Effect lines, wrapped, shrinking when there is a lot to say.
         let effects = card_lines(sim, offer);
         let mut px = l.px(13.0);
@@ -938,14 +1039,14 @@ impl ShopScreen {
                 .flat_map(|(t, c)| fonts.wrap_lines(FontId::Regular, px, t, room).into_iter().map(|w| (w, *c)))
                 .collect();
             step = (px / s * 1.2).max(13.0);
-            if 214.0 + step * wrapped.len() as f32 <= 328.0 {
+            if 214.0 + step * wrapped.len() as f32 <= bottom {
                 break;
             }
             px = (px * 0.9).max(8.0 * ui_density());
         }
         for (n, (line, col)) in wrapped.iter().enumerate() {
             let y = 217.0 + step * n as f32;
-            if y > 324.0 {
+            if y > bottom - 4.0 {
                 break;
             }
             text.draw(line.clone(), FontId::Regular, px, cx, l.y(y), AlignX::Center, AlignY::Center, *col, 255, true);
@@ -1002,7 +1103,7 @@ impl ShopScreen {
             let px = l.px(14.0);
             text.draw(fonts.fit_text(FontId::Bold, px, &p.title, 196.0 * s), FontId::Bold, px, l.x(14.0), l.y(437.0), AlignX::Left, AlignY::Center, GOLD, 255, true);
             let px_note = l.px(12.0);
-            text.draw(fonts.fit_text(FontId::Regular, px_note, &p.note, 196.0 * s), FontId::Regular, px_note, l.x(14.0), l.y(461.0), AlignX::Left, AlignY::Center, MUTED, 255, true);
+            text.draw(fonts.fit_text(FontId::Regular, px_note, &p.note, 196.0 * s), FontId::Regular, px_note, l.x(14.0), l.y(461.0), AlignX::Left, AlignY::Center, if p.reach { GOLD } else { MUTED }, 255, true);
             // Changes in a grid: as many columns as fit, two rows.
             let col_w = 210.0;
             let cols = ((right - 222.0) / col_w).floor().max(1.0) as usize;

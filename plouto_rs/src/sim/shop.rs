@@ -1,7 +1,7 @@
 //! The station shop: what is on the shelf, what it costs, and buying, selling, locking and
 //! rerolling. Every choice here is replayed through a `RunChangeKind`.
 
-use crate::sim::items::{self, change_stacks, tag_count, Special, Stat, ITEMS, TIER_PRICE};
+use crate::sim::items::{self, change_stacks, Special, Stat, ITEMS, TIER_PRICE};
 use crate::sim::mutations::{max_stacks, mutation_def, CORES, MUTATIONS};
 use crate::sim::power::MASTERY_MAX;
 use crate::sim::rpg::{has_relic, relic_rewards, PERM_REWARD_POOL};
@@ -153,7 +153,7 @@ fn roll_item(state: &mut SimState, shelf: &[Slot], cursed: bool, luck_bonus: f32
             let pull = def
                 .tags
                 .iter()
-                .map(|&t| tag_count(&state.items.owned, t) as f32 * items::TAG_PULL)
+                .map(|&t| crate::sim::families::count(state, t) as f32 * items::TAG_PULL)
                 .fold(0.0, f32::max)
                 .min(items::TAG_PULL_CAP);
             // Spread a tier's weight over its items.

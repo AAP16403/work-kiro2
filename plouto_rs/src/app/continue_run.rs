@@ -301,6 +301,7 @@ impl PloutoApp {
             self.enter_screen(AppScreen::BossReward);
         } else if let Some(offer) = &sim.pending_mutation_offer {
             self.boss_reward_ui.rerolls_left = sim.rerolls_left;
+            self.boss_reward_ui.families = sim.families.clone();
             self.boss_reward_ui
                 .open_mutation_draft(offer, &sim.mutations);
             self.enter_screen(AppScreen::BossReward);

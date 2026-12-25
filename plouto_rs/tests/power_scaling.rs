@@ -150,12 +150,12 @@ fn drafts_offer_a_core_and_milestones_offer_better_cards() {
     let mut rng = SimRng::new(5);
     let mut better = 0;
     for _ in 0..300 {
-        let offer = roll_mutation_offer(&owned, 4, &mut rng).unwrap();
+        let offer = roll_mutation_offer(&owned, &[0; 6], 4, &mut rng).unwrap();
         assert_eq!(offer.options.len(), 3);
         assert_eq!(offer.rarities.len(), 3);
         assert!(offer.options.iter().any(|m| m.tag == MutationTag::Core));
         better += offer.rarities.iter().filter(|r| **r > Rarity::Common).count();
-        let milestone = roll_mutation_offer(&owned, 10, &mut rng).unwrap();
+        let milestone = roll_mutation_offer(&owned, &[0; 6], 10, &mut rng).unwrap();
         assert!(milestone.rarities.iter().all(|r| *r >= Rarity::Rare));
     }
     assert!((100..400).contains(&better), "{better} of 900 cards were better than common");
@@ -167,7 +167,7 @@ fn a_rare_card_gives_two_levels_and_never_overflows() {
         let mut state = SimState::new(RunSetup { seed, ..RunSetup::default() });
         let mut rng = SimRng::new(seed);
         state.mutations.add_stack("cryo_rounds");
-        let offer = roll_mutation_offer(&state.mutations, 9, &mut rng).unwrap();
+        let offer = roll_mutation_offer(&state.mutations, &state.families.all_points(), 9, &mut rng).unwrap();
         for (card, rarity) in offer.options.clone().into_iter().zip(offer.rarities.clone()) {
             let mut run = state.clone();
             run.pending_mutation_offer = Some(offer.clone());
@@ -196,7 +196,7 @@ fn boss_armour_limits_bursts_but_not_steady_fire() {
     };
     assert!((seconds_to_kill(300.0) - 33.3).abs() < 1.5, "a steady 3% per second is barely reduced");
     let (strong, huge) = (seconds_to_kill(1_000.0), seconds_to_kill(4_000.0));
-    assert!(strong > 14.0, "a strong build took {strong:.1}s");
+    assert!(strong > 18.0, "a strong build took {strong:.1}s");
     assert!(huge < strong, "more damage must still be faster");
 }
 
@@ -209,7 +209,7 @@ fn stronger_builds_show_up_in_the_stat_sheet() {
         apply_mutation_choice(&mut state, key);
     }
     let built = state.stat_sheet();
-    assert!(built.gun_dps > plain.gun_dps * 1.9);
+    assert!(built.gun_dps > plain.gun_dps * 1.5);
     assert_eq!(built.projectiles, 2);
     assert!(built.damage_sources.iter().any(|(name, _)| *name == "Power Core"));
 }
@@ -271,5 +271,5 @@ fn enemies_hit_harder_in_the_second_half_of_a_run() {
     let early = wave_threat_mult(10) - wave_threat_mult(1);
     let late = wave_threat_mult(40) - wave_threat_mult(31);
     assert!(late > early * 2.0, "late waves climb faster: {early} then {late}");
-    assert!((1.6..1.9).contains(&wave_threat_mult(40)));
+    assert!((1.8..2.1).contains(&wave_threat_mult(40)));
 }

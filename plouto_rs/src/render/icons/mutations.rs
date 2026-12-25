@@ -47,6 +47,8 @@ pub fn draw_mutation_icon(
         "scavenger" => scavenger,
         "evo_absolute_zero" => absolute_zero,
         "evo_reaper_protocol" => reaper_protocol,
+        "riposte" => riposte,
+        "spiked_hull" => spiked_hull,
         "core_power" => core_power,
         "core_cadence" => core_cadence,
         "core_precision" => core_precision,
@@ -693,4 +695,38 @@ fn reaper_protocol(c: &mut IconCanvas<'_>, _t: f32) {
     solid(c, &hexagon(0.26).map(|p| [p[0] + 0.34, p[1] + 0.70]), col);
     c.circle(0.34, 0.70, 0.10, CORE_WHITE, 1.0);
     glow(c, 0.34, 0.70, 0.42, col, 0.8);
+}
+
+fn riposte(c: &mut IconCanvas<'_>, _t: f32) {
+    let col = tone(c);
+    // The cut: a blade that thickens round the circle to its leading tip.
+    let at = |k: usize, rad: f32| {
+        let a = -PI * 0.15 + k as f32 / 9.0 * TAU * 0.82;
+        [a.cos() * rad, a.sin() * rad]
+    };
+    let outer: [[f32; 2]; 10] = std::array::from_fn(|k| at(9 - k, 1.04));
+    let inner: [[f32; 2]; 10] = std::array::from_fn(|k| at(9 - k, 1.02 - 0.36 * (1.0 - (9 - k) as f32 / 10.0).min(1.0) * (k as f32 * 0.6).min(1.0)));
+    blade(c, &outer, &inner, col);
+    let ship = [[0.0, 0.52], [0.36, -0.36], [0.0, -0.18], [-0.36, -0.36]].map(|p| xf(p, [0.0, -0.02], -PI * 0.2, 1.0));
+    let rgb = c.core_tint(0.45);
+    solid(c, &ship, rgb);
+    let tip = at(9, 0.9);
+    glow(c, tip[0], tip[1], 0.45, col, 0.6);
+    glow(c, 0.0, 0.0, 0.45, col, 0.25);
+}
+
+fn spiked_hull(c: &mut IconCanvas<'_>, _t: f32) {
+    let col = tone(c);
+    let pale = mix_rgb(col, CORE_WHITE, 0.45);
+    for k in 0..6 {
+        let a = PI / 3.0 * k as f32 + PI / 6.0 + PI * 0.5;
+        let spike = [[0.52, 0.22], [1.10, 0.0], [0.52, -0.22]].map(|p| xf(p, [0.0, 0.0], a, 1.0));
+        solid(c, &spike, pale);
+    }
+    solid(c, &hexagon(0.70), col);
+    let window: Vec<[f32; 2]> = hexagon(0.45).to_vec();
+    c.poly_filled_stroked(&window, Some((mix_rgb(BACK_SLATE, col, 0.2), 1.0)), None);
+    solid(c, &hexagon(0.26), col);
+    c.circle(0.0, 0.0, 0.09, CORE_WHITE, 1.0);
+    glow(c, 0.0, 0.0, 0.8, col, 0.3);
 }

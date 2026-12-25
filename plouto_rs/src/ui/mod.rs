@@ -1,5 +1,6 @@
 pub mod boss_reward;
 pub mod build_list;
+pub mod families;
 pub mod hangar;
 pub mod hud;
 pub mod save_ui;

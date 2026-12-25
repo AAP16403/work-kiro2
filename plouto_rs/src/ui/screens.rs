@@ -3057,7 +3057,7 @@ fn set_key(tag: Tag) -> &'static str {
         Tag::Swift => "set_swift",
         Tag::Hull => "set_hull",
         Tag::Storm => "set_storm",
-        Tag::Fortune => "set_fortune",
+        Tag::Fortune | Tag::Core => "set_fortune",
     }
 }
 
@@ -3563,12 +3563,48 @@ impl GuideScreen {
             ),
             entry(
                 "sets",
-                "Item Sets",
+                "Families",
                 "##",
-                "Own 2, 4 or 6 items with a tag for a bonus.".to_string(),
-                "Owned tags show up more often in the shop.",
-                "Cursed items are strong and their cost is real. Selling removes both.",
+                "Cards, items, relics and your ship give points in 6 families.".to_string(),
+                "3, 6 and 9 points pay bonuses. First family to 10: its doctrine, all run.",
+                "Each point: that family's effects +6%. Effects grow with your gun too.",
                 [178, 140, 255],
+            ),
+            entry(
+                "set_points",
+                "Family Points",
+                "##",
+                "Card: 1 per level. Evolution: 2. Shop item: 1 per copy. Relic: 2.".to_string(),
+                "Ship: 2 in its family; the Vanguard has 1 in each.",
+                "Owned families show up more often in the shop and drafts.",
+                [178, 140, 255],
+            ),
+            entry(
+                "set_riposte",
+                "Riposte (SWIFT card)",
+                "##",
+                "A Perfect Dodge cuts every enemy and shot around you.".to_string(),
+                "Dash late, into the thick of them.",
+                "Stronger with SWIFT points and a better gun.",
+                Tag::Swift.color(),
+            ),
+            entry(
+                "set_spiked",
+                "Spiked Hull (HULL card)",
+                "##",
+                "When you are hit, spikes strike everything close.".to_string(),
+                "Fires at most twice a second.",
+                "Stronger with HULL points and a better gun.",
+                Tag::Hull.color(),
+            ),
+            entry(
+                "set_overflow",
+                "Spare Fire Rate",
+                "##",
+                "Fire rate past a gun's limit becomes damage.".to_string(),
+                "Fire rate is never wasted.",
+                "The pause screen lists it with your damage.",
+                GOLD,
             ),
             entry(
                 "levels",
@@ -3779,19 +3815,20 @@ impl GuideScreen {
             },
         ];
         for tag in TAGS {
-            let bonus = tag.set_bonus();
+            let bonus = |i| crate::ui::families::bonus_text(tag, i);
+            let (name, rule) = tag.doctrine();
+            let extra = match tag {
+                Tag::Gunner => " With no picked-up gun: +15% damage.",
+                Tag::Blast | Tag::Storm => " Its guns also gain +4% damage per point.",
+                _ => "",
+            };
             out.push(GuideEntry {
                 key: set_key(tag),
-                name: format!("Set: {}", title_case(tag.label())),
+                name: format!("Family: {}", title_case(tag.label())),
                 icon: "##",
-                what: format!(
-                    "2 items: {}. 4 items: {}. 6 items: {}.",
-                    bonus[0].0.line(bonus[0].1),
-                    bonus[1].0.line(bonus[1].1),
-                    bonus[2].0.line(bonus[2].1)
-                ),
-                deal: format!("Every item tagged {} counts, copies too.", tag.label()),
-                lore: "The bonuses add up.".to_string(),
+                what: format!("3: {}. 6: {}. 9: {}.", bonus(0), bonus(1), bonus(2)),
+                deal: format!("10, {name}: {rule}."),
+                lore: format!("Each point: {} effects +6%.{extra}", tag.label()),
                 accent: tag.color(),
             });
         }
@@ -4303,7 +4340,24 @@ struct ShipStatus {
     hull: i32,
     shield: i32,
     build: Vec<BuildRow>,
+    /// The families and then the build, for the phone's build page.
+    family_build: Vec<BuildRow>,
+    /// The run, kept for the FAMILIES column of the large layout.
+    sim: Box<SimState>,
 }
+
+impl ShipStatus {
+    fn list(&self, compact: bool) -> &[BuildRow] {
+        if compact {
+            &self.family_build
+        } else {
+            &self.build
+        }
+    }
+}
+
+/// Width of the FAMILIES column on the large pause screen, in design units.
+const FAMILY_W: f32 = 220.0;
 
 /// Focus index of the "Show Build" button, after Resume, Settings, Restart, Save and End.
 const PAGE_BUTTON: usize = 5;
@@ -4317,6 +4371,12 @@ impl ShipStatus {
             hull: sim.player.hp.max(0),
             shield: sim.player.shield.max(0),
             build: build_list::rows(sim),
+            family_build: {
+                let mut rows = build_list::family_rows(sim);
+                rows.extend(build_list::rows(sim));
+                rows
+            },
+            sim: Box::new(sim.clone()),
         }
     }
 
@@ -4446,7 +4506,7 @@ impl PauseScreen {
         let l = self.layout(view_w, view_h);
         self.compact = l.page.is_some();
         if let (Some(status), Some((view, _))) = (&self.status, self.build_view(&l)) {
-            self.build_scroll = self.build_scroll.min(build_list::max_scroll(&status.build, &view));
+            self.build_scroll = self.build_scroll.min(build_list::max_scroll(status.list(self.compact), &view));
         }
         if !self.compact && self.focus > PAGE_BUTTON - 1 {
             self.focus = 0;
@@ -4549,7 +4609,7 @@ impl PauseScreen {
         let compact = !wide || safe.h / d < 560.0;
         // Design sizes: menu column, status panel and the space between them.
         let (mw, sw, sh, gap) = match (wide, compact) {
-            (true, false) => (260.0, 700.0, 540.0, 14.0),
+            (true, false) => (260.0, 700.0 + FAMILY_W, 540.0, 14.0),
             (true, true) => (300.0, 520.0, 320.0, 10.0),
             _ => (520.0, 520.0, 320.0, 10.0),
         };
@@ -4560,7 +4620,7 @@ impl PauseScreen {
         };
         // Room above the panels for the route line.
         let rh = if self.route.is_some() { 46.0 } else { 0.0 };
-        let s = (safe.w / (tw + 16.0))
+        let s = (safe.w / (tw + if compact { 16.0 } else { 60.0 }))
             .min(safe.h / (th + rh + if compact { 12.0 } else { 40.0 }))
             .min(if compact { 2.0 * d } else { 1.6 * d });
         let left = cx - tw * s * 0.5;
@@ -4868,7 +4928,7 @@ impl PauseScreen {
 
         if compact && self.build_page {
             let view = ListView::of(true, width, r.h / s);
-            build_list::draw(&status.build, &view, self.build_scroll, r, s, ui_alpha, ui_text, fonts);
+            build_list::draw(status.list(true), &view, self.build_scroll, r, s, ui_alpha, ui_text, fonts);
         } else {
             let (lx, lw, mut y, step) = if compact {
                 (18.0, 232.0, 60.0, 24.0)
@@ -4894,6 +4954,9 @@ impl PauseScreen {
             if sheet.damage_sources.is_empty() {
                 put(ui_text, "Base damage only, so far.", FontId::Regular, 13.0, x, y, AlignX::Left, MUTED, w);
             }
+            // Rows close up when there are many sources.
+            let room_left = r.h / s - y - 4.0;
+            let row_step = (room_left / sheet.damage_sources.len().max(1) as f32).min(if compact { 24.0 } else { 20.0 });
             let best = sheet
                 .damage_sources
                 .iter()
@@ -4912,11 +4975,13 @@ impl PauseScreen {
                     linear_rgba(if *mult >= 1.0 { ACCENT } else { [215, 100, 120] }, 220, 1.0),
                 );
                 put(ui_text, &format!("x{mult:.2}"), FontId::Bold, 13.5, x + w, y, AlignX::Right, TEXT, 52.0);
-                y += if compact { 24.0 } else { 20.0 };
+                y += row_step;
             }
             if !compact {
-                let view = ListView::of(false, width, r.h / s);
+                let view = ListView::of(false, width - FAMILY_W, r.h / s);
                 build_list::draw(&status.build, &view, self.build_scroll, r, s, ui_alpha, ui_text, fonts);
+                let column = UiRect::new(r.x + (width - FAMILY_W + 6.0) * s, r.y + 8.0 * s, (FAMILY_W - 24.0) * s, r.h - 64.0 * s);
+                crate::ui::families::draw_column(&status.sim, column, s, ui_alpha, ui_text, fonts);
             }
         }
     }
@@ -4927,7 +4992,8 @@ impl PauseScreen {
         if l.page.is_some() && !self.build_page {
             return None;
         }
-        Some((ListView::of(l.compact, panel.w / l.s, panel.h / l.s), panel))
+        let width = panel.w / l.s - if l.compact { 0.0 } else { FAMILY_W };
+        Some((ListView::of(l.compact, width, panel.h / l.s), panel))
     }
 
     /// Whether the build list is on screen.
@@ -4990,6 +5056,8 @@ pub struct GameOverScreen {
     pub build: Vec<(String, u8)>,
     /// Shop items owned at the end, as shown names.
     pub items: Vec<String>,
+    /// Doctrine and strongest family at the end, empty when the run had neither.
+    pub families: String,
     pub perfect_dodges: u32,
     pub bosses_defeated: i32,
     /// The run beat the final boss, and the endless Depth it then reached.
@@ -5035,6 +5103,7 @@ impl GameOverScreen {
             stardust_total: 0,
             build: Vec::new(),
             items: Vec::new(),
+            families: String::new(),
             perfect_dodges: 0,
             bosses_defeated: 0,
             won: false,
@@ -5287,6 +5356,9 @@ impl GameOverScreen {
             rows_h += row_h;
         }
         if !self.items.is_empty() {
+            rows_h += row_h;
+        }
+        if !self.families.is_empty() {
             rows_h += row_h;
         }
         if new_high_row {
@@ -5663,6 +5735,9 @@ impl GameOverScreen {
                 _ => "Leave the marked area before impact. Save a dash for the exit.",
             };
             row(&mut cursor, tip, pt_px(11.5, s, 9.5), FontId::Bold, ACCENT, alpha_rows);
+        }
+        if !self.families.is_empty() {
+            row(&mut cursor, &self.families, pt_px(11.5, s, 9.5), FontId::Bold, [110, 242, 212], alpha_rows);
         }
         if !self.items.is_empty() {
             let line = fit_names_line("ITEMS: ", &self.items, pt_px(11.5, s, 9.5), inner_w);

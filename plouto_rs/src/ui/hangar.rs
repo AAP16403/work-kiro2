@@ -972,6 +972,17 @@ impl HangarScreen {
             max,
             accent,
         );
+        let (family_line, family_color) = crate::ui::families::ship_line(ship.id);
+        line(
+            &family_line,
+            FontId::Regular,
+            pt_px(10.0, s, 8.0),
+            mid,
+            p.y + p.h - 52.0 * s,
+            AlignX::Center,
+            max,
+            family_color,
+        );
         let xp = mastery_xp(&self.progress, ship.id);
         let level = level_for_xp(xp);
         let mut pal = palette_for(ship.variants[shown].look);
@@ -979,7 +990,7 @@ impl HangarScreen {
             pal.accent = TRIM_GOLD;
         }
         let bottom = 72.0 * s;
-        let room = p.h - 46.0 * s - bottom;
+        let room = p.h - 62.0 * s - bottom;
         let look = Look {
             hull: Hull::from_id(ship.id),
             variant: shown as u8,

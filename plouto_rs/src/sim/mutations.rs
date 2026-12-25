@@ -1,44 +1,16 @@
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
+/// Cards share the shop's families.
+pub use crate::sim::items::Tag as MutationTag;
 use crate::sim::math::Vec2;
 use crate::sim::power::{is_milestone, CORE_MAX_RANK};
 use crate::sim::rng::SimRng;
 
 pub const MUTATION_MAX_STACKS: u8 = 3;
-pub const SYNERGY_THRESHOLD: u8 = 2;
+/// Damage of an extra Twin Barrels bolt.
+pub const TWIN_DAMAGE: f32 = 0.36;
 pub const CHAIN_ARC_CHANCE: [f32; 4] = [0.0, 0.25, 0.45, 0.65];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum MutationTag {
-    Ballistic,
-    Volt,
-    Kinetic,
-    Drone,
-    Core,
-}
-
-impl MutationTag {
-    pub fn label(self) -> &'static str {
-        match self {
-            MutationTag::Ballistic => "BALLISTIC",
-            MutationTag::Volt => "VOLT",
-            MutationTag::Kinetic => "KINETIC",
-            MutationTag::Drone => "DRONE",
-            MutationTag::Core => "CORE",
-        }
-    }
-
-    pub fn color(self) -> [u8; 3] {
-        match self {
-            MutationTag::Ballistic => [255, 198, 108],
-            MutationTag::Volt => [110, 232, 255],
-            MutationTag::Kinetic => [155, 255, 165],
-            MutationTag::Drone => [210, 155, 255],
-            MutationTag::Core => [255, 214, 140],
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 pub struct MutationDef {
@@ -53,128 +25,142 @@ pub const MUTATIONS: &[MutationDef] = &[
     MutationDef {
         key: "twin_barrels",
         title: "Twin Barrels",
-        desc: "+1 extra angled bolt per stack on every shot.",
-        tag: MutationTag::Ballistic,
+        desc: "+1 extra angled bolt per level on every shot, at 36% damage.",
+        tag: MutationTag::Gunner,
         accent: [255, 200, 105],
     },
     MutationDef {
         key: "chain_arc",
         title: "Arc Conduit",
         desc: "Hits can chain lightning to nearby foes (100% on crit).",
-        tag: MutationTag::Volt,
+        tag: MutationTag::Storm,
         accent: [105, 235, 255],
     },
     MutationDef {
         key: "dash_missiles",
         title: "Phase Missiles",
         desc: "Dashing launches 2/3/4 homing micro-rockets.",
-        tag: MutationTag::Kinetic,
+        tag: MutationTag::Blast,
         accent: [130, 255, 185],
     },
     MutationDef {
         key: "ricochet_split",
         title: "Prism Split",
         desc: "+1 wall bounce per stack; first bounce splits in two.",
-        tag: MutationTag::Ballistic,
+        tag: MutationTag::Gunner,
         accent: [255, 224, 130],
     },
     MutationDef {
         key: "orbit_blades",
         title: "Orbital Blades",
         desc: "1/2/3 plasma orbs orbit you, slicing foes and bullets.",
-        tag: MutationTag::Kinetic,
+        tag: MutationTag::Swift,
         accent: [165, 255, 150],
     },
     MutationDef {
         key: "piercing_core",
         title: "Rail Core",
         desc: "+1 pierce per stack; +20% damage per enemy pierced, up to 4.",
-        tag: MutationTag::Ballistic,
+        tag: MutationTag::Gunner,
         accent: [255, 168, 118],
     },
     MutationDef {
         key: "shock_nova",
         title: "Pulse Nova",
         desc: "Every 6/5/4 kills: a shockwave damages, stuns and reflects shots.",
-        tag: MutationTag::Volt,
+        tag: MutationTag::Blast,
         accent: [118, 205, 255],
     },
     MutationDef {
         key: "magnet_surge",
         title: "Tractor Core",
         desc: "+55 magnet, +12% XP per stack, +10 shield on level-up.",
-        tag: MutationTag::Drone,
+        tag: MutationTag::Fortune,
         accent: [195, 162, 255],
     },
     MutationDef {
         key: "rapid_overclock",
         title: "Hair Trigger",
         desc: "+15/28/40% faster fire cadence.",
-        tag: MutationTag::Kinetic,
+        tag: MutationTag::Gunner,
         accent: [120, 245, 210],
     },
     MutationDef {
         key: "volatile_kills",
         title: "Detonator",
-        desc: "Killed foes detonate in a safe chain AoE blast.",
-        tag: MutationTag::Volt,
+        desc: "Killed foes explode for a share of their own hull.",
+        tag: MutationTag::Blast,
         accent: [255, 140, 105],
     },
     MutationDef {
         key: "mini_drone",
         title: "Wingman Pod",
         desc: "Permanent orbiting drone escorts you and auto-fires.",
-        tag: MutationTag::Drone,
+        tag: MutationTag::Fortune,
         accent: [222, 152, 255],
     },
     MutationDef {
         key: "ultra_dynamo",
         title: "Core Dynamo",
         desc: "+20% Ultra damage and +15% Ultra charge per stack.",
-        tag: MutationTag::Drone,
+        tag: MutationTag::Storm,
         accent: [255, 150, 218],
     },
     MutationDef {
         key: "executioner",
         title: "Executioner",
         desc: "Hits deal more damage to enemies below 35% hull (half as much bonus on bosses).",
-        tag: MutationTag::Ballistic,
+        tag: MutationTag::Gunner,
         accent: [255, 128, 128],
     },
     MutationDef {
         key: "slipstream",
         title: "Slipstream",
         desc: "Dashing raises all your damage for 2.5 seconds.",
-        tag: MutationTag::Kinetic,
+        tag: MutationTag::Swift,
         accent: [140, 255, 235],
     },
     MutationDef {
         key: "cryo_rounds",
         title: "Cryo Rounds",
         desc: "Gun hits slow enemies. Chilled bosses take more damage instead.",
-        tag: MutationTag::Volt,
+        tag: MutationTag::Storm,
         accent: [160, 225, 255],
     },
     MutationDef {
         key: "stormcaller",
         title: "Stormcaller",
         desc: "Critical hits call a lightning strike that damages everything nearby.",
-        tag: MutationTag::Volt,
+        tag: MutationTag::Storm,
         accent: [175, 170, 255],
     },
     MutationDef {
         key: "aegis_weave",
         title: "Aegis Weave",
         desc: "Shield regrows after 4 seconds without being hit.",
-        tag: MutationTag::Drone,
+        tag: MutationTag::Hull,
         accent: [130, 205, 255],
     },
     MutationDef {
         key: "scavenger",
         title: "Scavenger",
         desc: "Power-ups last longer and drop more often.",
-        tag: MutationTag::Drone,
+        tag: MutationTag::Fortune,
         accent: [205, 235, 120],
+    },
+    MutationDef {
+        key: "riposte",
+        title: "Riposte",
+        desc: "A Perfect Dodge cuts every enemy and shot around you.",
+        tag: MutationTag::Swift,
+        accent: [120, 245, 225],
+    },
+    MutationDef {
+        key: "spiked_hull",
+        title: "Spiked Hull",
+        desc: "Getting hit blasts everything around you.",
+        tag: MutationTag::Hull,
+        accent: [190, 225, 150],
     },
 ];
 
@@ -273,7 +259,7 @@ pub const EVOLUTIONS: &[EvolutionDef] = &[
             key: "evo_storm_lattice",
             title: "Storm Lattice",
             desc: "Bolts strike the 5 nearest foes every 2.2 s.",
-            tag: MutationTag::Volt,
+            tag: MutationTag::Storm,
             accent: [150, 245, 255],
         },
         base: "chain_arc",
@@ -283,8 +269,8 @@ pub const EVOLUTIONS: &[EvolutionDef] = &[
         def: MutationDef {
             key: "evo_bullet_tempest",
             title: "Bullet Tempest",
-            desc: "Every 12th shot also fires a 14-way ring.",
-            tag: MutationTag::Ballistic,
+            desc: "Every 8th shot also fires a 14-way ring.",
+            tag: MutationTag::Gunner,
             accent: [255, 214, 140],
         },
         base: "twin_barrels",
@@ -295,7 +281,7 @@ pub const EVOLUTIONS: &[EvolutionDef] = &[
             key: "evo_solar_halo",
             title: "Solar Halo",
             desc: "A solar pulse every 1.5 s burns nearby foes and clears bullets.",
-            tag: MutationTag::Kinetic,
+            tag: MutationTag::Swift,
             accent: [255, 230, 130],
         },
         base: "orbit_blades",
@@ -305,8 +291,8 @@ pub const EVOLUTIONS: &[EvolutionDef] = &[
         def: MutationDef {
             key: "evo_singularity_lance",
             title: "Singularity Lance",
-            desc: "Every 7th shot becomes a piercing slow bolt of huge damage.",
-            tag: MutationTag::Ballistic,
+            desc: "Every 7th shot adds a slow bolt that pierces everything.",
+            tag: MutationTag::Gunner,
             accent: [255, 180, 150],
         },
         base: "piercing_core",
@@ -317,7 +303,7 @@ pub const EVOLUTIONS: &[EvolutionDef] = &[
             key: "evo_swarm_carrier",
             title: "Swarm Carrier",
             desc: "Every 3 s launches 5 homing micro missiles.",
-            tag: MutationTag::Drone,
+            tag: MutationTag::Fortune,
             accent: [235, 180, 255],
         },
         base: "mini_drone",
@@ -328,7 +314,7 @@ pub const EVOLUTIONS: &[EvolutionDef] = &[
             key: "evo_phantom_drive",
             title: "Phantom Drive",
             desc: "Dash afterimages detonate 0.45 s later.",
-            tag: MutationTag::Kinetic,
+            tag: MutationTag::Blast,
             accent: [185, 255, 215],
         },
         base: "dash_missiles",
@@ -339,7 +325,7 @@ pub const EVOLUTIONS: &[EvolutionDef] = &[
             key: "evo_absolute_zero",
             title: "Absolute Zero",
             desc: "Every 5 s, freezes nearby enemies for 0.9 s and chills bosses.",
-            tag: MutationTag::Volt,
+            tag: MutationTag::Storm,
             accent: [190, 240, 255],
         },
         base: "cryo_rounds",
@@ -350,7 +336,7 @@ pub const EVOLUTIONS: &[EvolutionDef] = &[
             key: "evo_reaper_protocol",
             title: "Reaper Protocol",
             desc: "Each kill adds 3% damage for 5 s, up to 45%.",
-            tag: MutationTag::Ballistic,
+            tag: MutationTag::Gunner,
             accent: [255, 110, 130],
         },
         base: "executioner",
@@ -425,80 +411,12 @@ impl MutationState {
         self.stacks.values().map(|&v| v as u32).sum()
     }
 
-    pub fn tag_count(&self, tag: MutationTag) -> u8 {
-        let mutations = MUTATIONS
-            .iter()
-            .filter(|m| m.tag == tag && self.stacks_of(m.key) > 0)
-            .count();
-        let evolutions = EVOLUTIONS
-            .iter()
-            .filter(|e| e.def.tag == tag && self.stacks_of(e.def.key) > 0)
-            .count();
-        (mutations + evolutions) as u8
-    }
-
-    pub fn has_synergy(&self, tag: MutationTag) -> bool {
-        self.tag_count(tag) >= SYNERGY_THRESHOLD
-    }
-
-    pub fn active_synergies(&self) -> Vec<MutationTag> {
-        [
-            MutationTag::Ballistic,
-            MutationTag::Volt,
-            MutationTag::Kinetic,
-            MutationTag::Drone,
-        ]
-        .into_iter()
-        .filter(|&tag| self.has_synergy(tag))
-        .collect()
-    }
-
     pub fn fire_interval_mult(&self) -> f32 {
         match self.stacks_of("rapid_overclock") {
             0 => 1.0,
             1 => 0.87,
             2 => 0.78,
             _ => 0.71,
-        }
-    }
-
-    pub fn projectile_speed_mult(&self) -> f32 {
-        if self.has_synergy(MutationTag::Ballistic) {
-            1.15
-        } else {
-            1.0
-        }
-    }
-
-    pub fn crit_mult_bonus(&self) -> f32 {
-        if self.has_synergy(MutationTag::Ballistic) {
-            0.10
-        } else {
-            0.0
-        }
-    }
-
-    pub fn dash_cd_mult(&self) -> f32 {
-        if self.has_synergy(MutationTag::Kinetic) {
-            0.85
-        } else {
-            1.0
-        }
-    }
-
-    pub fn move_speed_mult(&self) -> f32 {
-        if self.has_synergy(MutationTag::Kinetic) {
-            1.10
-        } else {
-            1.0
-        }
-    }
-
-    pub fn volt_mult(&self) -> f32 {
-        if self.has_synergy(MutationTag::Volt) {
-            1.20
-        } else {
-            1.0
         }
     }
 
@@ -523,18 +441,12 @@ impl MutationState {
     }
 
     pub fn ultra_charge_mult(&self) -> f32 {
-        let base = if self.has_synergy(MutationTag::Drone) {
-            1.15
-        } else {
-            1.0
-        };
-        let dynamo = match self.stacks_of("ultra_dynamo") {
+        match self.stacks_of("ultra_dynamo") {
             0 => 1.0,
             1 => 1.15,
             2 => 1.30,
             _ => 1.50,
-        };
-        base * dynamo
+        }
     }
 
     pub fn wingman_fire_interval(&self) -> Option<f32> {
@@ -542,17 +454,11 @@ impl MutationState {
         if s == 0 {
             return None;
         }
-        let base = match s {
+        Some(match s {
             1 => 0.62,
             2 => 0.44,
             _ => 0.30,
-        };
-        let syn = if self.has_synergy(MutationTag::Drone) {
-            0.80
-        } else {
-            1.0
-        };
-        Some(base * syn)
+        })
     }
 
     pub fn wingman_world_pos(&self, player_pos: Vec2) -> Option<Vec2> {
@@ -631,10 +537,11 @@ pub fn enemy_xp_value(behavior: &str, is_elite: bool, double_elites: bool) -> i3
     }
 }
 
-/// Deterministically pick three cards: ready evolutions first, then mutations biased toward owned
-/// tags, with the last free slot kept for a core.
+/// Deterministically pick three cards: ready evolutions first, then mutations biased toward the
+/// run's families (`points`), with the last free slot kept for a core.
 pub fn roll_mutation_offer(
     mutations: &MutationState,
+    points: &[u32],
     level: i32,
     rng: &mut SimRng,
 ) -> Option<MutationOffer> {
@@ -658,7 +565,7 @@ pub fn roll_mutation_offer(
             .iter()
             .map(|m| {
                 let owned = mutations.stacks_of(m.key);
-                1.0 + if owned > 0 { 0.6 } else { 0.0 } + mutations.tag_count(m.tag) as f32 * 0.25
+                1.0 + if owned > 0 { 0.6 } else { 0.0 } + (points.get(m.tag as usize).copied().unwrap_or(0) as f32 * 0.12).min(1.5)
             })
             .collect();
         options.push(pool.remove(rng.weighted_index(&weights)));
@@ -702,13 +609,15 @@ pub fn level_effect(key: &str, level: u8) -> String {
         "shock_nova" => format!("Nova every {} kills", 7 - n),
         "magnet_surge" => format!("+{} reach, +{}% XP", 55 * n, 12 * n),
         "rapid_overclock" => format!("{}% faster fire", [0, 15, 28, 40][i]),
-        "volatile_kills" => format!("{}% damage blast", pct((0.25 + 0.15 * n as f32) * 1.45)),
+        "volatile_kills" => format!("{}% of their hull", pct(p::DETONATOR_HULL[i])),
         "mini_drone" => format!("{:.1} shots per second", [0.0, 1.0 / 0.62, 1.0 / 0.44, 1.0 / 0.30][i]),
         "ultra_dynamo" => format!("+{}% Ultra damage", 20 * n),
         "executioner" => format!("+{}% to weak targets", pct(p::EXECUTE_BONUS[i])),
         "slipstream" => format!("+{}% after a Dash", pct(p::SLIPSTREAM_BONUS[i])),
         "cryo_rounds" => format!("{}% slower", pct(p::CHILL_SLOW[i])),
-        "stormcaller" => format!("{}% damage strike", pct(p::STORMCALLER_DAMAGE[i])),
+        "stormcaller" => format!("{:.0} ms of gunfire per strike", p::STORMCALLER_SECONDS[i] * 1000.0),
+        "riposte" => format!("{:.2} s of gunfire at once", crate::sim::families::RIPOSTE_SECONDS[i]),
+        "spiked_hull" => format!("{:.2} s of gunfire at once", crate::sim::families::SPIKES_SECONDS[i]),
         "aegis_weave" => format!("Regrows to {} shield", p::WEAVE_CAP[i]),
         "scavenger" => format!("+{}% time, +{}% drops", pct(p::SCAVENGER_TIME[i]), pct(p::SCAVENGER_DROPS[i])),
         "core_power" => format!("+{}% damage", pct(p::CORE_POWER * n as f32)),
@@ -722,15 +631,5 @@ pub fn level_effect(key: &str, level: u8) -> String {
         "core_thruster" => format!("+{}% speed, -{}% Dash wait", pct(p::CORE_SPEED * n as f32), pct(p::CORE_DASH * n as f32)),
         "core_barrier" => format!("+{} shield per wave", p::CORE_BARRIER * n),
         _ => String::new(),
-    }
-}
-
-pub fn synergy_desc(tag: MutationTag) -> &'static str {
-    match tag {
-        MutationTag::Ballistic => "+15% bolt speed & +10% crit dmg",
-        MutationTag::Volt => "+20% arc / nova / blast power",
-        MutationTag::Kinetic => "-15% dash CD & +10% speed",
-        MutationTag::Drone => "+25% wingman rate & +15% Ultra charge",
-        MutationTag::Core => "",
     }
 }

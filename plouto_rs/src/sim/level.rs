@@ -228,8 +228,8 @@ fn profile_for(behavior: &str) -> EnemyStatProfile {
 }
 
 /// Health added to keep pace with what the shop sells: a share per wave past the first visits.
-pub const SHOP_BOSS_HP_PER_WAVE: f32 = 0.045;
-pub const SHOP_HP_PER_WAVE: f32 = 0.022;
+pub const SHOP_BOSS_HP_PER_WAVE: f32 = 0.092;
+pub const SHOP_HP_PER_WAVE: f32 = 0.110;
 
 pub fn enemy_stats(behavior: &str, wave: i32, difficulty: &str) -> (i32, f32, f32) {
     let mods = difficulty_mods(difficulty);

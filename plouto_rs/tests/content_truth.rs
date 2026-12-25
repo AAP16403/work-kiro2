@@ -108,6 +108,9 @@ fn owned_tags_can_be_reached_with_keys() {
     screen.open(&sim);
     screen.on_key(&sim, 0, -1, false, None, false, false, false);
     assert_eq!(screen.focus, Focus::Tag(0));
+    // The Vanguard has a point in all six families: two rows of chips, then the cards.
+    screen.on_key(&sim, 0, 1, false, None, false, false, false);
+    assert_eq!(screen.focus, Focus::Tag(3));
     screen.on_key(&sim, 0, 1, false, None, false, false, false);
     assert!(matches!(screen.focus, Focus::Card(_)));
 }

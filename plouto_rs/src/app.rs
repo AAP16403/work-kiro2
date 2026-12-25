@@ -787,6 +787,7 @@ impl PloutoApp {
                     }
                 })
                 .collect();
+            self.game_over_ui.families = crate::ui::families::report_line(sim);
             self.game_over_ui.perfect_dodges = sim.focus.perfect_dodges;
             self.game_over_ui.bosses_defeated = sim.run_stats.boss_kills;
         }
@@ -827,6 +828,7 @@ impl PloutoApp {
             + sim.run_stats.bonus_stardust
             + self.banked_win.as_ref().map_or(0, |(_, dust)| *dust);
         let stats = VictoryStats {
+            families: crate::ui::families::report_line(sim),
             boss: sim
                 .enemy_combo_text
                 .strip_prefix("BOSS ")
@@ -1679,6 +1681,7 @@ impl PloutoApp {
                     if let Some(offer) = mutation_offer {
                         if let Some(state) = self.sim.as_ref() {
                             self.boss_reward_ui.rerolls_left = state.rerolls_left;
+                            self.boss_reward_ui.families = state.families.clone();
                             self.boss_reward_ui
                                 .open_mutation_draft(&offer, &state.mutations);
                         }
@@ -2363,6 +2366,7 @@ impl PloutoApp {
                         }
                         if let Some(offer) = sim.pending_mutation_offer.clone() {
                             self.boss_reward_ui.rerolls_left = sim.rerolls_left;
+                            self.boss_reward_ui.families = sim.families.clone();
                             self.boss_reward_ui
                                 .open_mutation_draft(&offer, &sim.mutations);
                         }

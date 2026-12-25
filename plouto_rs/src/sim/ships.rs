@@ -7,6 +7,7 @@
 //! variants 2-4 at levels 3, 6 and 9, and a gold trim at 10. Daily Challenge ignores all of it.
 
 use crate::sim::archetypes::{get_archetype, ArchetypeDef};
+use crate::sim::items::Tag;
 use crate::sim::math::{clamp_entity_to_map, Vec2};
 use crate::sim::powerup::PowerUp;
 use crate::sim::state::{SimEvent, SimState};
@@ -30,7 +31,7 @@ const REPAIR_HULL: i32 = 4;
 const FURY_MAX: f32 = 0.35;
 const DASH_CUT_LENGTH: f32 = 130.0;
 const DASH_CUT_WIDTH: f32 = 30.0;
-const DASH_CUT_DAMAGE: f32 = 2.5;
+const DASH_CUT_SECONDS: f32 = 0.20;
 const PULL_RADIUS: f32 = 110.0;
 const PULL_STEP: f32 = 34.0;
 const ANCHOR_STILL_BONUS: f32 = 1.35;
@@ -42,9 +43,9 @@ const RECHARGE_DELAY: f32 = 4.0;
 const RECHARGE_PER_SECOND: f32 = 8.0;
 const RECHARGE_CAP: i32 = 40;
 const THORNS_RADIUS: f32 = 140.0;
-const THORNS_DAMAGE: f32 = 3.0;
+const THORNS_SECONDS: f32 = 0.35;
 const STRIKE_EVERY: u32 = 8;
-const STRIKE_DAMAGE: f32 = 4.0;
+const STRIKE_SECONDS: f32 = 0.45;
 const MAGNET_REACH: f32 = 3.5;
 const PICKUP_SHIELD: i32 = 8;
 /// Prospector: extra scrap earned and extra power-up drop chance.
@@ -438,15 +439,16 @@ pub fn magnet_reach(state: &SimState) -> f32 {
     }
 }
 
-/// Damages every living enemy that `hit` selects, by `mult` times the ship's damage.
+/// Damages every living enemy that `hit` selects, by an effect of `family` worth `seconds` of the gun.
 fn blast(
     state: &mut SimState,
-    mult: f32,
+    family: Tag,
+    seconds: f32,
     source: &'static str,
     hit: impl Fn(Vec2, f32) -> bool,
     events: &mut Vec<SimEvent>,
 ) {
-    let amount = (state.effective_player_damage() as f32 * mult).round() as i32;
+    let amount = state.effect_damage(family, seconds);
     let ids: Vec<u64> = state
         .enemies
         .iter()
@@ -471,7 +473,8 @@ pub(crate) fn on_dash(state: &mut SimState, events: &mut Vec<SimEvent>) {
             let dir = state.player.dash_direction;
             blast(
                 state,
-                DASH_CUT_DAMAGE,
+                Tag::Swift,
+                DASH_CUT_SECONDS,
                 "dash cut",
                 |p, r| {
                     let along = (p - from).dot(dir).clamp(0.0, DASH_CUT_LENGTH);
@@ -537,7 +540,7 @@ pub(crate) fn on_kill(
                     to: at,
                     color: state.run_skin.palette.accent,
                 });
-                let amount = (state.effective_player_damage() as f32 * STRIKE_DAMAGE) as i32;
+                let amount = state.effect_damage(Tag::Storm, STRIKE_SECONDS);
                 damage_enemy_idx(state, i, amount, false, "storm strike", events);
                 if state.enemies.get(i).is_some_and(|e| e.id == id && e.hp <= 0) {
                     kill_enemy_by_id(state, id, true, false, events);
@@ -616,7 +619,8 @@ pub(crate) fn tick(state: &mut SimState, dt: f32, events: &mut Vec<SimEvent>) {
             });
             blast(
                 state,
-                THORNS_DAMAGE,
+                Tag::Hull,
+                THORNS_SECONDS,
                 "thorns",
                 |p, r| (p - at).length() <= THORNS_RADIUS + r,
                 events,

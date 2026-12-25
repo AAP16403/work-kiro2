@@ -3,6 +3,7 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, SQRT_2, TAU};
 
 use rayon::prelude::*;
 
+use crate::render::family_fx::{self, FamilyFx};
 use crate::render::floor::{FloorGeometryCache, ParallaxStarfield};
 use crate::render::models3d::{
     boss_model_scale, boss_model_visual_scale, enemy_model_scale, ENEMY_MODEL_VISUAL_SCALE,
@@ -82,6 +83,9 @@ struct ActorScratch {
 pub struct WorldRenderer {
     /// Running Stormcaller, Absolute Zero and Nova Bomb blasts.
     power_fx: Vec<PowerFx>,
+    /// Running family effects, and the paths of seeking shots.
+    family_fx: Vec<FamilyFx>,
+    trails: family_fx::Trails,
     actor_scratch: Vec<ActorScratch>,
     pub stars: ParallaxStarfield,
     pub floor: FloorGeometryCache,
@@ -129,6 +133,8 @@ impl WorldRenderer {
     pub fn new() -> Self {
         Self {
             power_fx: Vec::new(),
+            family_fx: Vec::new(),
+            trails: Default::default(),
             stars: ParallaxStarfield::new(),
             floor: FloorGeometryCache::new(),
             player_art: PlayerVisualState::new(),
@@ -160,6 +166,8 @@ impl WorldRenderer {
 
     pub fn reset(&mut self, state: &SimState) {
         self.power_fx.clear();
+        self.family_fx.clear();
+        self.trails.clear();
         self.particles.clear();
         self.player_art.reset();
         self.cam_world = state.player.pos * 0.62;
@@ -269,6 +277,8 @@ impl WorldRenderer {
     ) {
         let rm = state.runtime.reduce_motion;
         let events = power_fx::absorb(events, state.time, &mut self.power_fx);
+        let events = family_fx::absorb(events, state.time, &mut self.family_fx);
+        self.trails.record(state);
         // Long guns flash at their own tip.
         self.particles.muzzle_reach = (ship_anchors(player_look(state).hull).muzzle - 29.0).max(0.0);
         self.particles.handle_sim_events(&events, rm);
@@ -1427,6 +1437,8 @@ impl WorldRenderer {
             }
         }
 
+        family_fx::draw_images(state, aim_dir, motion_t, cam, view_w, view_h, shake, world_alpha, world_add);
+
         // 8. Depth-sorted Actors: Enemies + Player + Drone
         let mut warden_positions = std::mem::take(&mut self.warden_positions_scratch);
         warden_positions.clear();
@@ -1510,6 +1522,7 @@ impl WorldRenderer {
         for (slot, &(esy, _)) in scratch.iter().zip(&draw_order) {
             if !player_drawn && player_raw_sy >= esy {
                 let (psx, psy) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
+                family_fx::draw_aura(state, [psx, psy], world_alpha);
                 power_fx::draw_surge_aura(state, [psx, psy], motion_t, world_alpha, world_add);
                 power_fx::draw_ward(state, [psx, psy], motion_t, false, world_alpha, world_add);
                 let ghost_from = (world_alpha.instances.len(), world_add.instances.len());
@@ -1539,6 +1552,7 @@ impl WorldRenderer {
                 );
                 add_focus_ghosts(world_alpha, world_add, ghost_from, &ghosts);
                 power_fx::draw_ward(state, [psx, psy], motion_t, true, world_alpha, world_add);
+                family_fx::draw_ship_marks(state, [psx, psy], aim_dir, motion_t, cam, view_w, view_h, shake, world_alpha, world_add);
                 if state.drone.active {
                     draw_drone(
                         &state.drone,
@@ -1603,6 +1617,7 @@ impl WorldRenderer {
         }
         if !player_drawn {
             let (psx, psy) = to_iso_cam(player_pos, cam, view_w, view_h, shake);
+            family_fx::draw_aura(state, [psx, psy], world_alpha);
             power_fx::draw_surge_aura(state, [psx, psy], motion_t, world_alpha, world_add);
             power_fx::draw_ward(state, [psx, psy], motion_t, false, world_alpha, world_add);
             let ghost_from = (world_alpha.instances.len(), world_add.instances.len());
@@ -1632,6 +1647,7 @@ impl WorldRenderer {
             );
             add_focus_ghosts(world_alpha, world_add, ghost_from, &ghosts);
             power_fx::draw_ward(state, [psx, psy], motion_t, true, world_alpha, world_add);
+            family_fx::draw_ship_marks(state, [psx, psy], aim_dir, motion_t, cam, view_w, view_h, shake, world_alpha, world_add);
             if state.drone.active {
                 draw_drone(
                     &state.drone,
@@ -1680,7 +1696,21 @@ impl WorldRenderer {
             world_add,
         );
 
+        family_fx::draw_fx(
+            &self.family_fx,
+            state.time,
+            rm,
+            state.runtime.colorblind_palette,
+            cam,
+            view_w,
+            view_h,
+            shake,
+            world_alpha,
+            world_add,
+        );
+
         // 10. Projectiles & Shards
+        self.trails.draw(state, interp, cam, view_w, view_h, shake, world_alpha, world_add);
         let shot_pal = state.run_skin.shot_palette();
         for proj in &state.projectiles {
             draw_projectile(
@@ -7222,6 +7252,10 @@ fn draw_projectile(
         head_col = [110, 245, 215];
     } else if p.weapon_name == "singularity_lance" {
         head_col = [168, 96, 255];
+    } else if p.weapon_name == "jackpot" {
+        head_col = family_fx::JACKPOT_GOLD;
+    } else if p.weapon_name == "afterimage" {
+        head_col = family_fx::IMAGE_TEAL;
     }
     if p.is_crit {
         head_col = mix_rgb(head_col, GOLD_TRAIL, 0.85);

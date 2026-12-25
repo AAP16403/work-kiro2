@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use plouto_rs::sim::intermission::Stop;
+use plouto_rs::sim::items::{Tag, ITEMS};
 use plouto_rs::sim::math::Vec2;
+use plouto_rs::sim::mutations::mutation_def;
 use plouto_rs::sim::shop;
 use plouto_rs::sim::state::{DamageTarget, RunSetup, SimEvent, SimInput, SimState};
 use plouto_rs::sim::step::{apply_boss_perm_reward, apply_boss_temp_reward, apply_mutation_choice, step};
@@ -20,11 +22,29 @@ struct WaveRow {
     dps: f32,
     hull: i32,
     taken: i32,
+    doctrine: Option<&'static str>,
+    points: u32,
+    /// Health taken off enemies by source.
+    dealt: BTreeMap<&'static str, i64>,
     /// Damage and hits by source.
     sources: BTreeMap<&'static str, (i32, i32)>,
     boss: Option<(String, i32)>,
     /// At a shop that followed this wave: scrap on arrival, things bought, median price.
     shop: Option<(i32, i32, i32)>,
+}
+
+thread_local! {
+    /// Family this thread's bot builds toward. `None` picks at random.
+    pub static PREFER: std::cell::Cell<Option<Tag>> = const { std::cell::Cell::new(None) };
+}
+
+fn offer_family(offer: &shop::Offer) -> Option<Tag> {
+    match offer {
+        shop::Offer::Item(i) => ITEMS[*i as usize].tags.first().copied(),
+        shop::Offer::Upgrade(k) => mutation_def(k).map(|m| m.tag),
+        shop::Offer::Relic(k) => plouto_rs::sim::families::relic_family(k),
+        _ => None,
+    }
 }
 
 /// Shops like a casual player: random affordable offers until nothing fits.
@@ -39,10 +59,38 @@ fn visit_shop(state: &mut SimState, pick: &mut usize) -> (i32, i32, i32) {
             break;
         }
         *pick = pick.wrapping_mul(31).wrapping_add(17) % 1_000_003;
-        shop::buy(state, open[*pick % open.len()]);
+        let wanted = PREFER.get().and_then(|f| {
+            open.iter().copied().find(|&i| offer_family(&state.shop.slots[i].offer) == Some(f))
+        });
+        shop::buy(state, wanted.unwrap_or(open[*pick % open.len()]));
         bought += 1;
     }
     (scrap, bought, prices[prices.len() / 2])
+}
+
+/// Tops up the hull, since the bot measures damage instead of dying, and answers every open choice
+/// at random. Returns what it bought if a shop was open.
+pub fn settle(state: &mut SimState, pick: &mut usize) -> Option<(i32, i32, i32)> {
+    state.player.hp = state.player.max_hp.max(400);
+    if let Some(offer) = state.pending_boss_reward.clone() {
+        *pick += 1;
+        if let Some(t) = offer.temp_options.get(*pick % offer.temp_options.len().max(1)) {
+            apply_boss_temp_reward(state, t.key, t.duration);
+        }
+        if let Some(p) = offer.perm_options.get(*pick % offer.perm_options.len().max(1)) {
+            apply_boss_perm_reward(state, p.key);
+        }
+    }
+    if let Some(offer) = state.pending_mutation_offer.clone() {
+        *pick += 1;
+        let evolution = offer.options.iter().find(|m| m.key.starts_with("evo_"));
+        let wanted = offer.options.iter().find(|m| PREFER.get() == Some(m.tag));
+        let card = evolution.or(wanted).unwrap_or(&offer.options[*pick * 7 % offer.options.len()]);
+        apply_mutation_choice(state, card.key);
+    }
+    let visit = (state.pending_stop == Some(Stop::Shop)).then(|| visit_shop(state, pick));
+    plouto_rs::sim::sectors::answer_stop(state);
+    visit
 }
 
 fn run(seed: u64, difficulty: &str) -> BTreeMap<i32, WaveRow> {
@@ -59,28 +107,10 @@ fn run(seed: u64, difficulty: &str) -> BTreeMap<i32, WaveRow> {
         if state.wave > LAST_WAVE {
             break;
         }
-        // The hull is topped up every step: the bot measures damage instead of dying.
-        state.player.hp = state.player.max_hp.max(400);
-        if let Some(offer) = state.pending_boss_reward.clone() {
-            pick += 1;
-            if let Some(t) = offer.temp_options.get(pick % offer.temp_options.len().max(1)) {
-                apply_boss_temp_reward(&mut state, t.key, t.duration);
-            }
-            if let Some(p) = offer.perm_options.get(pick % offer.perm_options.len().max(1)) {
-                apply_boss_perm_reward(&mut state, p.key);
-            }
-        }
-        if let Some(offer) = state.pending_mutation_offer.clone() {
-            pick += 1;
-            let evolution = offer.options.iter().find(|m| m.key.starts_with("evo_"));
-            let card = evolution.unwrap_or(&offer.options[pick * 7 % offer.options.len()]);
-            apply_mutation_choice(&mut state, card.key);
-        }
-        if state.pending_stop == Some(Stop::Shop) {
-            let visit = visit_shop(&mut state, &mut pick);
+        let visit = settle(&mut state, &mut pick);
+        if let Some(visit) = visit {
             rows.entry(state.wave - 1).or_default().shop = Some(visit);
         }
-        plouto_rs::sim::sectors::answer_stop(&mut state);
         let wave = state.wave;
         let was_active = state.wave_active;
         let input = bot_input(&state, frame);
@@ -93,6 +123,8 @@ fn run(seed: u64, difficulty: &str) -> BTreeMap<i32, WaveRow> {
                 row.power = state.player_power();
                 row.dps = sheet.gun_dps;
                 row.hull = state.player.max_hp;
+                row.doctrine = state.families.doctrine.map(|t| t.label());
+                row.points = state.families.all_points().into_iter().max().unwrap_or(0);
                 row.boss = state
                     .enemies
                     .iter()
@@ -108,6 +140,9 @@ fn run(seed: u64, difficulty: &str) -> BTreeMap<i32, WaveRow> {
         }
         for event in &events {
             if let SimEvent::DamageResolved(hit) = event {
+                if matches!(hit.target, DamageTarget::Enemy(_)) {
+                    *row.dealt.entry(hit.source).or_default() += i64::from(hit.health_damage);
+                }
                 if hit.target == DamageTarget::Player {
                     let damage = hit.health_damage + hit.shield_damage;
                     row.taken += damage;
@@ -159,8 +194,48 @@ fn main() {
             rows[0].boss.as_ref().map_or(String::new(), |(b, hp)| format!("{b} {hp}")),
         );
     }
+    doctrine_report(&runs);
+    source_report(&runs);
     threat_report(&runs);
     shop_report(&runs);
+}
+
+/// When runs settle on a doctrine, and which.
+fn doctrine_report(runs: &[BTreeMap<i32, WaveRow>]) {
+    let mut first: Vec<(i32, &str)> = runs
+        .iter()
+        .filter_map(|r| r.iter().find_map(|(w, row)| Some((*w, row.doctrine?))))
+        .collect();
+    first.sort_unstable();
+    let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+    first.iter().for_each(|(_, k)| *kinds.entry(k).or_default() += 1);
+    let wave = |q: usize| first.get(first.len() * q / 4).map_or(0, |f| f.0);
+    println!("\ndoctrine in {} of {} runs, at wave {} / {} / {}: {kinds:?}", first.len(), runs.len(), wave(1), wave(2), wave(3));
+    for w in [10, 20, 30, 40] {
+        let mut p: Vec<u32> = runs.iter().filter_map(|r| Some(r.get(&w)?.points)).collect();
+        p.sort_unstable();
+        if !p.is_empty() {
+            println!("  most points in one family at wave {w}: {} / {} / {}", p[0], p[p.len() / 2], p[p.len() - 1]);
+        }
+    }
+}
+
+/// What the bot's damage came from, by stage of the run.
+fn source_report(runs: &[BTreeMap<i32, WaveRow>]) {
+    println!("\ndamage dealt by source");
+    for (from, to) in [(1, 10), (11, 20), (21, 30), (31, 40)] {
+        let mut sum: BTreeMap<&str, i64> = BTreeMap::new();
+        for (_, row) in runs.iter().flat_map(|r| r.range(from..=to)) {
+            for (name, dealt) in &row.dealt {
+                *sum.entry(name).or_default() += dealt;
+            }
+        }
+        let all = sum.values().sum::<i64>().max(1) as f32;
+        let mut top: Vec<_> = sum.into_iter().collect();
+        top.sort_by_key(|(_, v)| -v);
+        let top: Vec<String> = top.iter().take(12).map(|(k, v)| format!("{k} {:.0}%", 100.0 * *v as f32 / all)).collect();
+        println!("{from:>3}-{to}: {}", top.join(", "));
+    }
 }
 
 /// How dangerous each wave is: damage taken as a share of the hull, and what dealt it.
@@ -205,7 +280,7 @@ fn shop_report(runs: &[BTreeMap<i32, WaveRow>]) {
     }
 }
 
-fn bot_input(state: &SimState, frame: usize) -> SimInput {
+pub fn bot_input(state: &SimState, frame: usize) -> SimInput {
     let radial = state.player.pos.normalized();
     let orbit = if radial.length_squared() > 1.0e-6 {
         radial.perp()

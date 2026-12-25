@@ -3,10 +3,12 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::f32::consts::TAU;
 
+use crate::sim::families::on_blast;
+use crate::sim::items::{Stat, Tag};
 use crate::sim::math::{dist_sq, Vec2};
 use crate::sim::mutations::EVOLUTIONS;
 use crate::sim::power::{
-    CHILL_SECONDS, NOVA_RADIUS, REAPER_MAX, REAPER_SECONDS, SLIPSTREAM_SECONDS, STORMCALLER_DAMAGE,
+    CHILL_SECONDS, NOVA_RADIUS, REAPER_MAX, REAPER_SECONDS, SLIPSTREAM_SECONDS, STORMCALLER_SECONDS,
     WEAVE_CAP, WEAVE_DELAY, WEAVE_PER_SECOND,
 };
 use crate::sim::projectile::Projectile;
@@ -16,10 +18,20 @@ use crate::sim::step::{damage_enemy_idx, kill_enemy_by_id};
 const STORM_INTERVAL: f32 = 2.2;
 const STORM_RANGE: f32 = 420.0;
 const STORM_TARGETS: usize = 5;
-const TEMPEST_EVERY: u32 = 12;
+const TEMPEST_EVERY: u32 = 8;
+/// Damage of a ring bolt, as a share of one gun bolt.
+const TEMPEST_SHARE: f32 = 0.8;
+// Damage in seconds of the ship's own gun.
+const LATTICE_SECONDS: f32 = 0.25;
+const HALO_SECONDS: f32 = 0.35;
+const CARRIER_SECONDS: f32 = 0.14;
+const PHANTOM_SECONDS: f32 = 0.45;
+const LANCE_SECONDS: f32 = 0.28;
+const ZERO_SECONDS: f32 = 0.45;
+const NOVA_BOMB_SECONDS: f32 = 1.0;
 const TEMPEST_RING: usize = 14;
 const HALO_INTERVAL: f32 = 1.5;
-const HALO_RADIUS: f32 = 130.0;
+const HALO_RADIUS: f32 = 190.0;
 const HALO_BULLET_CLEAR: f32 = 90.0;
 const LANCE_EVERY: u32 = 7;
 const CARRIER_INTERVAL: f32 = 3.0;
@@ -88,13 +100,6 @@ fn enemies_within(state: &SimState, center: Vec2, radius: f32) -> Vec<(u64, Vec2
         .filter(|e| !e.is_dead && e.hp > 0 && dist_sq(e.pos, center) <= r2)
         .map(|e| (e.id, e.pos))
         .collect()
-}
-
-/// Damage from a weapon-relative multiplier, never below 1.
-fn scaled_damage(state: &SimState, mult: f32) -> i32 {
-    ((state.effective_player_damage() as f32) * mult)
-        .round()
-        .max(1.0) as i32
 }
 
 /// Runs every simulation step after the player's weapon fired.
@@ -185,7 +190,7 @@ fn storm_lattice_strike(state: &mut SimState, events: &mut Vec<SimEvent>) {
             .unwrap_or(Ordering::Equal)
             .then(a.1.cmp(&b.1))
     });
-    let dmg = scaled_damage(state, 1.6);
+    let dmg = state.effect_damage(Tag::Storm, LATTICE_SECONDS);
     let from = state.player.pos;
     for (_, eid, pos) in targets.into_iter().take(STORM_TARGETS) {
         events.push(SimEvent::TetherBeam {
@@ -219,14 +224,14 @@ fn solar_pulse(state: &mut SimState, events: &mut Vec<SimEvent>) {
     state.projectiles.retain(|p| {
         !(p.owner == "enemy" && dist_sq(p.pos, center) <= HALO_BULLET_CLEAR * HALO_BULLET_CLEAR)
     });
-    let dmg = scaled_damage(state, 1.2);
+    let dmg = state.effect_damage(Tag::Swift, HALO_SECONDS);
     for (eid, _) in enemies_within(state, center, HALO_RADIUS) {
         hit_enemy(state, eid, dmg, "solar halo", events);
     }
 }
 
 fn launch_carrier_missiles(state: &mut SimState, events: &mut Vec<SimEvent>) {
-    let dmg = scaled_damage(state, 0.9);
+    let dmg = state.effect_damage(Tag::Fortune, CARRIER_SECONDS);
     // The phase turns each volley so the missiles do not always fly the same spokes.
     state.evolution.carrier_phase = (state.evolution.carrier_phase + 0.7).rem_euclid(TAU);
     for i in 0..CARRIER_MISSILES {
@@ -249,14 +254,16 @@ fn launch_carrier_missiles(state: &mut SimState, events: &mut Vec<SimEvent>) {
 
 fn phantom_detonate(state: &mut SimState, pos: Vec2, events: &mut Vec<SimEvent>) {
     let color = [190, 160, 255];
+    let radius = PHANTOM_RADIUS * state.items.stats.value(Stat::BlastSize);
     events.push(SimEvent::Shockwave {
         pos,
         color,
-        max_radius: PHANTOM_RADIUS,
+        max_radius: radius,
         ttl: 0.3,
     });
-    let dmg = scaled_damage(state, 2.0);
-    for (eid, _) in enemies_within(state, pos, PHANTOM_RADIUS) {
+    let dmg = state.effect_damage(Tag::Blast, PHANTOM_SECONDS);
+    on_blast(state, pos, radius, dmg);
+    for (eid, _) in enemies_within(state, pos, radius) {
         hit_enemy(state, eid, dmg, "phantom drive", events);
     }
 }
@@ -279,7 +286,7 @@ pub fn on_player_shots(
         if state.evolution.trigger_pulls % TEMPEST_EVERY == 0
             && template.projectile_type != "mortar"
         {
-            let dmg = scaled_damage(state, 0.6);
+            let dmg = ((state.gun_hit(&state.player.current_weapon) * TEMPEST_SHARE).round() as i32).max(1);
             for i in 0..TEMPEST_RING {
                 let ang = (i as f32) * (TAU / TEMPEST_RING as f32);
                 let mut p = template.clone();
@@ -298,7 +305,7 @@ pub fn on_player_shots(
             let mut p = template.clone();
             p.pos = muzzle;
             p.vel = aim.normalized() * speed * 0.55;
-            p.damage = scaled_damage(state, 2.5);
+            p.damage = state.effect_damage(Tag::Gunner, LANCE_SECONDS);
             p.pierce_left = 99;
             p.ttl = p.ttl.max(2.0);
             p.flight_duration = p.ttl;
@@ -344,7 +351,7 @@ fn lightning_strike(state: &mut SimState, pos: Vec2, events: &mut Vec<SimEvent>)
         ttl: 0.22,
     });
     let stacks = state.mutations.stacks_of("stormcaller").min(3) as usize;
-    let dmg = scaled_damage(state, STORMCALLER_DAMAGE[stacks] * state.mutations.volt_mult());
+    let dmg = state.effect_damage(Tag::Storm, STORMCALLER_SECONDS[stacks]);
     for (eid, _) in enemies_within(state, pos, STRIKE_RADIUS) {
         hit_enemy(state, eid, dmg, "stormcaller", events);
     }
@@ -370,7 +377,7 @@ fn absolute_zero(state: &mut SimState, events: &mut Vec<SimEvent>) {
         color,
     });
     events.push(SimEvent::AudioCue("time_slow_on"));
-    let dmg = scaled_damage(state, 1.5);
+    let dmg = state.effect_damage(Tag::Storm, ZERO_SECONDS);
     for (eid, pos) in targets {
         if let Some(enemy) = state.enemies.iter_mut().find(|e| e.id == eid) {
             enemy.chill_until = now + CHILL_SECONDS * 1.5;
@@ -403,7 +410,8 @@ pub fn nova_bomb(state: &mut SimState, events: &mut Vec<SimEvent>) {
     });
     events.push(SimEvent::AudioCue("meteor_impact"));
     state.add_shake(9.0, None);
-    let dmg = scaled_damage(state, 9.0) + state.wave * 4;
+    let dmg = state.effect_damage(Tag::Blast, NOVA_BOMB_SECONDS) + state.wave * 4;
+    on_blast(state, center, NOVA_RADIUS, dmg);
     for (eid, _) in enemies_within(state, center, NOVA_RADIUS) {
         hit_enemy(state, eid, dmg, "nova bomb", events);
     }

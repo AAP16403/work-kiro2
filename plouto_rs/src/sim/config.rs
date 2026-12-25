@@ -106,6 +106,9 @@ pub const RICOCHET_DURATION: f32 = 6.0;
 pub const HOMING_DURATION: f32 = 5.0;
 pub const HOMING_RANGE: f32 = 260.0;
 pub const HOMING_TURN_RATE: f32 = 2.4;
+/// Shots that seek on their own: Phase Missiles, Swarm Carrier, Wingman and the like.
+pub const SEEKER_RANGE: f32 = 420.0;
+pub const SEEKER_TURN_RATE: f32 = 6.0;
 pub const TIME_SLOW_DURATION: f32 = 4.0;
 pub const TIME_SLOW_SCALE: f32 = 0.5;
 pub const MAGNET_DURATION: f32 = 10.0;

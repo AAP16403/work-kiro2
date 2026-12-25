@@ -42,8 +42,8 @@ use crate::sim::math::{
     clamp_entity_to_map, dist, dist_sq, mortar_landing_target, point_segment_distance_sq,
     segment_circle_first_hit_t, Vec2,
 };
-use crate::sim::items::Stat;
-use crate::sim::mutations::{enemy_xp_value, roll_mutation_offer};
+use crate::sim::items::{Stat, Tag};
+use crate::sim::mutations::{enemy_xp_value, roll_mutation_offer, TWIN_DAMAGE};
 use crate::sim::mutators::{shape_enemy_volley, steer_velocity, tick_shield_regen};
 use crate::sim::objectives::{
     diamond_ricochet_bonus, spawn_wave_objective, step_objective, ArenaObjective,
@@ -55,7 +55,9 @@ use crate::sim::player::{
     compute_dash_cd, perform_dash, recharge_dash, shorten_dash_cooldown, update_boost,
 };
 use crate::sim::power::{
-    execute_bonus, mastery_mult, scavenger_drop_mult, scavenger_time_mult, soften_boss_hit,
+    ARC_SHARE, BLADE_SECONDS, DETONATOR_HULL, DETONATOR_SECONDS, PHASE_MISSILE_SECONDS,
+    PULSE_NOVA_SECONDS, ULTRA_SECONDS, WINGMAN_SECONDS,
+    execute_bonus, scavenger_drop_mult, scavenger_time_mult, soften_boss_hit,
     CHILL_BOSS_BONUS, CHILL_SECONDS, CHILL_SLOW, CORE_BARRIER, CORE_HULL, LEVEL_DAMAGE, LEVEL_HULL,
 };
 use crate::sim::powerup::{
@@ -105,6 +107,7 @@ fn trigger_dash(state: &mut SimState, direction: Vec2, events: &mut Vec<SimEvent
         crate::sim::items::on_dash(state);
         state.focus.armed = true;
         crate::sim::evolution::on_dash(state, events);
+        crate::sim::families::on_dash(state);
         crate::sim::ships::on_dash(state, events);
         state.run_stats.on_dash();
         events.push(SimEvent::Audio {
@@ -173,7 +176,7 @@ fn trigger_phase_shard(state: &mut SimState, events: &mut Vec<SimEvent>) {
         .filter(|enemy| !enemy.is_dead && enemy.hp > 0 && dist_sq(enemy.pos, origin) <= radius_sq)
         .map(|enemy| enemy.id)
         .collect();
-    let damage = (state.effective_player_damage() / 2 + 3).max(5);
+    let damage = state.effect_damage(Tag::Swift, 0.18).max(5);
 
     for enemy_id in hit_ids {
         let Some(idx) = state
@@ -1135,7 +1138,9 @@ fn kill_enemy_inner(
 
         let vol_stacks = state.mutations.stacks_of("volatile_kills");
         if vol_stacks > 0 {
-            trigger_volatile_kill(state, e.pos, vol_stacks, events);
+            // A boss would level the arena, so only its blast counts.
+            let hull = if e.is_boss() { 0 } else { e.max_hp };
+            trigger_volatile_kill(state, e.pos, vol_stacks, hull, events);
         }
     }
 
@@ -1160,7 +1165,8 @@ fn chain_from(state: &mut SimState, origin: Vec2, events: &mut Vec<SimEvent>) {
     if let Some((target_idx, target_pos)) = find_chain_target(origin, &candidates) {
         state.chain_hops_this_step += 1;
         let tid = state.enemies[target_idx].id;
-        let arc_dmg = chain_arc_damage(state.effective_player_damage());
+        let bolt = state.gun_hit(state.own_gun());
+        let arc_dmg = ((bolt * 0.4 * state.families.power(Tag::Storm)).round() as i32).max(chain_arc_damage(10));
         state.chain.spawn_arc(origin, target_pos, state.time);
         events.push(SimEvent::HitParticles {
             pos: target_pos,
@@ -1217,6 +1223,7 @@ fn explode_player_shell(
         _ => return,
     };
     let radius = radius * state.items.stats.value(Stat::BlastSize);
+    crate::sim::families::on_blast(state, p.pos, radius, (p.damage as f32 * 0.8) as i32);
     let targets: Vec<(u64, f32)> = state
         .enemies
         .iter()
@@ -1373,7 +1380,8 @@ fn explode_slag_boulder(state: &mut SimState, p: &Projectile, events: &mut Vec<S
 
 fn ultra_base_damage(state: &SimState) -> i32 {
     ULTRA_DAMAGE_BASE
-        + ((state.effective_player_damage() as f32) * ULTRA_DAMAGE_MULT) as i32
+        + (((state.effective_player_damage() as f32) * ULTRA_DAMAGE_MULT) as i32)
+            .max(state.effect_damage(Tag::Storm, ULTRA_SECONDS))
         + state.player.current_weapon.rank.max(1) * 28
         + state.wave.max(1) * 12
 }
@@ -2066,7 +2074,7 @@ pub fn reroll_mutation_offer(state: &mut SimState) -> bool {
     if state.rerolls_left == 0 || state.pending_mutation_offer.is_none() {
         return false;
     }
-    let Some(offer) = roll_mutation_offer(&state.mutations, state.level, &mut state.rng) else {
+    let Some(offer) = roll_mutation_offer(&state.mutations, &state.families.all_points(), state.level, &mut state.rng) else {
         return false;
     };
     state.rerolls_left -= 1;
@@ -2150,7 +2158,7 @@ fn maybe_open_pending_mutation_draft(state: &mut SimState, events: &mut Vec<SimE
     {
         return;
     }
-    if let Some(offer) = roll_mutation_offer(&state.mutations, state.level, &mut state.rng) {
+    if let Some(offer) = roll_mutation_offer(&state.mutations, &state.families.all_points(), state.level, &mut state.rng) {
         state.pending_level_ups -= 1;
         state.pending_mutation_offer = Some(offer);
         events.push(SimEvent::Audio {
@@ -2182,9 +2190,7 @@ fn trigger_dash_missiles(state: &mut SimState, events: &mut Vec<SimEvent>) {
         return;
     }
     let count = (stacks as usize) + 1; // 2 / 3 / 4 micro-rockets
-    let base_dmg = ((state.effective_player_damage() as f32) * 1.15)
-        .round()
-        .max(6.0) as i32;
+    let base_dmg = state.effect_damage(Tag::Blast, PHASE_MISSILE_SECONDS).max(6);
     let base_ang = state
         .player
         .dash_direction
@@ -2214,9 +2220,9 @@ fn trigger_dash_missiles(state: &mut SimState, events: &mut Vec<SimEvent>) {
 }
 
 fn trigger_shock_nova(state: &mut SimState, origin: Vec2, events: &mut Vec<SimEvent>) {
-    let volt = state.mutations.volt_mult();
-    let radius = 128.0 * volt;
-    let dmg = ((14 + state.level * 4) as f32 * volt).round() as i32;
+    let radius = 128.0 * state.items.stats.value(Stat::BlastSize);
+    let dmg = state.effect_damage(Tag::Blast, PULSE_NOVA_SECONDS).max(14);
+    crate::sim::families::on_blast(state, origin, radius, dmg);
     events.push(SimEvent::Shockwave {
         pos: origin,
         color: [110, 222, 255],
@@ -2258,14 +2264,13 @@ fn trigger_volatile_kill(
     state: &mut SimState,
     origin: Vec2,
     stacks: u8,
+    victim_hull: i32,
     events: &mut Vec<SimEvent>,
 ) {
-    let volt = state.mutations.volt_mult();
-    let radius = (74.0 + (stacks as f32) * 14.0) * volt * state.items.stats.value(Stat::BlastSize);
-    let frac = 0.25 + (stacks as f32) * 0.15;
-    let dmg = ((state.effective_player_damage() as f32) * frac * 1.45 * volt)
-        .round()
-        .max(4.0) as i32;
+    let radius = (74.0 + (stacks as f32) * 14.0) * state.items.stats.value(Stat::BlastSize);
+    let hull = victim_hull as f32 * DETONATOR_HULL[stacks.min(3) as usize] * state.families.power(Tag::Blast);
+    let dmg = hull.round() as i32 + state.effect_damage(Tag::Blast, DETONATOR_SECONDS).max(4);
+    crate::sim::families::on_blast(state, origin, radius, dmg);
     events.push(SimEvent::Shockwave {
         pos: origin,
         color: [255, 145, 92],
@@ -2303,7 +2308,6 @@ fn chain_from_chance(
     if !is_crit && state.rng.f32() >= chance {
         return;
     }
-    let volt = state.mutations.volt_mult();
     let candidates: Vec<(usize, Vec2, bool)> = state
         .enemies
         .iter()
@@ -2319,9 +2323,9 @@ fn chain_from_chance(
     if let Some((target_idx, target_pos)) = find_chain_target(origin, &candidates) {
         state.chain_hops_this_step += 1;
         let tid = state.enemies[target_idx].id;
-        let arc_dmg = ((chain_arc_damage(state.effective_player_damage()) as f32)
-            * (0.85 + 0.30 * stacks as f32)
-            * volt)
+        let arc_dmg = (state.gun_hit(state.own_gun())
+            * ARC_SHARE[stacks.min(3) as usize]
+            * state.families.power(Tag::Storm))
             .round()
             .max(2.0) as i32;
         state.chain.spawn_arc(origin, target_pos, state.time);
@@ -3218,6 +3222,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     }
 
     if crate::sim::dodge::update_perfect_dodge(state, old_pos, &mut events) {
+        crate::sim::families::on_perfect_dodge(state, &mut events);
         charge_ultra_capacitor(
             state,
             crate::sim::dodge::PERFECT_DODGE_ULTRA_CHARGE,
@@ -3385,14 +3390,13 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         } else {
             state.player.recoil = (state.player.recoil + weapon.recoil_kick).min(weapon.recoil_max);
             let crit_cb = state.effective_crit_chance();
-            let crit_mb = state.effective_crit_mult();
+            let crit_mb = state.effective_crit_mult() + state.crit_overflow(&weapon);
             let eff_dmg = state.effective_player_damage();
             // Shots use the exact power, so small upgrades are not lost to whole-number rounding.
             let exact = state.player_power() / eff_dmg.max(1) as f32
-                * mastery_mult(state.weapon_mark());
+                * state.gun_mult(&weapon);
             let twin_stacks = state.mutations.stacks_of("twin_barrels") as usize;
             let spd_mult = state.current_archetype().projectile_speed_mult
-                * state.mutations.projectile_speed_mult()
                 * state.items.stats.value(Stat::ProjectileSpeed);
             let extra_pierce = state.current_archetype().base_pierce
                 + state.mutations.extra_pierce()
@@ -3418,7 +3422,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                     let ang = base_ang + sign * mag;
                     let mut extra = template.clone();
                     extra.vel = Vec2::new(ang.cos(), ang.sin()) * base_spd;
-                    extra.damage = ((extra.damage as f32) * 0.85).round().max(1.0) as i32;
+                    extra.damage = ((extra.damage as f32) * TWIN_DAMAGE).round().max(1.0) as i32;
                     shots.push(extra);
                 }
             }
@@ -3467,13 +3471,20 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
         state.player.next_shot_time = state.time + weapon_cd;
     }
 
+    if state.auto_shoot || input.fire_held {
+        let aim = (input.aim_world - state.player.pos).normalized();
+        if aim.length_squared() > 0.5 {
+            crate::sim::families::second_gun(state, aim, dt);
+        }
+    }
+
     // Drone companion
     let enemy_alive_snaps: Vec<(Vec2, bool)> = state
         .enemies
         .iter()
         .map(|e| (e.pos, !e.is_dead && e.hp > 0))
         .collect();
-    let eff_dmg = state.effective_player_damage();
+    let eff_dmg = (state.player_power() * state.families.power(Tag::Fortune)).round() as i32;
     let crit_cb = state.effective_crit_chance();
     let crit_mb = state.effective_crit_mult();
     if let Some(shot) = update_drone(
@@ -3520,10 +3531,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             }
             if let Some((target_pos, _)) = best {
                 let dir = (target_pos - wpos).normalized();
-                let s = state.mutations.stacks_of("mini_drone") as f32;
-                let dmg = ((state.effective_player_damage() as f32) * (0.45 + 0.15 * s))
-                    .round()
-                    .max(3.0) as i32;
+                let s = state.mutations.stacks_of("mini_drone").min(3) as usize;
+                let dmg = state.effect_damage(Tag::Fortune, WINGMAN_SECONDS[s]).max(3);
                 let mut p = Projectile::new(wpos, dir * 560.0, dmg, 1.1, "player", "bolt");
                 p.weapon_name = "wingman".to_string();
                 p.homing_left = 0.7;
@@ -3549,10 +3558,8 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 .iter()
                 .any(|&bp| dist_sq(bp, p.pos) <= blade_r2)
         });
-        let blade_dmg = ((state.effective_player_damage() as f32)
-            * (0.9 + 0.25 * state.mutations.stacks_of("orbit_blades") as f32))
-            .round()
-            .max(6.0) as i32;
+        let blades = state.mutations.stacks_of("orbit_blades").min(3) as usize;
+        let blade_dmg = state.effect_damage(Tag::Swift, BLADE_SECONDS[blades]).max(6);
         let hit_ids: Vec<u64> = state
             .enemies
             .iter()
@@ -3599,6 +3606,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
     }
 
     crate::sim::evolution::tick(state, dt, &mut events);
+    crate::sim::families::tick(state, dt, &mut events);
 
     // Repulsor tick
     if state.repulsor.poll_ready(state.time) {
@@ -4131,7 +4139,9 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             .into_iter()
             .map(|(i, dmg)| (ab_enemies[i].0, dmg))
             .collect();
+        let burn = state.effect_damage(Tag::Blast, 0.08) as f32 / crate::sim::config::AFTERBURN_DAMAGE as f32;
         for (eid, dmg) in hit_ids {
+            let dmg = (dmg as f32 * burn.max(1.0)).round() as i32;
             if let Some(idx) = state.enemies.iter().position(|e| e.id == eid) {
                 damage_enemy_idx(state, idx, dmg, false, "afterburn", &mut events);
                 if state.enemies[idx].hp <= 0 {
@@ -4483,6 +4493,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
                 if pcrit {
                     crate::sim::evolution::queue_strike(state, epos);
                 }
+                crate::sim::families::on_gun_hit(state, epos);
                 if state.mutations.stacks_of("chain_arc") > 0 {
                     // An arc can kill a boss, which clears that boss's shots and shifts this list.
                     state.projectiles[i].owner = ACTIVE_PLAYER_SHOT.to_string();
@@ -5184,6 +5195,7 @@ pub fn step(state: &mut SimState, input: &SimInput, raw_dt: f32) -> Vec<SimEvent
             }
             shorten_pending_fire_cooldown(state, previous_fire_rate);
             crate::sim::ships::on_pickup(state);
+            crate::sim::families::on_pickup(state, &mut events);
             state.run_stats.on_pickup();
             events.push(SimEvent::Audio {
                 clip: match outcome.sound {

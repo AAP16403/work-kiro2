@@ -29,8 +29,8 @@ pub const PATCH_HEAL: i32 = 4;
 pub const TIER_PRICE: [i32; 4] = [12, 22, 38, 62];
 const TIER_STACKS: [u8; 4] = [5, 4, 3, 2];
 /// Chance of a tag is raised by this much per owned item of that tag, up to the cap.
-pub const TAG_PULL: f32 = 0.15;
-pub const TAG_PULL_CAP: f32 = 0.60;
+pub const TAG_PULL: f32 = 0.12;
+pub const TAG_PULL_CAP: f32 = 1.20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stat {
@@ -106,6 +106,8 @@ pub enum Tag {
     Hull,
     Storm,
     Fortune,
+    /// Stat cores. They belong to no family.
+    Core,
 }
 pub const TAGS: [Tag; 6] = [
     Tag::Gunner,
@@ -118,7 +120,7 @@ pub const TAGS: [Tag; 6] = [
 
 impl Tag {
     pub fn label(self) -> &'static str {
-        ["GUNNER", "BLAST", "SWIFT", "HULL", "STORM", "FORTUNE"][self as usize]
+        ["GUNNER", "BLAST", "SWIFT", "HULL", "STORM", "FORTUNE", "CORE"][self as usize]
     }
 
     pub fn color(self) -> [u8; 3] {
@@ -129,19 +131,34 @@ impl Tag {
             [160, 210, 130],
             [175, 160, 255],
             [255, 222, 110],
+            [255, 214, 140],
         ][self as usize]
     }
 
-    /// Bonuses for owning 2, 4 and 6 items with this tag. They add up.
+    /// Bonuses at `families::SET_AT` points in this family. They add up.
     pub fn set_bonus(self) -> [(Stat, f32); 3] {
         use Stat::*;
         match self {
-            Tag::Gunner => [(Damage, 0.05), (FireRate, 0.08), (Damage, 0.12)],
+            Tag::Gunner => [(CritDamage, 0.15), (FireRate, 0.10), (Damage, 0.12)],
             Tag::Blast => [(BlastSize, 0.15), (Damage, 0.08), (BlastSize, 0.25)],
-            Tag::Swift => [(MoveSpeed, 0.05), (DashRecharge, 0.15), (MoveSpeed, 0.08)],
+            Tag::Swift => [(DashRecharge, 0.15), (MoveSpeed, 0.08), (DashRecharge, 0.20)],
             Tag::Hull => [(Armour, 0.08), (MaxHull, 0.12), (Armour, 0.15)],
-            Tag::Storm => [(UltraCharge, 0.12), (PowerupTime, 0.20), (UltraCharge, 0.25)],
-            Tag::Fortune => [(Luck, 0.15), (ScrapGain, 0.10), (Luck, 0.30)],
+            Tag::Storm => [(UltraCharge, 0.15), (CritChance, 0.08), (UltraCharge, 0.30)],
+            Tag::Fortune => [(Luck, 0.15), (PowerupTime, 0.20), (PowerupDrop, 0.25)],
+            Tag::Core => [(Damage, 0.0); 3],
+        }
+    }
+
+    /// Name and rule of the family's doctrine.
+    pub fn doctrine(self) -> (&'static str, &'static str) {
+        match self {
+            Tag::Gunner => ("Second Gun", "Your own gun fires beside every gun you pick up"),
+            Tag::Blast => ("Aftershock", "Every 12th gun hit explodes, and all your explosions go off twice"),
+            Tag::Swift => ("Afterimage", "Dashes leave a copy that keeps shooting"),
+            Tag::Hull => ("Bastion", "Shields add 25% damage and burst when they break"),
+            Tag::Storm => ("Thunderhead", "Every 24 gun hits, lightning strikes 6 enemies"),
+            Tag::Fortune => ("Jackpot", "Missiles fly every 5 seconds and with every pickup, which also extends surges"),
+            Tag::Core => ("", ""),
         }
     }
 }
@@ -309,6 +326,11 @@ fn soft(x: f32, knee: f32, cap: f32) -> f32 {
 
 impl ItemStats {
     pub fn of(owned: &[(u8, u8)]) -> Self {
+        Self::with_points(owned, &TAGS.map(|t| tag_count(owned, t)))
+    }
+
+    /// Items plus the set bonuses of the run's family points.
+    pub fn with_points(owned: &[(u8, u8)], points: &[u32; TAGS.len()]) -> Self {
         let mut out = Self::default();
         for &(idx, n) in owned {
             for &(stat, value) in ITEMS[idx as usize].mods {
@@ -316,9 +338,9 @@ impl ItemStats {
             }
         }
         for tag in TAGS {
-            let have = tag_count(owned, tag);
+            let have = points[tag as usize];
             for (step, (stat, value)) in tag.set_bonus().into_iter().enumerate() {
-                if have >= 2 * (step as u32 + 1) {
+                if have >= crate::sim::families::SET_AT[step] {
                     out.0[stat as usize] += value;
                 }
             }
@@ -424,8 +446,10 @@ pub fn change_stacks(state: &mut SimState, idx: u8, add: bool) {
         None if add => owned.push((idx, 1)),
         None => return,
     }
-    state.items.stats = ItemStats::of(&state.items.owned);
+    let points = TAGS.map(|t| crate::sim::families::count(state, t));
+    state.items.stats = ItemStats::with_points(&state.items.owned, &points);
     refresh_hull(state);
+    crate::sim::families::refresh(state);
 }
 
 /// Keeps the percentage hull bonus in step with a hull that levels keep raising.

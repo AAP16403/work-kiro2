@@ -11,7 +11,7 @@ use crate::sim::math::Vec2;
 use crate::sim::skins::{Palette, LEGACY_GLOW2};
 
 pub const DISSOLVE_S: f32 = 0.9;
-const PLAYER_ART_SCALE: f32 = 1.34;
+pub(crate) const PLAYER_ART_SCALE: f32 = 1.34;
 const BODY_A: f32 = 16.8;
 const BOB_AMP: f32 = 1.5;
 const BREATH_RATE: f32 = 2.6;

@@ -6,7 +6,7 @@ use crate::sim::config::{
     AFTERBURN_LIFE_SECONDS, AFTERBURN_MAX_SEGMENTS, AFTERBURN_TICK_SECONDS, CHAIN_ARC_POOL,
     CHAIN_ARC_SECONDS, CHAIN_DAMAGE_PERCENT, CHAIN_RANGE, ECHO_DAMAGE_PERCENT, ECHO_HOMING_RANGE,
     ECHO_HOMING_SECONDS, ECHO_HOMING_TURN_RATE, ECHO_SPEED, ECHO_TTL, HOMING_RANGE,
-    HOMING_TURN_RATE, REPULSOR_CLEAR_SPEED, REPULSOR_COOLDOWN_SECONDS, REPULSOR_MAX_CHARGES,
+    HOMING_TURN_RATE, SEEKER_RANGE, SEEKER_TURN_RATE, REPULSOR_CLEAR_SPEED, REPULSOR_COOLDOWN_SECONDS, REPULSOR_MAX_CHARGES,
     REPULSOR_PUSH_SPEED, REPULSOR_RANGE, REPULSOR_RING_SECONDS, REPULSOR_STUN_SECONDS,
     RICOCHET_BOUNCES, SHARD_CAP, SHARD_DAMAGE_PERCENT, SHARD_HIT_RADIUS, SHARD_SECONDS,
     SHARD_SPEED_FRACTION, SHARD_SPREAD_DEG,
@@ -288,7 +288,7 @@ pub fn steer_homing_projectiles(
 ) -> usize {
     if targets.is_empty() {
         for p in projectiles.iter_mut() {
-            if p.is_echo && p.homing_left > 0.0 {
+            if p.homing_left > 0.0 {
                 p.homing_left = (p.homing_left - dt).max(0.0);
             }
         }
@@ -305,6 +305,10 @@ pub fn steer_homing_projectiles(
             }
             p.homing_left = (p.homing_left - dt).max(0.0);
             (ECHO_HOMING_RANGE, ECHO_HOMING_TURN_RATE)
+        } else if p.homing_left > 0.0 {
+            // Missiles, drone shots and afterimage shots steer by themselves.
+            p.homing_left = (p.homing_left - dt).max(0.0);
+            (SEEKER_RANGE, SEEKER_TURN_RATE)
         } else if player_homing_active {
             (HOMING_RANGE, HOMING_TURN_RATE)
         } else {
@@ -343,7 +347,7 @@ pub fn steer_homing_projectiles(
         p.vel = Vec2::new(next_ang.cos(), next_ang.sin()) * speed;
         if !p.is_echo && p.homing_lock_id != Some(tid) {
             p.homing_lock_id = Some(tid);
-            new_locks += 1;
+            new_locks += usize::from(player_homing_active);
         }
     }
     new_locks

@@ -1278,7 +1278,7 @@ fn boss_hp_curve_is_monotonic_across_waves_and_difficulties() {
     // Boss health follows how much stronger the player gets; see examples/profile_progression.rs.
     assert!((1_500..=1_900).contains(&w5_hp), "W5 Normal HP={w5_hp}");
     assert!(
-        (115_000..=145_000).contains(&w40_hp),
+        (180_000..=220_000).contains(&w40_hp),
         "W40 Normal HP={w40_hp}"
     );
 }

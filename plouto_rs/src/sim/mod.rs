@@ -19,6 +19,7 @@ pub mod drone;
 pub mod enemy;
 pub mod events;
 pub mod evolution;
+pub mod families;
 pub mod hazards;
 pub mod items;
 pub mod layout;

@@ -14,6 +14,9 @@ use crate::sim::powerup::{powerup_duration_seconds, timed_active, timed_powerup_
 use crate::sim::rpg::{format_perm_hud, has_relic, relic_rewards};
 use crate::sim::score::{combo_window_fraction, COMBO_DECAY_DELAY};
 const SCRAP_GOLD: [u8; 3] = [255, 196, 92];
+use crate::sim::families::SET_AT;
+use crate::sim::items::TAGS;
+use crate::ui::families::{bonus_text, steps_crossed};
 use crate::sim::state::SimState;
 use crate::sim::weapons::get_weapon_color;
 use crate::ui::theme::{
@@ -1202,7 +1205,14 @@ pub struct HudState {
     /// Gold flash on the XP bar after a level-up, decaying to zero.
     last_level: Option<i32>,
     level_flash: f32,
+    /// Family points last seen, to notice a set bonus being reached.
+    family_seen: Option<[u32; TAGS.len()]>,
+    /// The bonus just reached, and how long it stays up.
+    family_note: Option<(String, [u8; 3])>,
+    family_note_left: f32,
 }
+
+const FAMILY_NOTE_SECONDS: f32 = 3.5;
 
 impl Default for HudState {
     fn default() -> Self {
@@ -1238,6 +1248,9 @@ impl HudState {
             pulse_t: 0.0,
             last_level: None,
             level_flash: 0.0,
+            family_seen: None,
+            family_note: None,
+            family_note_left: 0.0,
         }
     }
 
@@ -1761,6 +1774,62 @@ impl HudState {
         self.last_relic_mask = None;
         self.last_player_hp = None;
         self.pulse_t = 0.0;
+        self.family_seen = None;
+        self.family_note = None;
+        self.family_note_left = 0.0;
+    }
+
+    fn watch_families(&mut self, state: &SimState, dt: f32) {
+        self.family_note_left = (self.family_note_left - dt).max(0.0);
+        let points = state.families.all_points();
+        if let Some(seen) = self.family_seen.filter(|&seen| seen != points) {
+            for tag in TAGS {
+                let i = tag as usize;
+                if let Some(&step) = steps_crossed(seen[i], points[i]).last() {
+                    let text = format!("{} {}: {}", tag.label(), SET_AT[step], bonus_text(tag, step));
+                    self.family_note = Some((text, tag.color()));
+                    self.family_note_left = FAMILY_NOTE_SECONDS;
+                }
+            }
+        }
+        self.family_seen = Some(points);
+    }
+
+    /// How many chips `draw_family_chip` draws.
+    fn family_chips(&self, state: &SimState) -> usize {
+        usize::from(state.families.doctrine.is_some()) + usize::from(self.family_note_left > 0.0)
+    }
+
+    /// The doctrine's chip and, above or below it, the bonus just reached. `x` and `y` are the
+    /// first chip's lower left corner; `note_dir` is 1 for above and -1 for below.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_family_chip(
+        &self,
+        state: &SimState,
+        x: f32,
+        y: f32,
+        s: f32,
+        note_dir: f32,
+        sdf: &mut SdfBatch,
+        text: &mut TextBatch,
+        fonts: &FontPack,
+    ) {
+        let chip = |sdf: &mut SdfBatch, text: &mut TextBatch, label: &str, y: f32, color: [u8; 3], alpha: f32| {
+            let px = pt_px(9.0, s, 8.0);
+            let w = fonts.measure(FontId::Bold, px, label).0 + 16.0 * s;
+            let h = 20.0 * s;
+            draw_panel(sdf, UiRect::new(x, y, w, h), 6.0 * s, 1.2, PANEL, (215.0 * alpha) as u8, color, (210.0 * alpha) as u8, 0.0);
+            text.draw(label.to_string(), FontId::Bold, px, x + w * 0.5, y + h * 0.5, AlignX::Center, AlignY::Center, color, (255.0 * alpha) as u8, true);
+        };
+        let doctrine = state.families.doctrine;
+        if let Some(tag) = doctrine {
+            chip(sdf, text, &format!("DOCTRINE: {}", tag.doctrine().0), y, tag.color(), 1.0);
+        }
+        if let Some((label, color)) = self.family_note.as_ref().filter(|_| self.family_note_left > 0.0) {
+            let fade = (self.family_note_left / 0.5).min(1.0);
+            let y = if doctrine.is_some() { y + note_dir * 24.0 * s } else { y };
+            chip(sdf, text, label, y, *color, fade);
+        }
     }
 
     /// Takes over a run already in progress: current values, no popups or radio lines.
@@ -1778,6 +1847,7 @@ impl HudState {
     }
 
     pub fn update(&mut self, state: &SimState, dt: f32) {
+        self.watch_families(state, dt);
         let dt = dt.max(0.0);
         let rm = state.runtime.reduce_motion;
         if rm {
@@ -2511,6 +2581,9 @@ impl HudState {
         let status_y = boss_panel_y
             .map(|y| y - 26.0 * badge_s)
             .unwrap_or(auto_rect.y - 30.0 * badge_s);
+        // The doctrine and a fresh set bonus lead the left column, above the timed badges.
+        self.draw_family_chip(state, safe_left, status_y + 4.0 * hs, hs, -1.0, sdf, text, fonts);
+        let status_y = status_y - self.family_chips(state) as f32 * 24.0 * hs;
         let rows =
             self.draw_active_buff_badges(state, safe_left, status_y, badge_s, sdf, add, text);
         let relic_scale = badge_s.min((w - safe_left - safe_right).max(1.0) / 509.0);
@@ -2808,7 +2881,10 @@ impl HudState {
         // buff chips stack above those, so no row covers another.
         let xp_h = 14.0 * s;
         let xp_rect = UiRect::new(panel.x, panel.y + panel.h + 3.0 * s, panel.w, xp_h);
-        let mut_y = xp_rect.y + xp_h + 6.0 * s;
+        // The doctrine and a fresh set bonus sit right under the build icons.
+        let chip_y = xp_rect.y + xp_h + 6.0 * s;
+        self.draw_family_chip(state, panel.x, chip_y, s, 1.0, sdf, text, fonts);
+        let mut_y = chip_y + self.family_chips(state) as f32 * 24.0 * s;
         let mut_rows = self.draw_mutation_chips(state, panel.x, mut_y, s, sdf, add_batch, text);
         let badge_y = if mut_rows > 0 {
             mut_y + mut_rows as f32 * 26.0 * s + 4.0 * s
@@ -5094,11 +5170,6 @@ fn draw_role_glyph(sdf: &mut SdfBatch, role: EnemyRole, cx: f32, cy: f32, r: f32
 
 fn build_status_line(state: &SimState, max_segments: usize) -> String {
     let mut segs: Vec<String> = Vec::new();
-    let synergies = state.mutations.active_synergies();
-    if !synergies.is_empty() {
-        let names = synergies.iter().map(|t| t.label()).collect::<Vec<_>>().join("/");
-        segs.push(format!("SYNERGY {names}"));
-    }
     if is_daily_run(state.daily_date.as_deref()) {
         let names = mutator_names(&state.mutators).join("/");
         segs.push(format!(

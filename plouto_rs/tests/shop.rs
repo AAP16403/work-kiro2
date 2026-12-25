@@ -111,10 +111,10 @@ fn sets_add_up_and_armour_and_speed_stay_bounded() {
     for tag in TAGS {
         assert_eq!(tag.set_bonus().len(), 3);
     }
+    let before = state.items.stats.raw(Stat::CritDamage);
     give(&mut state, "hot_rounds");
-    let one = state.items.stats.raw(Stat::Damage);
     give(&mut state, "hot_rounds");
-    assert!(state.items.stats.raw(Stat::Damage) > 2.0 * one, "two gunner items give a bonus");
+    assert!(state.items.stats.raw(Stat::CritDamage) > before, "the third gunner point gives a bonus");
     for _ in 0..30 {
         give(&mut state, "iron_curse");
         give(&mut state, "jet_grease");
